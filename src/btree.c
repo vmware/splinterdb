@@ -2850,7 +2850,7 @@ start_over:
       if (!btree_node_claim(cc, cfg, &root_node)) {
          btree_node_unget(cc, cfg, &root_node);
          destroy_leaf_incorporate_spec(&spec);
-         goto start_over;
+         goto retry_claim;
       }
       btree_node_lock(cc, cfg, &root_node);
       if (btree_can_perform_leaf_incorporate_spec(cfg, root_node.hdr, &spec)) {
@@ -2899,7 +2899,7 @@ start_over:
    if (child_idx < 0 || btree_index_is_full(cfg, root_node.hdr)) {
       if (!btree_node_claim(cc, cfg, &root_node)) {
          btree_node_unget(cc, cfg, &root_node);
-         goto start_over;
+         goto retry_claim;
       }
       btree_node_lock(cc, cfg, &root_node);
       bool32 need_to_set_min_key = FALSE;
@@ -2991,13 +2991,13 @@ start_over:
          if (!btree_node_claim(cc, cfg, &parent_node)) {
             btree_node_unget(cc, cfg, &parent_node);
             btree_node_unget(cc, cfg, &child_node);
-            goto start_over;
+            goto retry_claim;
          }
          if (!btree_node_claim(cc, cfg, &child_node)) {
             btree_node_unclaim(cc, cfg, &parent_node);
             btree_node_unget(cc, cfg, &parent_node);
             btree_node_unget(cc, cfg, &child_node);
-            goto start_over;
+            goto retry_claim;
          }
 
          btree_node_lock(cc, cfg, &parent_node);
@@ -3102,7 +3102,7 @@ start_over:
       if (!btree_node_claim(cc, cfg, &child_node)) {
          btree_node_unget(cc, cfg, &child_node);
          destroy_leaf_incorporate_spec(&spec);
-         goto start_over;
+         goto retry_claim;
       }
       btree_node_lock(cc, cfg, &child_node);
       rc = btree_record_old_result(
@@ -3131,7 +3131,7 @@ start_over:
       btree_node_unget(cc, cfg, &parent_node);
       btree_node_unget(cc, cfg, &child_node);
       destroy_leaf_incorporate_spec(&spec);
-      goto start_over;
+      goto retry_claim;
    }
    bool32 need_to_rebuild_spec = FALSE;
    while (!btree_node_claim(cc, cfg, &child_node)) {
@@ -3180,6 +3180,12 @@ start_over:
       return rc;
    }
    return STATUS_OK;
+
+retry_claim:
+   // All page references and claims have been released. A cooperative
+   // scheduler may need to run the current claimant before we can retry.
+   platform_yield();
+   goto start_over;
 }
 
 /* Allocate encoding scratch only for keys that require a blob. */
