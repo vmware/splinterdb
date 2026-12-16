@@ -1267,7 +1267,11 @@ core_begin_memtable_insert(core_handle *spl, uint64 *generation, memtable **mt)
    while (STATUS_IS_EQ(rc, STATUS_BUSY)) {
       // Memtable isn't ready, do a task if available; may be required to
       // incorporate memtable that we're waiting on
-      task_perform_one_if_needed(spl->ts, 0);
+      platform_status task_rc = task_perform_one_if_needed(spl->ts, 0);
+      if (STATUS_IS_EQ(task_rc, STATUS_TIMEDOUT)) {
+         // Let the worker retiring the memtable run on cooperative schedulers.
+         platform_yield();
+      }
       rc = memtable_maybe_rotate_and_begin_insert(&spl->mt_ctxt, generation);
       retries++;
    }
