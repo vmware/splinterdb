@@ -505,6 +505,22 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
       return rc;
    }
 
+   // Memtable pages stay pinned through rotation. Budget for all slots,
+   // including the spare extents charged by each tree's mini-allocator.
+   // Divide the cache budget to avoid overflowing on a large capacity.
+   const memtable_config *mt_cfg        = &kvs->trunk_cfg.mt_cfg;
+   uint64                 cache_extents = cfg.cache_size / cfg.extent_size;
+   if (cache_extents / mt_cfg->max_memtables < mt_cfg->max_extents_per_memtable)
+   {
+      platform_error_log(
+         "Cache holds %lu extents, but %lu pinned memtables require a "
+         "budget of %lu extents each.\n",
+         cache_extents,
+         mt_cfg->max_memtables,
+         mt_cfg->max_extents_per_memtable);
+      return STATUS_BAD_PARAM;
+   }
+
    kvs->effective_cfg          = cfg;
    kvs->effective_cfg.filename = kvs->io_cfg.filename;
    if (cfg.cache_logfile != NULL) {

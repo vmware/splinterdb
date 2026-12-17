@@ -107,16 +107,16 @@ task_tracker_notify_all(task_tracker_list *completed)
  * Background task management
  ****************************************/
 
-static inline platform_status
+static inline void
 task_group_lock(task_group *group)
 {
-   return platform_condvar_lock(&group->cv);
+   platform_condvar_lock(&group->cv);
 }
 
-static inline platform_status
+static inline void
 task_group_unlock(task_group *group)
 {
-   return platform_condvar_unlock(&group->cv);
+   platform_condvar_unlock(&group->cv);
 }
 
 /* Caller must hold lock on the group. */
@@ -154,7 +154,7 @@ task_group_get_next_task(task_group *group)
  * Do not need to hold lock on the group. (And advisably should not
  * hold lock on group for performance reasons.)
  */
-static platform_status
+static void
 task_group_run_task(task_group *group, task *assigned_task, bool32 foreground)
 {
    const threadid tid = platform_get_tid();
@@ -186,7 +186,10 @@ task_group_run_task(task_group *group, task *assigned_task, bool32 foreground)
       }
    }
 
-   return STATUS_OK;
+   // A task can requeue itself. Give other workers a turn even when the
+   // queue never empties. Both foreground and background callers have
+   // dropped the queue lock here.
+   platform_yield();
 }
 
 /*
@@ -201,8 +204,7 @@ task_worker_thread(void *arg)
 {
    task_group *group = (task_group *)arg;
 
-   platform_status rc = task_group_lock(group);
-   platform_assert(SUCCESS(rc));
+   task_group_lock(group);
 
    while (group->bg.stop != TRUE) {
       /* Invariant: we hold the lock */
@@ -215,12 +217,11 @@ task_worker_thread(void *arg)
          const threadid tid = platform_get_tid();
          group->stats[tid].total_bg_task_executions++;
          task_group_run_task(group, task_to_run, FALSE);
-         rc = task_group_lock(group);
-         platform_assert(SUCCESS(rc));
+         task_group_lock(group);
          __sync_fetch_and_sub(&group->current_executing_tasks, 1);
       } else {
-         rc = platform_condvar_wait(&group->cv);
-         platform_assert(SUCCESS(rc));
+         platform_status rc = platform_condvar_wait(&group->cv);
+         platform_assert_status_ok(rc);
       }
    }
 
@@ -302,7 +303,7 @@ out:
 /*
  * task_enqueue() - Adds one task to the task queue.
  */
-platform_status
+void
 task_enqueue(task_system *ts,
              task_type    type,
              task        *new_task,
@@ -313,14 +314,10 @@ task_enqueue(task_system *ts,
    new_task->func = func;
    new_task->ts   = ts;
 
-   task_group     *group = &ts->group[type];
-   task_queue     *tq    = &group->tq;
-   platform_status rc;
+   task_group *group = &ts->group[type];
+   task_queue *tq    = &group->tq;
 
-   rc = task_group_lock(group);
-   if (!SUCCESS(rc)) {
-      return rc;
-   }
+   task_group_lock(group);
 
    if (tq->tail) {
       if (at_head) {
@@ -348,11 +345,7 @@ task_enqueue(task_system *ts,
       group->stats[tid].total_tasks_enqueued += 1;
    }
    platform_condvar_signal(&group->cv);
-   /* Publication transfers ownership to the queue. Do not report a
-    * recoverable failure once a worker may already have consumed the task. */
-   rc = task_group_unlock(group);
-   platform_assert_status_ok(rc);
-   return STATUS_OK;
+   task_group_unlock(group);
 }
 
 /*
@@ -363,9 +356,6 @@ task_enqueue(task_system *ts,
 static platform_status
 task_group_perform_one(task_group *group, uint64 queue_scale_percent)
 {
-   platform_status rc;
-   task           *assigned_task = NULL;
-
    /* We do the queue size comparison in this round-about way to avoid
       integer overflow. */
    if (queue_scale_percent
@@ -375,12 +365,12 @@ task_group_perform_one(task_group *group, uint64 queue_scale_percent)
       return STATUS_TIMEDOUT;
    }
 
-   rc = task_group_lock(group);
-   if (!SUCCESS(rc)) {
-      return rc;
+   task_group_lock(group);
+   task *assigned_task = task_group_get_next_task(group);
+   if (assigned_task == NULL) {
+      task_group_unlock(group);
+      return STATUS_TIMEDOUT;
    }
-
-   assigned_task = task_group_get_next_task(group);
 
    /*
     * It is important to update the current_executing_tasks while
@@ -390,22 +380,14 @@ task_group_perform_one(task_group *group, uint64 queue_scale_percent)
     * number of executing tasks are both 0, and hence that the system
     * is quiescent, even though it is not.
     */
-   if (assigned_task) {
-      __sync_fetch_and_add(&group->current_executing_tasks, 1);
-   }
-
+   __sync_fetch_and_add(&group->current_executing_tasks, 1);
    task_group_unlock(group);
 
-   if (assigned_task) {
-      const threadid tid = platform_get_tid();
-      group->stats[tid].total_fg_task_executions++;
-      task_group_run_task(group, assigned_task, TRUE);
-      __sync_fetch_and_sub(&group->current_executing_tasks, 1);
-   } else {
-      rc = STATUS_TIMEDOUT;
-   }
-
-   return rc;
+   const threadid tid = platform_get_tid();
+   group->stats[tid].total_fg_task_executions++;
+   task_group_run_task(group, assigned_task, TRUE);
+   __sync_fetch_and_sub(&group->current_executing_tasks, 1);
+   return STATUS_OK;
 }
 
 /*
@@ -440,32 +422,22 @@ task_perform_all(task_system *ts)
 bool32
 task_system_is_quiescent(task_system *ts)
 {
-   platform_status rc;
-   task_type       ttlocked;
-   bool32          result = FALSE;
-
-   for (ttlocked = TASK_TYPE_FIRST; ttlocked < NUM_TASK_TYPES; ttlocked++) {
-      rc = task_group_lock(&ts->group[ttlocked]);
-      if (!SUCCESS(rc)) {
-         goto cleanup;
-      }
+   for (task_type tt = TASK_TYPE_FIRST; tt < NUM_TASK_TYPES; tt++) {
+      task_group_lock(&ts->group[tt]);
    }
 
-   for (task_type ttchecked = TASK_TYPE_FIRST; ttchecked < NUM_TASK_TYPES;
-        ttchecked++)
-   {
-      if (ts->group[ttchecked].current_executing_tasks
-          || ts->group[ttchecked].current_waiting_tasks)
+   bool32 result = TRUE;
+   for (task_type tt = TASK_TYPE_FIRST; tt < NUM_TASK_TYPES; tt++) {
+      if (ts->group[tt].current_executing_tasks
+          || ts->group[tt].current_waiting_tasks)
       {
-         goto cleanup;
+         result = FALSE;
+         break;
       }
    }
-   result = TRUE;
 
-cleanup:
-   for (task_type tt = TASK_TYPE_FIRST; tt < ttlocked; tt++) {
-      rc = task_group_unlock(&ts->group[tt]);
-      debug_assert(SUCCESS(rc));
+   for (task_type tt = TASK_TYPE_FIRST; tt < NUM_TASK_TYPES; tt++) {
+      task_group_unlock(&ts->group[tt]);
    }
 
    return result;

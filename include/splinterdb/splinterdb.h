@@ -41,7 +41,11 @@ splinterdb_get_version();
 typedef struct splinterdb_config {
    // required configuration
    const char *filename;
-   uint64      cache_size;
+
+   // Bytes of cache. Allow space for four pinned memtables, each budgeted
+   // at twice memtable_capacity rounded up to a whole extent (192 MiB total
+   // with the defaults). Concurrent operations may need additional space.
+   uint64 cache_size;
 
    // Required for splinterdb_create().  For splinterdb_open(), zero means read
    // the value from the on-disk superblock; nonzero values are checked against
@@ -148,7 +152,8 @@ typedef struct splinterdb_config {
    // disables forced rotation while retaining the soft checkpoint trigger.
    uint64 checkpoint_log_grace_bytes;
 
-   // splinter
+   // Logical bytes per memtable. Zero selects 24 MiB. The physical budget
+   // must exceed the 11 extents reserved when creating an empty tree.
    uint64 memtable_capacity;
    uint64 fanout;
    uint64 use_stats;

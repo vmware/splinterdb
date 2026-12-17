@@ -32,7 +32,7 @@ if (rc == 0) {
    /* Application work may continue here. */
    rc = splinterdb_notification_wait(kvs, &done);
    if (!splinterdb_notification_poll(&done, NULL)) {
-      /* A task-system error left work pending: retain done and retry waiting. */
+      /* If the waiter could not register, keep done alive and retry. */
    }
 }
 /* Deinitialize after failed launch or observed completion. */
@@ -50,12 +50,13 @@ not wait for their own task to become quiescent. A barrier reached recursively
 by that task pump requeues itself, bounding nested wait stack usage. Close
 drains accepted barrier tasks before releasing database state.
 
-Nonblocking launch allocates memory and takes internal locks, but performs no
-device I/O. If allocation or enqueue fails, the call returns an error and leaves
-the notification idle. Enqueue failure drops the ticket pin while the insert
-epoch still protects the live log, so this cleanup cannot reclaim a retired
-stream's allocation metadata. A failed completion is reported through the
-notification and does not establish a durability guarantee.
+Nonblocking launch allocates memory and takes internal locks without performing
+device I/O. If allocation or the log cut fails, the call returns an error and
+leaves the notification idle. Once the cut succeeds, the caller releases the
+insert lock and queues the preallocated task. Enqueueing cannot fail. The task
+consumes the ticket exactly once, even if it has to requeue itself first.
+A failed completion is reported through the notification and does not
+establish a durability guarantee.
 
 Polling only observes completion. With no normal background workers, use
 `splinterdb_notification_wait()` or another operation that performs task work
@@ -82,7 +83,7 @@ fire-and-forget behavior must likewise use the named sentinel.
 Blocking optimize still uses a notification internally. It allocates that
 object from the database heap, including shared memory when configured, and
 starts with two references: one for the waiter and one for completion. The
-waiter releases its reference after waiting, even if a task-system error makes
+waiter releases its reference after waiting, even if a registration error makes
 the wait return before completion. Completion releases its reference after
 publishing the result and unlocking the notification. The last release
 destroys the synchronization state and frees the allocation. If submission is

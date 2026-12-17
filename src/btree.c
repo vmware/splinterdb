@@ -2087,8 +2087,6 @@ btree_root_to_meta_addr(const btree_config *cfg,
  *----------------------------------------------------------
  */
 
-#define BTREE_NUM_MINI_BATCHES (NUM_BLOB_BATCHES + BTREE_MAX_HEIGHT)
-
 static const page_type memtable_page_type_table[BTREE_NUM_MINI_BATCHES] = {
    [0 ... NUM_BLOB_BATCHES - 1]                     = PAGE_TYPE_BLOB,
    [NUM_BLOB_BATCHES... BTREE_NUM_MINI_BATCHES - 1] = PAGE_TYPE_MEMTABLE,
@@ -2287,7 +2285,8 @@ btree_blob_ref_init(ondisk_ref         *ref,
  * order to minimize the amount of time that we hold write-locks on
  * the parent and child:
  *
- * 0. Start with claims on parent and child.
+ * 0. Start with claims on parent and child. For a leaf split, also claim
+ *    the original next leaf, if any, before allocating the new node.
  *
  * 1. Allocate a node for the right child.  Hold a write lock on the new node.
  *
@@ -2318,7 +2317,7 @@ btree_blob_ref_init(ondisk_ref         *ref,
  *
  * Upon completion:
  * - all nodes unlocked
- * - the insertion is complete
+ * - retry_claim is set only if the next leaf could not be claimed
  *
  * This function violates our locking rules. See comment at top of file.
  */
@@ -2332,7 +2331,8 @@ btree_split_child_leaf(cache                 *cc,
                        uint64                 index_of_child_in_parent,
                        btree_node            *child,
                        leaf_incorporate_spec *spec,
-                       btree_insert_results  *results) // OUT
+                       btree_insert_results  *results, // OUT
+                       bool32                *retry_claim)            // OUT
 {
    btree_node right_child;
 
@@ -2350,59 +2350,49 @@ btree_split_child_leaf(cache                 *cc,
    leaf_splitting_plan plan =
       btree_build_leaf_splitting_plan(cfg, child->hdr, spec);
 
-   platform_status rc = btree_alloc(cc,
-                                    mini,
-                                    btree_height(child->hdr),
-                                    NULL,
-                                    PAGE_TYPE_MEMTABLE,
-                                    &right_child);
-   if (!SUCCESS(rc)) {
-      btree_node_unclaim(cc, cfg, parent);
-      btree_node_unget(cc, cfg, parent);
-      btree_node_unclaim(cc, cfg, child);
-      btree_node_unget(cc, cfg, child);
-      return rc;
-   }
-   /* p: claim, c: claim, rc: write, cn: - */
-
-   btree_node_lock(cc, cfg, parent);
-   /* p: write, c: claim, rc: write, cn: - */
-
-   btree_node child_next;
-   child_next.addr = child->hdr->next_addr;
+   // The child claim keeps next_addr stable. Resolve contention before
+   // allocating a pinned right child that a restart would abandon.
+   platform_status rc;
+   btree_node      child_next = {.addr = child->hdr->next_addr};
    if (child_next.addr != 0) {
-      rc = btree_node_get(cc, cfg, &child_next, PAGE_TYPE_MEMTABLE);
-      if (!SUCCESS(rc)) {
-         btree_node_full_unlock(cc, cfg, &right_child);
-         btree_node_full_unlock(cc, cfg, parent);
-         btree_node_unclaim(cc, cfg, child);
-         btree_node_unget(cc, cfg, child);
-         return rc;
-      }
       uint64 child_next_wait = 1;
-      uint64 retries         = 0;
-      while (!btree_node_claim(cc, cfg, &child_next)) {
+      for (uint64 retries = 0;; retries++) {
+         rc = btree_node_get(cc, cfg, &child_next, PAGE_TYPE_MEMTABLE);
+         if (!SUCCESS(rc)) {
+            goto release_claims;
+         }
+         if (btree_node_claim(cc, cfg, &child_next)) {
+            break;
+         }
          btree_node_unget(cc, cfg, &child_next);
-         retries++;
-         if (100 < retries) {
-            btree_node_full_unlock(cc, cfg, &right_child);
-            btree_node_full_unlock(cc, cfg, parent);
-            btree_node_unclaim(cc, cfg, child);
-            btree_node_unget(cc, cfg, child);
-            return STATUS_BUSY;
+         if (retries == 100) {
+            *retry_claim = TRUE;
+            rc           = STATUS_BUSY;
+            goto release_claims;
          }
          platform_sleep_ns(child_next_wait);
          child_next_wait =
             child_next_wait > 2048 ? child_next_wait : 2 * child_next_wait;
-         rc = btree_node_get(cc, cfg, &child_next, PAGE_TYPE_MEMTABLE);
-         if (!SUCCESS(rc)) {
-            btree_node_full_unlock(cc, cfg, &right_child);
-            btree_node_full_unlock(cc, cfg, parent);
-            btree_node_unclaim(cc, cfg, child);
-            btree_node_unget(cc, cfg, child);
-            return rc;
-         }
       }
+   }
+
+   rc = btree_alloc(cc,
+                    mini,
+                    btree_height(child->hdr),
+                    NULL,
+                    PAGE_TYPE_MEMTABLE,
+                    &right_child);
+   if (!SUCCESS(rc)) {
+      if (child_next.addr != 0) {
+         btree_node_unclaim(cc, cfg, &child_next);
+         btree_node_unget(cc, cfg, &child_next);
+      }
+      goto release_claims;
+   }
+   /* p: claim, c: claim, rc: write, cn: claim if exists */
+
+   btree_node_lock(cc, cfg, parent);
+   if (child_next.addr != 0) {
       btree_node_lock(cc, cfg, &child_next);
    }
    /* p: write, c: claim, rc: write, cn: write if exists */
@@ -2411,21 +2401,18 @@ btree_split_child_leaf(cache                 *cc,
    /* p: write, c: write, rc: write, cn: write if exists */
 
    rc = btree_record_old_result(cfg, cc, root_addr, child->hdr, spec, results);
-   if (!SUCCESS(rc)) {
-      if (child_next.addr != 0) {
-         btree_node_full_unlock(cc, cfg, &child_next);
-      }
-      btree_node_full_unlock(cc, cfg, &right_child);
-      btree_node_full_unlock(cc, cfg, parent);
-      btree_node_full_unlock(cc, cfg, child);
-      return rc;
+   if (SUCCESS(rc)) {
+      rc = btree_insert_invoke_callback(results);
    }
-   rc = btree_insert_invoke_callback(results);
    if (!SUCCESS(rc)) {
+      // No pivot points to this page. The mini-allocator still owns the
+      // extent, but the page can be evicted. Clear it before writeback.
+      memset(right_child.hdr, 0, btree_page_size(cfg));
+      cache_unpin(cc, &right_child.page);
+      btree_node_full_unlock(cc, cfg, &right_child);
       if (child_next.addr != 0) {
          btree_node_full_unlock(cc, cfg, &child_next);
       }
-      btree_node_full_unlock(cc, cfg, &right_child);
       btree_node_full_unlock(cc, cfg, parent);
       btree_node_full_unlock(cc, cfg, child);
       return rc;
@@ -2470,6 +2457,13 @@ btree_split_child_leaf(cache                 *cc,
    /* p: unlocked, c: unlocked, rc: unlocked, cn: unlocked */
 
    return STATUS_OK;
+
+release_claims:
+   btree_node_unclaim(cc, cfg, parent);
+   btree_node_unget(cc, cfg, parent);
+   btree_node_unclaim(cc, cfg, child);
+   btree_node_unget(cc, cfg, child);
+   return rc;
 }
 
 /*
@@ -2479,7 +2473,7 @@ btree_split_child_leaf(cache                 *cc,
  *
  * Upon completion:
  * - all nodes fully unlocked
- * - insertion is complete
+ * - retry_claim distinguishes a lost sibling claim from a callback error
  */
 static inline platform_status
 btree_defragment_or_split_child_leaf(cache              *cc,
@@ -2491,9 +2485,11 @@ btree_defragment_or_split_child_leaf(cache              *cc,
                                      uint64      index_of_child_in_parent,
                                      btree_node *child,
                                      leaf_incorporate_spec *spec,
-                                     btree_insert_results  *results) // OUT
+                                     btree_insert_results  *results, // OUT
+                                     bool32                *retry_claim)            // OUT
 {
    log_trace_leaf(cfg, child->hdr, "btree_defragment_or_split_child_leaf");
+   *retry_claim = FALSE;
 
    uint64 total_space_required =
       btree_defragmented_leaf_bytes(cfg, child->hdr, spec);
@@ -2528,7 +2524,8 @@ btree_defragment_or_split_child_leaf(cache              *cc,
                                     index_of_child_in_parent,
                                     child,
                                     spec,
-                                    results);
+                                    results,
+                                    retry_claim);
    }
 
    return STATUS_OK;
@@ -3162,6 +3159,7 @@ start_over:
          return rc;
       }
    }
+   bool32 retry_sibling_claim;
    rc = btree_defragment_or_split_child_leaf(cc,
                                              cfg,
                                              mini,
@@ -3171,15 +3169,15 @@ start_over:
                                              child_idx,
                                              &child_node,
                                              &spec,
-                                             results);
+                                             results,
+                                             &retry_sibling_claim);
    destroy_leaf_incorporate_spec(&spec);
-   if (STATUS_IS_EQ(rc, STATUS_BUSY)) {
-      goto start_over;
+   // The insert callback can also return STATUS_BUSY. Its error must reach
+   // the caller without invoking the callback again.
+   if (retry_sibling_claim) {
+      goto retry_claim;
    }
-   if (!SUCCESS(rc)) {
-      return rc;
-   }
-   return STATUS_OK;
+   return rc;
 
 retry_claim:
    // All page references and claims have been released. A cooperative

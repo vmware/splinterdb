@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "platform_assert.h"
 #include "platform_status.h"
 #include <pthread.h>
 
@@ -17,29 +18,26 @@ platform_condvar_init(platform_condvar *cv, bool32 process_shared);
 platform_status
 platform_condvar_wait(platform_condvar *cv);
 
-platform_status
+// After initialization, locking and notification must succeed. A caller
+// must be in a context where it can block and must respect lock ownership.
+void
 platform_condvar_signal(platform_condvar *cv);
 
-platform_status
+void
 platform_condvar_broadcast(platform_condvar *cv);
 
-
-static inline platform_status
+static inline void
 platform_condvar_lock(platform_condvar *cv)
 {
-   int status;
-
-   status = pthread_mutex_lock(&cv->lock);
-   return CONST_STATUS(status);
+   int rc = pthread_mutex_lock(&cv->lock);
+   platform_assert(rc == 0, "pthread_mutex_lock failed with error %d", rc);
 }
 
-static inline platform_status
+static inline void
 platform_condvar_unlock(platform_condvar *cv)
 {
-   int status;
-
-   status = pthread_mutex_unlock(&cv->lock);
-   return CONST_STATUS(status);
+   int rc = pthread_mutex_unlock(&cv->lock);
+   platform_assert(rc == 0, "pthread_mutex_unlock failed with error %d", rc);
 }
 
 static inline void

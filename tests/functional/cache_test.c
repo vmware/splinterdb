@@ -2252,13 +2252,13 @@ cache_batch_idle_thread(void *arg)
 {
    cache_batch_test *test = arg;
    cache_batch_test_alloc_discard(test);
-   platform_assert_status_ok(platform_condvar_lock(&test->cv));
+   platform_condvar_lock(&test->cv);
    test->ready = TRUE;
-   platform_assert_status_ok(platform_condvar_signal(&test->cv));
+   platform_condvar_signal(&test->cv);
    while (test->park && !test->resume) {
       platform_assert_status_ok(platform_condvar_wait(&test->cv));
    }
-   platform_assert_status_ok(platform_condvar_unlock(&test->cv));
+   platform_condvar_unlock(&test->cv);
    if (test->park) {
       // Another allocator has used our former batch. Reusing the hint must
       // reacquire ownership and inspect its current contents.
@@ -2273,11 +2273,11 @@ cache_batch_fill_thread(void *arg)
    uint64            page_size = cache_page_size(test->cc);
    uint64            pages_per_extent =
       cache_config_pages_per_extent(cache_get_config(test->cc));
-   platform_assert_status_ok(platform_condvar_lock(&test->cv));
+   platform_condvar_lock(&test->cv);
    while (!test->start) {
       platform_assert_status_ok(platform_condvar_wait(&test->cv));
    }
-   platform_assert_status_ok(platform_condvar_unlock(&test->cv));
+   platform_condvar_unlock(&test->cv);
    for (uint32 i = 0; i < test->page_capacity; i++) {
       cache_alloc(test->cc, test->addrs[i], PAGE_TYPE_MISC, &test->pages[i]);
       memset(page_handle_data(&test->pages[i]), (uint8)i, page_size);
@@ -2312,10 +2312,10 @@ cache_batch_fill_thread(void *arg)
    for (uint32 i = 0; i < test->page_capacity; i += pages_per_extent) {
       cache_batch_test_discard(test->cc, test->addrs[i]);
    }
-   platform_assert_status_ok(platform_condvar_lock(&test->cv));
+   platform_condvar_lock(&test->cv);
    test->filled = TRUE;
-   platform_assert_status_ok(platform_condvar_signal(&test->cv));
-   platform_assert_status_ok(platform_condvar_unlock(&test->cv));
+   platform_condvar_signal(&test->cv);
+   platform_condvar_unlock(&test->cv);
 }
 
 static void
@@ -2323,9 +2323,9 @@ cache_batch_test_wait(cache_batch_test *test, bool32 *condition)
 {
    timestamp start = platform_get_timestamp();
    while (TRUE) {
-      platform_assert_status_ok(platform_condvar_lock(&test->cv));
+      platform_condvar_lock(&test->cv);
       bool32 complete = *condition;
-      platform_assert_status_ok(platform_condvar_unlock(&test->cv));
+      platform_condvar_unlock(&test->cv);
       if (complete) {
          return;
       }
@@ -2384,17 +2384,17 @@ test_cache_idle_batches(clockcache *main_cc, platform_heap_id hid)
       if (!test.park) {
          platform_assert_status_ok(platform_thread_join(&idle));
       }
-      platform_assert_status_ok(platform_condvar_lock(&test.cv));
+      platform_condvar_lock(&test.cv);
       test.start = TRUE;
-      platform_assert_status_ok(platform_condvar_broadcast(&test.cv));
-      platform_assert_status_ok(platform_condvar_unlock(&test.cv));
+      platform_condvar_broadcast(&test.cv);
+      platform_condvar_unlock(&test.cv);
       cache_batch_test_wait(&test, &test.filled);
       platform_assert_status_ok(platform_thread_join(&filler));
       if (test.park) {
-         platform_assert_status_ok(platform_condvar_lock(&test.cv));
+         platform_condvar_lock(&test.cv);
          test.resume = TRUE;
-         platform_assert_status_ok(platform_condvar_signal(&test.cv));
-         platform_assert_status_ok(platform_condvar_unlock(&test.cv));
+         platform_condvar_signal(&test.cv);
+         platform_condvar_unlock(&test.cv);
          platform_assert_status_ok(platform_thread_join(&idle));
       }
    }
@@ -2437,9 +2437,9 @@ cache_admission_wait(cache_admission_race *test, const bool32 *condition)
 {
    timestamp start = platform_get_timestamp();
    while (TRUE) {
-      platform_assert_status_ok(platform_condvar_lock(&test->cv));
+      platform_condvar_lock(&test->cv);
       bool32 complete = *condition;
-      platform_assert_status_ok(platform_condvar_unlock(&test->cv));
+      platform_condvar_unlock(&test->cv);
       if (complete) {
          return;
       }
@@ -2460,14 +2460,14 @@ cache_admission_before_publish(clockcache *clock,
       return;
    }
    platform_assert(addr == test->addr);
-   platform_assert_status_ok(platform_condvar_lock(&test->cv));
+   platform_condvar_lock(&test->cv);
    platform_assert(!test->unpublished);
    test->unpublished = TRUE;
-   platform_assert_status_ok(platform_condvar_signal(&test->cv));
+   platform_condvar_signal(&test->cv);
    while (!test->resume) {
       platform_assert_status_ok(platform_condvar_wait(&test->cv));
    }
-   platform_assert_status_ok(platform_condvar_unlock(&test->cv));
+   platform_condvar_unlock(&test->cv);
 }
 
 static void
@@ -2476,10 +2476,10 @@ cache_admission_loader(void *arg)
    cache_admission_race *test = arg;
    cache                *cc   = (cache *)test->clock;
    cache_prefetch_page(cc, test->addr, PAGE_TYPE_MISC);
-   platform_assert_status_ok(platform_condvar_lock(&test->cv));
+   platform_condvar_lock(&test->cv);
    test->finished = TRUE;
-   platform_assert_status_ok(platform_condvar_signal(&test->cv));
-   platform_assert_status_ok(platform_condvar_unlock(&test->cv));
+   platform_condvar_signal(&test->cv);
+   platform_condvar_unlock(&test->cv);
 }
 
 static void
@@ -2515,10 +2515,10 @@ cache_admission_after_ref_attempt(clockcache *clock,
    platform_assert(addr == test->addr && slot == test->slot);
    platform_assert(!test->attempted);
    test->attempted = TRUE;
-   platform_assert_status_ok(platform_condvar_lock(&test->cv));
+   platform_condvar_lock(&test->cv);
    test->resume = TRUE;
-   platform_assert_status_ok(platform_condvar_signal(&test->cv));
-   platform_assert_status_ok(platform_condvar_unlock(&test->cv));
+   platform_condvar_signal(&test->cv);
+   platform_condvar_unlock(&test->cv);
    cache_admission_wait(test, &test->finished);
 
    // The parked admission lost publication to Y and released X. An old

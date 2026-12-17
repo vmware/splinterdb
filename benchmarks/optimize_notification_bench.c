@@ -88,7 +88,7 @@ main(int argc, char **argv)
    default_data_config_init(&dcfg);
    splinterdb_config cfg = {
       .filename                = argv[1],
-      .cache_size              = 128 * 1024 * 1024,
+      .cache_size              = 256 * 1024 * 1024,
       .disk_size               = (uint64_t)8 * 1024 * 1024 * 1024,
       .data_cfg                = &dcfg,
       .num_normal_bg_threads   = workers,
