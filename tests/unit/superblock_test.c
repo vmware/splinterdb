@@ -733,9 +733,10 @@ CTEST2(superblock, test_bootstrap_geometry_metadata_budget)
    data_config dcfg;
    default_data_config_init(&dcfg);
    splinterdb_config cfg = {
-      .filename   = data->io_cfg.filename,
-      .cache_size = 64 * MiB,
-      .data_cfg   = &dcfg,
+      .filename          = data->io_cfg.filename,
+      .cache_size        = 64 * MiB,
+      .memtable_capacity = 8 * MiB,
+      .data_cfg          = &dcfg,
    };
    splinterdb *kvs = NULL;
    ASSERT_NOT_EQUAL(0, splinterdb_open(&cfg, &kvs));

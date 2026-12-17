@@ -210,8 +210,9 @@ task_system_init(task_system              *system,
 void
 task_system_deinit(task_system *ts);
 
-/* Success transfers ownership to the queue; failure leaves it with caller. */
-platform_status
+/* Enqueue a caller-provided task. Ownership transfers to the queue, and a
+ * worker may already have run the task and freed it by the time we return. */
+void
 task_enqueue(task_system *ts,
              task_type    type,
              task        *arg,
@@ -226,7 +227,6 @@ task_enqueue(task_system *ts,
  * Returns:
  * - STATUS_TIMEDOUT to indicate that it did not run any task.
  * - STATUS_OK indicates that it did run a task.
- * - Other return codes indicate an error.
  *
  * queue_scale_percent specifies how big the queue must be, relative
  * to the number of background threads for that task group, for us to

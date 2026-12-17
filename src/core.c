@@ -1267,7 +1267,11 @@ core_begin_memtable_insert(core_handle *spl, uint64 *generation, memtable **mt)
    while (STATUS_IS_EQ(rc, STATUS_BUSY)) {
       // Memtable isn't ready, do a task if available; may be required to
       // incorporate memtable that we're waiting on
-      task_perform_one_if_needed(spl->ts, 0);
+      platform_status task_rc = task_perform_one_if_needed(spl->ts, 0);
+      if (STATUS_IS_EQ(task_rc, STATUS_TIMEDOUT)) {
+         // Let the worker retiring the memtable run on cooperative schedulers.
+         platform_yield();
+      }
       rc = memtable_maybe_rotate_and_begin_insert(&spl->mt_ctxt, generation);
       retries++;
    }
@@ -4309,8 +4313,7 @@ typedef struct core_durable_barrier_state {
 /* Capture the cut while the caller still owns the core's operation lifetime.
  * No page graduation, device I/O, or task dispatch happens on this path. */
 static platform_status
-core_durable_barrier_begin(core_durable_barrier_state *state,
-                           bool32                      retain_insert_epoch)
+core_durable_barrier_begin(core_durable_barrier_state *state)
 {
    core_handle *spl = state->spl;
    /* Without a WAL, the COW root is the only available durability route. */
@@ -4350,12 +4353,12 @@ core_durable_barrier_begin(core_durable_barrier_state *state,
    }
    platform_mutex_unlock(&spl->checkpoint_state_lock);
 
+   // A successful cut pins the log until the matching wait, even if the
+   // log rotates before an asynchronous barrier is queued.
    rc = log_make_durable_begin(state->live, &state->log_ticket);
 
 end_insert_epoch:
-   if (!retain_insert_epoch || !SUCCESS(rc)) {
-      memtable_end_insert(&spl->mt_ctxt);
-   }
+   memtable_end_insert(&spl->mt_ctxt);
    return rc;
 }
 
@@ -4382,7 +4385,7 @@ platform_status
 core_durable_barrier(core_handle *spl)
 {
    core_durable_barrier_state state = {.spl = spl};
-   platform_status            rc    = core_durable_barrier_begin(&state, FALSE);
+   platform_status            rc    = core_durable_barrier_begin(&state);
    if (!SUCCESS(rc)) {
       return rc;
    }
@@ -4396,25 +4399,17 @@ static void
 core_durable_barrier_task(task *work)
 {
    core_durable_barrier_state *state = (core_durable_barrier_state *)work;
-   platform_status             rc;
    if (!task_try_begin_blocking_wait(state->spl->ts)) {
-      rc = task_enqueue(state->spl->ts,
-                        TASK_TYPE_NORMAL,
-                        work,
-                        core_durable_barrier_task,
-                        FALSE);
-      if (SUCCESS(rc)) {
-         /* A worker may already have consumed/freed state. Neither this
-          * callback nor task_group_run_task accesses it after publication. */
-         return;
-      }
-      if (state->spl->cfg.use_log) {
-         log_make_durable_release(state->live, state->log_ticket);
-      }
-   } else {
-      rc = core_durable_barrier_finish(state);
-      task_end_blocking_wait(state->spl->ts);
+      task_enqueue(state->spl->ts,
+                   TASK_TYPE_NORMAL,
+                   work,
+                   core_durable_barrier_task,
+                   FALSE);
+      return; // A worker may already have freed state.
    }
+
+   platform_status rc = core_durable_barrier_finish(state);
+   task_end_blocking_wait(state->spl->ts);
    if (!SUCCESS(rc) && state->notification == NULL) {
       platform_error_log("WARNING: fire-and-forget durable barrier failed: %s; "
                          "recent writes may not be durable. A later barrier "
@@ -4437,29 +4432,17 @@ core_durable_barrier_async_internal(core_handle             *spl,
    state->spl          = spl;
    state->notification = notification;
    state->automatic    = automatic;
-   /* Retain the insert epoch until publication. On enqueue failure, the
-    * live log still owns a reference, so dropping our pin cannot destroy a
-    * retired log (which could need to read allocation metadata). */
-   platform_status rc = core_durable_barrier_begin(state, TRUE);
+   platform_status rc  = core_durable_barrier_begin(state);
    if (!SUCCESS(rc) || (automatic && state->live == NULL)) {
       platform_free(spl->heap_id, state);
       return rc;
    }
-   rc = task_enqueue(spl->ts,
-                     TASK_TYPE_NORMAL,
-                     &state->work,
-                     core_durable_barrier_task,
-                     FALSE);
-   if (!SUCCESS(rc)) {
-      if (spl->cfg.use_log) {
-         log_make_durable_release(state->live, state->log_ticket);
-      }
-      platform_free(spl->heap_id, state);
-   }
-   if (spl->cfg.use_log) {
-      memtable_end_insert(&spl->mt_ctxt);
-   }
-   return rc;
+   task_enqueue(spl->ts,
+                TASK_TYPE_NORMAL,
+                &state->work,
+                core_durable_barrier_task,
+                FALSE);
+   return STATUS_OK;
 }
 
 platform_status

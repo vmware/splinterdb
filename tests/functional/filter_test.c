@@ -14,6 +14,7 @@
 #include "cache.h"
 #include "clockcache.h"
 #include "util.h"
+#include "platform_sleep.h"
 #include "platform_time.h"
 #include "platform_typed_alloc.h"
 #include "platform_assert.h"
@@ -47,6 +48,7 @@ test_filter_claim_page(cache *cc, uint64 addr, page_type type)
    platform_assert(page != NULL);
    while (!cache_try_claim(cc, page)) {
       cache_unget(cc, page);
+      platform_yield();
       *page = test_cache_get_page(cc, addr, TRUE, type);
       platform_assert(page != NULL);
    }

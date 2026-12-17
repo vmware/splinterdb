@@ -85,20 +85,16 @@ platform_condvar_wait(platform_condvar *cv)
    return CONST_STATUS(status);
 }
 
-platform_status
+void
 platform_condvar_signal(platform_condvar *cv)
 {
-   int status;
-
-   status = pthread_cond_signal(&cv->cond);
-   return CONST_STATUS(status);
+   int rc = pthread_cond_signal(&cv->cond);
+   platform_assert(rc == 0, "pthread_cond_signal failed with error %d", rc);
 }
 
-platform_status
+void
 platform_condvar_broadcast(platform_condvar *cv)
 {
-   int status;
-
-   status = pthread_cond_broadcast(&cv->cond);
-   return CONST_STATUS(status);
+   int rc = pthread_cond_broadcast(&cv->cond);
+   platform_assert(rc == 0, "pthread_cond_broadcast failed with error %d", rc);
 }

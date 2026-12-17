@@ -135,16 +135,14 @@ splinterdb_notification_poll(const splinterdb_notification *note, int *status)
    notification *n =
       notification_from_splinterdb((splinterdb_notification *)note);
 
-   platform_status rc = platform_condvar_lock(&n->cv);
-   platform_assert_status_ok(rc);
+   platform_condvar_lock(&n->cv);
 
    bool32 complete = n->complete;
    if (status != NULL) {
       *status = platform_status_to_int(n->status);
    }
 
-   rc = platform_condvar_unlock(&n->cv);
-   platform_assert_status_ok(rc);
+   platform_condvar_unlock(&n->cv);
 
    return complete;
 }
@@ -167,21 +165,18 @@ splinterdb_notification_complete(splinterdb_notification *note,
 
    notification *n = notification_from_splinterdb(note);
 
-   platform_status rc = platform_condvar_lock(&n->cv);
-   platform_assert_status_ok(rc);
+   platform_condvar_lock(&n->cv);
 
    platform_assert(!n->complete);
    n->status   = status;
    n->complete = TRUE;
 
-   rc = platform_condvar_broadcast(&n->cv);
-   platform_assert_status_ok(rc);
+   platform_condvar_broadcast(&n->cv);
 
    // A caller-owned notification may be destroyed as soon as we unlock. Its
    // ownership must be read before publishing completion to a polling caller.
    bool32 internally_owned = n->internally_owned;
-   rc                      = platform_condvar_unlock(&n->cv);
-   platform_assert_status_ok(rc);
+   platform_condvar_unlock(&n->cv);
 
    if (internally_owned) {
       // Retain the completion reference until after the final access to cv.

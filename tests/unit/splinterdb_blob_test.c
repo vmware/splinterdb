@@ -69,7 +69,7 @@ CTEST_SETUP(splinterdb_blob)
    data->db  = NULL;
    data->cfg = (splinterdb_config){
       .filename   = TEST_CONFIG_DEFAULT_IO_FILENAME,
-      .cache_size = 64 * Mega,
+      .cache_size = 256 * Mega,
       .disk_size  = 256 * Mega,
       .data_cfg   = &data->data_cfg,
       .use_shmem  = config_parse_use_shmem(Ctest_argc, (char **)Ctest_argv),

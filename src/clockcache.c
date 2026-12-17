@@ -1787,32 +1787,30 @@ clockcache_unlock_batch(clockcache *cc, uint32 batch)
 /*
  * Move the clock hand forward, cleaning and evicting a batch. Clean accessed
  * pages too when is_urgent is set (after a pass through the cache).
- * Returns a locked batch; the caller releases it before returning or waiting
- * for I/O. Ownership stays local to the call, even if I/O callbacks reenter
- * the allocator and update this thread's preferred batch.
+ * Return a locked batch or CC_UNMAPPED_ENTRY if the batch is busy. The
+ * caller counts both busy and full batches toward the same scan budget.
  */
 static uint32
-clockcache_acquire_batch(clockcache *cc, bool32 is_urgent)
+clockcache_try_acquire_batch(clockcache *cc, bool32 is_urgent)
 {
-   uint32 evict_hand;
-   do {
-      evict_hand =
-         __sync_add_and_fetch(&cc->evict_hand, 1) % cc->cfg->batch_capacity;
-      // clean the batch ahead
-      uint32 cleaner_hand =
-         (evict_hand + cc->cleaner_gap) % cc->cfg->batch_capacity;
-      if (clockcache_try_lock_batch(cc, cleaner_hand)) {
-         platform_status rc =
-            clockcache_batch_start_writeback(cc, cleaner_hand, is_urgent);
-         if (!SUCCESS(rc)) {
-            platform_error_log(
-               "clockcache_acquire_batch: writeback failed: %s\n",
-               platform_status_to_string(rc));
-         }
-         clockcache_unlock_batch(cc, cleaner_hand);
+   uint32 evict_hand =
+      __sync_add_and_fetch(&cc->evict_hand, 1) % cc->cfg->batch_capacity;
+   uint32 cleaner_hand =
+      (evict_hand + cc->cleaner_gap) % cc->cfg->batch_capacity;
+   if (clockcache_try_lock_batch(cc, cleaner_hand)) {
+      platform_status rc =
+         clockcache_batch_start_writeback(cc, cleaner_hand, is_urgent);
+      if (!SUCCESS(rc)) {
+         platform_error_log(
+            "clockcache_try_acquire_batch: writeback failed: %s\n",
+            platform_status_to_string(rc));
       }
-   } while (!clockcache_try_lock_batch(cc, evict_hand));
+      clockcache_unlock_batch(cc, cleaner_hand);
+   }
 
+   if (!clockcache_try_lock_batch(cc, evict_hand)) {
+      return CC_UNMAPPED_ENTRY;
+   }
    clockcache_evict_batch(cc, evict_hand);
    return evict_hand;
 }
@@ -1822,7 +1820,8 @@ clockcache_acquire_batch(clockcache *cc, bool32 is_urgent)
  *----------------------------------------------------------------------
  * clockcache_get_free_page --
  *
- *      returns a free page with given status and ref count.
+ *      Returns a free page with the given status and ref count, or
+ *      CC_UNMAPPED_ENTRY after three unsuccessful passes if nonblocking.
  *----------------------------------------------------------------------
  */
 uint32
@@ -1833,25 +1832,35 @@ clockcache_get_free_page(clockcache *cc,
                          bool32      blocking)
 {
    uint32            entry_no;
-   uint64            num_passes = 0;
-   const threadid    tid        = platform_get_tid();
-   uint64            max_hand   = cc->per_thread[tid].free_hand;
+   uint64            num_passes   = 0;
+   uint64            batches_left = cc->cfg->batch_capacity;
+   const threadid    tid          = platform_get_tid();
    clockcache_entry *entry;
-   timestamp         wait_start;
 
    debug_assert((tid < MAX_THREADS), "Invalid tid=%lu\n", tid);
    uint32 batch = cc->per_thread[tid].free_hand;
    bool32 batch_locked =
       batch != CC_UNMAPPED_ENTRY && clockcache_try_lock_batch(cc, batch);
 
-   /*
-    * Debug builds can run on very high latency storage eg. Nimbus. Do
-    * not give up after 3 passes on the cache. At least wait for the
-    * max latency of an IO and keep making passes.
-    */
-   while (num_passes < 3 || blocking) {
+   while (TRUE) {
       if (!batch_locked) {
-         batch = clockcache_acquire_batch(cc, num_passes != 0);
+         // The hand may keep returning the same batch, or every batch may
+         // be busy. Count attempts so a suspended cleaner or page holder
+         // gets a turn even when we never observe the hand wrap.
+         if (batches_left == 0) {
+            platform_yield();
+            clockcache_wait(cc);
+            num_passes++;
+            if (!blocking && num_passes == 3) {
+               return CC_UNMAPPED_ENTRY;
+            }
+            batches_left = cc->cfg->batch_capacity;
+         }
+         batches_left--;
+         batch = clockcache_try_acquire_batch(cc, num_passes != 0);
+         if (batch == CC_UNMAPPED_ENTRY) {
+            continue;
+         }
       }
       cc->per_thread[tid].free_hand = batch;
       uint64 start_entry            = batch * CC_ENTRIES_PER_BATCH;
@@ -1894,34 +1903,9 @@ clockcache_get_free_page(clockcache *cc,
 
       clockcache_unlock_batch(cc, batch);
       batch_locked = FALSE;
-      if (batch < max_hand) {
-         num_passes++;
-         /*
-          * The first pass doesn't really have a fair chance at having
-          * looked at the entire cache, still it's ok to start
-          * reckoning start time for max latency. Since it runs into
-          * seconds, we'll make another complete pass in a tiny
-          * fraction of the max latency.
-          */
-         if (num_passes == 1) {
-            wait_start = platform_get_timestamp();
-         } else {
-            platform_yield();
-         }
-         clockcache_wait(cc);
-      }
-      max_hand = batch;
    }
-   if (blocking) {
-      platform_default_log("cache locked (num_passes=%lu time=%lu nsecs)\n",
-                           num_passes,
-                           platform_timestamp_elapsed(wait_start));
-      clockcache_print(Platform_default_log_handle, cc);
-      platform_assert(0);
-   }
-
-   return CC_UNMAPPED_ENTRY;
 }
+
 /*
  *-----------------------------------------------------------------------------
  * clockcache_flush --
@@ -2122,8 +2106,9 @@ clockcache_try_page_discard(clockcache *cc, uint64 addr)
 
       /* 3. claim */
       if (clockcache_try_get_claim(cc, entry_number) != GET_RC_SUCCESS) {
-         // failed to get claim, try again
          clockcache_dec_ref(cc, entry_number, tid);
+         // Let the claimant run after dropping our read reference.
+         platform_yield();
          continue;
       }
 
@@ -3559,8 +3544,19 @@ clockcache_prefetch_pages(clockcache *cc,
             /* A stale lookup candidate can still name this slot. Prevent it
              * from acquiring a reference until this prefetch wins publication;
              * a losing admission must be able to release the slot outright. */
-            uint32 free_entry_no = clockcache_get_free_page(
-               cc, CC_READ_LOADING_STATUS | CC_WRITELOCKED, type, FALSE, TRUE);
+            const entry_status status = CC_READ_LOADING_STATUS | CC_WRITELOCKED;
+            uint32             free_entry_no =
+               clockcache_get_free_page(cc, status, type, FALSE, FALSE);
+            if (free_entry_no == CC_UNMAPPED_ENTRY && state != NULL) {
+               // Pages in this run cannot leave CC_LOADING until we submit
+               // the read. Give it a chance to complete and retry this page.
+               clockcache_prefetch_issue(cc, &state, &state_num_pages, type);
+               free_entry_no =
+                  clockcache_get_free_page(cc, status, type, FALSE, FALSE);
+            }
+            if (free_entry_no == CC_UNMAPPED_ENTRY) {
+               return; // Leave the remaining pages for demand reads.
+            }
             clockcache_entry *entry = &cc->entry[free_entry_no];
             clockcache_entry_set_addr(entry, addr);
             entry->type      = type;

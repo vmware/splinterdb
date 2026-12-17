@@ -12,7 +12,7 @@
 
 #define DB_FILE_NAME    "splinterdb_wide_values_example_db"
 #define DB_FILE_SIZE_MB 1024 // Size of SplinterDB device; Fixed when created
-#define CACHE_SIZE_MB   64   // Size of cache; can be changed across boots
+#define CACHE_SIZE_MB   256  // Size of cache; can be changed across boots
 
 /* Largest key buffer used by this example. */
 #define USER_KEY_BUF_SIZE ((int)100)

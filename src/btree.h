@@ -54,7 +54,8 @@ typedef struct ONDISK btree_format {
  * Therefore, the max # of mini-batches that the mini-allocator can track
  * is limited by the max height of the BTree.
  */
-_Static_assert(BTREE_MAX_HEIGHT + NUM_BLOB_BATCHES <= MINI_MAX_BATCHES,
+#define BTREE_NUM_MINI_BATCHES (NUM_BLOB_BATCHES + BTREE_MAX_HEIGHT)
+_Static_assert(BTREE_NUM_MINI_BATCHES <= MINI_MAX_BATCHES,
                "mini allocator needs room for blob and btree batches");
 
 /*

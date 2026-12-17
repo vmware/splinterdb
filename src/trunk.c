@@ -5392,18 +5392,16 @@ bundle_compactions_destroy(bundle_compaction *completed_bcs,
    }
 }
 
-static platform_status
-enqueue_maplet_compaction(trunk_pivot_state *args,
-                          task_tracker_list *completed);
+static void
+enqueue_maplet_compaction(trunk_pivot_state *args);
 
 static void
 maplet_compaction_task(task *arg)
 {
-   platform_status    rc          = STATUS_OK;
-   platform_status    followup_rc = STATUS_OK;
-   trunk_pivot_state *state       = container_of(arg, trunk_pivot_state, tsk);
-   trunk_context     *context     = state->context;
-   routing_filter     new_maplet  = NULL_ROUTING_FILTER;
+   platform_status    rc         = STATUS_OK;
+   trunk_pivot_state *state      = container_of(arg, trunk_pivot_state, tsk);
+   trunk_context     *context    = state->context;
+   routing_filter     new_maplet = NULL_ROUTING_FILTER;
    bool32             new_maplet_owned = FALSE;
    maplet_compaction_apply_args apply_args;
    threadid                     tid;
@@ -5536,10 +5534,7 @@ maplet_compaction_task(task *arg)
    }
 
    if (finish.enqueue_followup) {
-      followup_rc = enqueue_maplet_compaction(state, &completed);
-      if (!SUCCESS(followup_rc)) {
-         rc = followup_rc;
-      }
+      enqueue_maplet_compaction(state);
    }
 
 cleanup:
@@ -5556,23 +5551,15 @@ cleanup:
    task_tracker_notify_all(&completed);
 }
 
-static platform_status
-enqueue_maplet_compaction(trunk_pivot_state *args, task_tracker_list *completed)
+static void
+enqueue_maplet_compaction(trunk_pivot_state *args)
 {
    trunk_pivot_state_incref(args);
-   platform_status rc = task_enqueue(args->context->ts,
-                                     TASK_TYPE_NORMAL,
-                                     &args->tsk,
-                                     maplet_compaction_task,
-                                     TRUE);
-   if (!SUCCESS(rc)) {
-      platform_error_log("enqueue_maplet_compaction: task_enqueue failed: %d\n",
-                         rc.r);
-      trunk_pivot_state_map_abandon_entry(args->context, args, rc);
-      trunk_pivot_state_map_release_entry(
-         args->context, &args->context->pivot_states, args, completed);
-   }
-   return rc;
+   task_enqueue(args->context->ts,
+                TASK_TYPE_NORMAL,
+                &args->tsk,
+                maplet_compaction_task,
+                TRUE);
 }
 
 /************************
@@ -5751,7 +5738,7 @@ cleanup_branch_merger:
    bc = NULL; // Cannot touch bc after switching to terminal state
 
    if (must_enqueue_maplet_compaction) {
-      rc = enqueue_maplet_compaction(state, &completed);
+      enqueue_maplet_compaction(state);
    }
 
    trunk_pivot_state_map_release_entry(
@@ -5806,28 +5793,14 @@ enqueue_bundle_compaction(trunk_context     *context,
 
          trunk_pivot_state_append_compaction(state, bc);
 
-         rc = task_enqueue(context->ts,
-                           TASK_TYPE_NORMAL,
-                           &bc->tsk,
-                           bundle_compaction_task,
-                           FALSE);
-         // Upon success, the trunk_pivot_state_incref and optional
-         // task_tracker_add are passed to the task.
-
-         if (!SUCCESS(rc)) {
-            trunk_pivot_state_decref(state); // undoes trunk_pivot_state_incref
-            platform_error_log(
-               "enqueue_bundle_compaction: task_enqueue failed: %s\n",
-               platform_status_to_string(rc));
-         }
+         // The task takes the extra pivot reference and any tracker reference.
+         task_enqueue(context->ts,
+                      TASK_TYPE_NORMAL,
+                      &bc->tsk,
+                      bundle_compaction_task,
+                      FALSE);
 
       next:
-         if (!SUCCESS(rc) && bc) {
-            bool32 must_enqueue_maplet_compaction =
-               trunk_pivot_state_finish_bundle_compaction(state, bc, rc);
-            platform_assert(!must_enqueue_maplet_compaction);
-            bc = NULL; // Cannot touch bc after switching to terminal state
-         }
          if (!SUCCESS(rc) && SUCCESS(result)) {
             result = rc;
          }

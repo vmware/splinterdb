@@ -101,7 +101,7 @@ CTEST_SETUP(trunk_split)
    default_data_config_init(&data->data_cfg);
    splinterdb_config cfg = {
       .filename                = "trunk_split_test.db",
-      .cache_size              = 64 * 1024 * 1024,
+      .cache_size              = 256 * 1024 * 1024,
       .disk_size               = 128 * 1024 * 1024,
       .data_cfg                = &data->data_cfg,
       .num_memtable_bg_threads = 0,

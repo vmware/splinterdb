@@ -415,6 +415,7 @@ CTEST2(writeback_set, test_repeated_rounds)
             ASSERT_NOT_NULL(page);
             while (!cache_try_claim(ccp, page)) {
                cache_unget(ccp, page);
+               platform_yield();
                *page = test_cache_get_page(ccp, addr, TRUE, PAGE_TYPE_MISC);
             }
             cache_lock(ccp, page);
@@ -825,6 +826,78 @@ CTEST2(writeback_set, test_failed_prefetch_leaves_demand_read_retryable)
       cache_unget(cc, &page);
       ASSERT_TRUE(SUCCESS(cache_evict(cc, FALSE)));
    }
+}
+
+CTEST2(writeback_set, test_prefetch_with_one_free_slot)
+{
+   uint64 addr = alloc_and_dirty_extent(&data->cc, &data->al);
+   cache_flush(&data->cc.super);
+   ASSERT_TRUE(SUCCESS(cache_evict(&data->cc.super, FALSE)));
+
+   // Use a single clock batch so its index never wraps.
+   const uint64      page_size = data->io_cfg.page_size;
+   clockcache_config cfg;
+   clockcache_config_init(&cfg, &data->io_cfg, 64 * page_size, NULL, TRUE);
+   clockcache clock;
+   ASSERT_TRUE(SUCCESS(clockcache_init(&clock,
+                                       &cfg,
+                                       data->io,
+                                       (allocator *)&data->al,
+                                       "prefetch",
+                                       data->hid,
+                                       platform_get_module_id())));
+   cache       *cc    = &clock.super;
+   cache_stats *stats = &clock.stats[platform_get_tid()];
+   ASSERT_EQUAL_U(1, cfg.batch_capacity);
+
+   // A suspended cleaner owns the only batch. A hint must be able to
+   // give up without publishing a load or stealing the cleaner's lock.
+   clock.batches[0].busy = TRUE;
+   cache_prefetch_page(cc, addr, PAGE_TYPE_MISC);
+   ASSERT_TRUE(clock.batches[0].busy);
+   ASSERT_EQUAL_U(0, stats->prefetches_issued[PAGE_TYPE_MISC]);
+   clock.batches[0].busy = FALSE;
+
+   page_handle guards[63];
+   uint64      base = 0;
+   for (uint64 i = 0; i < ARRAY_SIZE(guards); i++) {
+      uint64 offset = i % cfg.pages_per_extent;
+      if (offset == 0) {
+         ASSERT_TRUE(SUCCESS(allocator_alloc(clock.al, &base, PAGE_TYPE_MISC)));
+      }
+      cache_alloc(cc, base + offset * page_size, PAGE_TYPE_MISC, &guards[i]);
+      memset(page_handle_data(&guards[i]), 0, page_size);
+   }
+
+   // Hold the first completion past the retry. The partial read must be
+   // submitted even though the rest of the extent cannot be admitted.
+   read_fault_install(data->io);
+   cache_prefetch(cc, addr, PAGE_TYPE_MISC);
+   ASSERT_EQUAL_U(1, stats->prefetches_issued[PAGE_TYPE_MISC]);
+   ASSERT_EQUAL_U(1, stats->page_reads[PAGE_TYPE_MISC]);
+   read_fault_complete = TRUE;
+   read_fault_callback(read_fault_callback_arg);
+   data->io->ops = read_saved_ops;
+
+   // With completions enabled the same slot can service every page.
+   cache_reset_stats(cc);
+   cache_prefetch(cc, addr, PAGE_TYPE_MISC);
+   io_wait_all(data->io);
+   ASSERT_EQUAL_U(cfg.pages_per_extent,
+                  stats->prefetches_issued[PAGE_TYPE_MISC]);
+   ASSERT_EQUAL_U(cfg.pages_per_extent, stats->page_reads[PAGE_TYPE_MISC]);
+   uint64      last = cfg.pages_per_extent - 1;
+   page_handle page =
+      test_cache_get_page(cc, addr + last * page_size, FALSE, PAGE_TYPE_MISC);
+   ASSERT_EQUAL_U(last, (uint8)page_handle_data(&page)[0]);
+   cache_unget(cc, &page);
+   for (uint64 i = 0; i < ARRAY_SIZE(guards); i++) {
+      cache_unlock(cc, &guards[i]);
+      cache_unclaim(cc, &guards[i]);
+      cache_unget(cc, &guards[i]);
+   }
+   cache_assert_free(cc);
+   clockcache_deinit(&clock);
 }
 
 typedef struct sync_read_waiter {
