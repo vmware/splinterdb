@@ -477,19 +477,24 @@ typedef struct {
    uint64           leaf_addr;
    uint64           reject_count;
    uint64           rejections;
+   uint64           counted_addr;   // count successful claims of this page
+   uint64           counted_claims; // number of claims of counted_addr
 } retry_leaf_claim_ops;
 
 static bool32
 retry_leaf_claim(cache *cc, page_handle *page)
 {
-   retry_leaf_claim_ops *ops = (retry_leaf_claim_ops *)cc->ops;
-   if (page_handle_addr(page) == ops->leaf_addr
-       && ops->rejections < ops->reject_count)
-   {
+   retry_leaf_claim_ops *ops  = (retry_leaf_claim_ops *)cc->ops;
+   uint64                addr = page_handle_addr(page);
+   if (addr == ops->leaf_addr && ops->rejections < ops->reject_count) {
       ops->rejections++;
       return FALSE;
    }
-   return ops->original->page_try_claim(cc, page);
+   bool32 claimed = ops->original->page_try_claim(cc, page);
+   if (claimed && addr == ops->counted_addr) {
+      ops->counted_claims++;
+   }
+   return claimed;
 }
 
 CTEST2(btree_stress, insert_retries_sibling_claim_before_allocating)
@@ -502,8 +507,9 @@ CTEST2(btree_stress, insert_retries_sibling_claim_before_allocating)
    uint8   value[IO_MAX_PAGE_SIZE / 3] = {1};
    message msg                         = message_create_internal(
       MESSAGE_TYPE_INSERT, NULL, slice_create(btree_page_size(cfg) / 3, value));
-   retry_leaf_claim_ops ops = {
-      .super = *cc->ops, .original = cc->ops, .reject_count = 101};
+   retry_leaf_claim_ops ops = {.super        = *cc->ops,
+                               .original     = cc->ops,
+                               .reject_count = BTREE_CLAIM_RETRIES + 1};
    ops.super.page_try_claim = retry_leaf_claim;
    uint64 next_leaf         = 0;
    for (uint64 i = 0; i < 5; i++) {
@@ -546,6 +552,74 @@ CTEST2(btree_stress, insert_retries_sibling_claim_before_allocating)
    ASSERT_EQUAL_U(3, hdr->num_entries);
    ASSERT_EQUAL_U(next_leaf, btree_get_child_addr(cfg, hdr, 1));
    cache_unget(cc, &root);
+   ASSERT_TRUE(btree_verify_tree(cc, cfg, root_addr, PAGE_TYPE_MEMTABLE));
+}
+
+// Return the root's last leaf if it holds two entries, else 0.
+static uint64
+full_last_leaf(cache *cc, btree_config *cfg, uint64 root_addr)
+{
+   page_handle root =
+      test_cache_get_page(cc, root_addr, TRUE, PAGE_TYPE_MEMTABLE);
+   btree_hdr *hdr       = (btree_hdr *)page_handle_data(&root);
+   uint64     leaf_addr = 0;
+   if (hdr->height == 1) {
+      leaf_addr = btree_get_child_addr(cfg, hdr, hdr->num_entries - 1);
+      page_handle leaf =
+         test_cache_get_page(cc, leaf_addr, TRUE, PAGE_TYPE_MEMTABLE);
+      if (((btree_hdr *)page_handle_data(&leaf))->num_entries != 2) {
+         leaf_addr = 0;
+      }
+      cache_unget(cc, &leaf);
+   }
+   cache_unget(cc, &root);
+   return leaf_addr;
+}
+
+CTEST2(btree_stress, insert_releases_parent_after_leaf_claim_retries)
+{
+   cache         *cc  = &data->cc.super;
+   btree_config  *cfg = &data->dbtree_cfg;
+   mini_allocator mini;
+   uint64 root_addr = test_btree_create(cc, cfg, &mini, PAGE_TYPE_MEMTABLE);
+   // Two values fit in each leaf. Ascending keys fill the last leaf.
+   uint8   value[IO_MAX_PAGE_SIZE / 3] = {1};
+   message msg                         = message_create_internal(
+      MESSAGE_TYPE_INSERT, NULL, slice_create(btree_page_size(cfg) / 3, value));
+   retry_leaf_claim_ops ops = {.super        = *cc->ops,
+                               .original     = cc->ops,
+                               .reject_count = BTREE_CLAIM_RETRIES + 1};
+   ops.super.page_try_claim = retry_leaf_claim;
+   for (uint64 i = 0; i < 8 && ops.leaf_addr == 0; i++) {
+      // Once the last leaf is full, the next key must split it. That insert
+      // claims the parent, then cannot claim the leaf.
+      ops.leaf_addr = full_last_leaf(cc, cfg, root_addr);
+      if (ops.leaf_addr != 0) {
+         ops.counted_addr = root_addr;
+      }
+      uint64               key_data = htobe64(i);
+      btree_insert_results results;
+      btree_insert_results_init(&results, NULL);
+      cc->ops = &ops.super;
+      platform_status rc =
+         btree_insert(cc,
+                      cfg,
+                      data->hid,
+                      data->test_scratch,
+                      root_addr,
+                      &mini,
+                      key_create(FALSE, sizeof(key_data), &key_data),
+                      msg,
+                      &results);
+      cc->ops = ops.original;
+      btree_insert_results_deinit(&results);
+      ASSERT_TRUE(SUCCESS(rc));
+   }
+   ASSERT_NOT_EQUAL(0, ops.leaf_addr);
+   ASSERT_EQUAL_U(ops.reject_count, ops.rejections);
+   // Running out of retries released the parent's claim, and the restarted
+   // insert claimed it again, rather than holding it while it waited.
+   ASSERT_EQUAL_U(2, ops.counted_claims);
    ASSERT_TRUE(btree_verify_tree(cc, cfg, root_addr, PAGE_TYPE_MEMTABLE));
 }
 

@@ -2365,7 +2365,7 @@ btree_split_child_leaf(cache                 *cc,
             break;
          }
          btree_node_unget(cc, cfg, &child_next);
-         if (retries == 100) {
+         if (retries == BTREE_CLAIM_RETRIES) {
             *retry_claim = TRUE;
             rc           = STATUS_BUSY;
             goto release_claims;
@@ -2405,8 +2405,11 @@ btree_split_child_leaf(cache                 *cc,
       rc = btree_insert_invoke_callback(results);
    }
    if (!SUCCESS(rc)) {
-      // No pivot points to this page. The mini-allocator still owns the
-      // extent, but the page can be evicted. Clear it before writeback.
+      // No pivot points to this page, but it is dirty, so it will still be
+      // written to an extent that the mini-allocator owns. cache_alloc does
+      // not clear pages, so zero it rather than write out the stale contents
+      // of the page that last used this cache entry. Unpin it so it can be
+      // evicted.
       memset(right_child.hdr, 0, btree_page_size(cfg));
       cache_unpin(cc, &right_child.page);
       btree_node_full_unlock(cc, cfg, &right_child);
@@ -3131,8 +3134,16 @@ start_over:
       goto retry_claim;
    }
    bool32 need_to_rebuild_spec = FALSE;
-   while (!btree_node_claim(cc, cfg, &child_node)) {
+   for (uint64 retries = 0; !btree_node_claim(cc, cfg, &child_node); retries++)
+   {
       btree_node_unget(cc, cfg, &child_node);
+      if (retries == BTREE_CLAIM_RETRIES) {
+         // Stop blocking splits of our parent's other children.
+         btree_node_unclaim(cc, cfg, &parent_node);
+         btree_node_unget(cc, cfg, &parent_node);
+         destroy_leaf_incorporate_spec(&spec);
+         goto retry_claim;
+      }
       platform_sleep_ns(leaf_wait);
       leaf_wait = leaf_wait > 2048 ? leaf_wait : 2 * leaf_wait;
       rc        = btree_node_get(cc, cfg, &child_node, PAGE_TYPE_MEMTABLE);

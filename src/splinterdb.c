@@ -512,12 +512,21 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
    uint64                 cache_extents = cfg.cache_size / cfg.extent_size;
    if (cache_extents / mt_cfg->max_memtables < mt_cfg->max_extents_per_memtable)
    {
-      platform_error_log(
-         "Cache holds %lu extents, but %lu pinned memtables require a "
-         "budget of %lu extents each.\n",
-         cache_extents,
-         mt_cfg->max_memtables,
-         mt_cfg->max_extents_per_memtable);
+      if (mt_cfg->max_extents_per_memtable
+          > UINT64_MAX / cfg.extent_size / mt_cfg->max_memtables)
+      {
+         platform_error_log("Memtable capacity %lu needs more cache than can "
+                            "be configured.\n",
+                            cfg.memtable_capacity);
+      } else {
+         platform_error_log("Cache size %lu is too small: %lu pinned "
+                            "memtables need at least %lu bytes.\n",
+                            cfg.cache_size,
+                            mt_cfg->max_memtables,
+                            mt_cfg->max_memtables
+                               * mt_cfg->max_extents_per_memtable
+                               * cfg.extent_size);
+      }
       return STATUS_BAD_PARAM;
    }
 

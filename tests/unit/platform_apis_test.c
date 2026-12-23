@@ -569,6 +569,12 @@ CTEST2(platform_api, test_condvar_lock_asserts_on_error)
    pid_t child = fork();
    ASSERT_TRUE(child >= 0);
    if (child == 0) {
+      // Only this thread exists in the child. If another thread held a lock
+      // that the assertion path needs (stdio, malloc) at the fork, the child
+      // would hang, and so would waitpid() below. Die of SIGALRM instead,
+      // which fails the SIGABRT check.
+      signal(SIGALRM, SIG_DFL);
+      alarm(30);
       const struct rlimit no_core = {0, 0};
       setrlimit(RLIMIT_CORE, &no_core);
       set_log_streams_for_tests(MSG_LEVEL_ERRORS);

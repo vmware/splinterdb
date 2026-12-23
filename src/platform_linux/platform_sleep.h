@@ -21,6 +21,12 @@ platform_pause()
 #endif
 }
 
+/*
+ * Callers use this as backoff while they wait for another thread to release
+ * something. A platform with a cooperative scheduler must yield here, even
+ * for very short durations; Linux threads are preemptive, so short sleeps
+ * spin instead.
+ */
 static inline void
 platform_sleep_ns(uint64 ns)
 {
@@ -36,6 +42,10 @@ platform_sleep_ns(uint64 ns)
    }
 }
 
+/*
+ * Let other runnable threads run before retrying an operation that depends
+ * on them. A no-op on Linux, whose threads are preemptive.
+ */
 static inline void
 platform_yield()
 {

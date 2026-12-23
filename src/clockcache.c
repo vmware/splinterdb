@@ -37,6 +37,10 @@
 // Number of batches that the cleaner hand is ahead of the evictor hand
 #define CC_CLEANER_GAP 512
 
+// Number of batches a thread tries while looking for a free page before it
+// yields, so the time between yields does not grow with the cache size
+#define CC_BATCHES_BETWEEN_YIELDS 16
+
 /*
  * How many times a thread blocked in clockcache_get_write() will re-issue a
  * failed writeback itself before falling back to waiting for the cleaner or a
@@ -1822,6 +1826,11 @@ clockcache_try_acquire_batch(clockcache *cc, bool32 is_urgent)
  *
  *      Returns a free page with the given status and ref count, or
  *      CC_UNMAPPED_ENTRY after three unsuccessful passes if nonblocking.
+ *
+ *      A pass is batch_capacity attempts by this thread. When many threads
+ *      search at once, the shared hand laps the cache several times per
+ *      pass, so a thread cleans urgently, or gives up if nonblocking, only
+ *      after it alone has failed for a whole pass.
  *----------------------------------------------------------------------
  */
 uint32
@@ -1834,6 +1843,7 @@ clockcache_get_free_page(clockcache *cc,
    uint32            entry_no;
    uint64            num_passes   = 0;
    uint64            batches_left = cc->cfg->batch_capacity;
+   uint64            attempts     = 0;
    const threadid    tid          = platform_get_tid();
    clockcache_entry *entry;
 
@@ -1855,7 +1865,11 @@ clockcache_get_free_page(clockcache *cc,
                return CC_UNMAPPED_ENTRY;
             }
             batches_left = cc->cfg->batch_capacity;
+         } else if (attempts != 0 && attempts % CC_BATCHES_BETWEEN_YIELDS == 0)
+         {
+            platform_yield();
          }
+         attempts++;
          batches_left--;
          batch = clockcache_try_acquire_batch(cc, num_passes != 0);
          if (batch == CC_UNMAPPED_ENTRY) {
@@ -2050,6 +2064,22 @@ clockcache_alloc(clockcache *cc, uint64 addr, page_type type, page_handle *page)
 }
 
 /*
+ * Wait for a load of entry_number that another thread started. Reaping
+ * completions is not always enough: a prefetch marks each page of a run
+ * CC_LOADING before it submits the run's read, and it may yield while it
+ * finds an entry for the next page. Give the loader a turn on a cooperative
+ * scheduler.
+ */
+static void
+clockcache_wait_for_load(clockcache *cc, uint32 entry_number)
+{
+   while (clockcache_test_flag(cc, entry_number, CC_LOADING)) {
+      platform_yield();
+      clockcache_wait(cc);
+   }
+}
+
+/*
  *----------------------------------------------------------------------
  * clockcache_try_page_discard --
  *
@@ -2092,9 +2122,7 @@ clockcache_try_page_discard(clockcache *cc, uint64 addr)
       }
 
       /* 2. wait for loading */
-      while (clockcache_test_flag(cc, entry_number, CC_LOADING)) {
-         clockcache_wait(cc);
-      }
+      clockcache_wait_for_load(cc, entry_number);
 
       clockcache_entry *entry = clockcache_get_entry(cc, entry_number);
 
@@ -2242,9 +2270,7 @@ clockcache_get_in_cache(clockcache      *cc,           // IN
       }
    }
 
-   while (clockcache_test_flag(cc, entry_number, CC_LOADING)) {
-      clockcache_wait(cc);
-   }
+   clockcache_wait_for_load(cc, entry_number);
    clockcache_entry *entry = clockcache_get_entry(cc, entry_number);
    if (!SUCCESS(entry->read_status)) {
       *rc = entry->read_status;
