@@ -329,7 +329,7 @@ assert_dbl_far(double      exp,
 #define VFPRINTF_USERMSG(fh, message)                                          \
    do {                                                                        \
       va_list varargs;                                                         \
-      va_start(varargs, (message));                                            \
+      va_start(varargs, message);                                              \
       vfprintf((fh), (message), varargs);                                      \
       va_end(varargs);                                                         \
    } while (0)

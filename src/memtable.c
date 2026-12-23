@@ -610,5 +610,15 @@ memtable_config_init(memtable_config *cfg,
    uint64 extent_size = cache_config_extent_size(btree_cfg->cache_cfg);
    cfg->max_extents_per_memtable =
       physical_capacity / extent_size + (physical_capacity % extent_size != 0);
+
+   // mini_init_with_types counts the root/metadata extent and one reserved
+   // extent per batch. A tree already full at creation would rotate forever.
+   if (cfg->max_extents_per_memtable <= 1 + BTREE_NUM_MINI_BATCHES) {
+      platform_error_log("Memtable capacity must exceed %lu bytes for this "
+                         "extent size.\n",
+                         (1 + BTREE_NUM_MINI_BATCHES) * extent_size
+                            / MEMTABLE_SPACE_OVERHEAD_FACTOR);
+      return STATUS_BAD_PARAM;
+   }
    return STATUS_OK;
 }

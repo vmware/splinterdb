@@ -326,7 +326,7 @@ CTEST2(splinterdb_quick, test_get_config_returns_effective_config)
    ASSERT_TRUE(cfg != &data->cfg);
 
    ASSERT_STREQ(TEST_CONFIG_DEFAULT_IO_FILENAME, cfg->filename);
-   ASSERT_EQUAL(64 * Mega, cfg->cache_size);
+   ASSERT_EQUAL(256 * Mega, cfg->cache_size);
    ASSERT_EQUAL(127 * Mega, cfg->disk_size);
    ASSERT_TRUE(data->cfg.data_cfg == cfg->data_cfg);
    ASSERT_EQUAL(data->cfg.use_shmem, cfg->use_shmem);
@@ -4101,7 +4101,7 @@ static void
 create_default_cfg(splinterdb_config *out_cfg, data_config *default_data_cfg)
 {
    *out_cfg = (splinterdb_config){.filename   = TEST_CONFIG_DEFAULT_IO_FILENAME,
-                                  .cache_size = 64 * Mega,
+                                  .cache_size = 256 * Mega,
                                   .disk_size  = 127 * Mega,
                                   .use_shmem  = FALSE,
                                   .data_cfg   = default_data_cfg};
@@ -5473,6 +5473,7 @@ CTEST2(splinterdb_quick, test_blob_tree_crash_recovery)
    data->cfg.use_log                   = TRUE;
    data->cfg.disk_size                 = 384 * Mega;
    data->cfg.memtable_capacity         = 128 * Mega;
+   data->cfg.cache_size                = 1024 * Mega;
    data->cfg.checkpoint_log_size_bytes = UINT64_MAX;
    data->cfg.num_normal_bg_threads     = 0;
    data->cfg.num_memtable_bg_threads   = 0;
@@ -5793,6 +5794,7 @@ CTEST2(splinterdb_quick, test_large_key_crash_recovery)
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    data->cfg.disk_size                 = 384 * Mega;
    data->cfg.memtable_capacity         = 64 * Mega;
+   data->cfg.cache_size                = 512 * Mega;
    data->cfg.checkpoint_log_size_bytes = UINT64_MAX;
    data->cfg.num_normal_bg_threads     = 0;
    data->cfg.num_memtable_bg_threads   = 0;

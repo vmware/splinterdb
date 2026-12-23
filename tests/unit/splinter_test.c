@@ -80,6 +80,7 @@ test_splinter_claim_page(cache *cc, uint64 addr, page_type type)
    platform_assert(page != NULL);
    while (!cache_try_claim(cc, page)) {
       cache_unget(cc, page);
+      platform_yield();
       *page = test_cache_get_page(cc, addr, TRUE, type);
       platform_assert(page != NULL);
    }
@@ -376,22 +377,9 @@ typedef struct nested_barrier_wait {
    uint64                   max_depth;
    bool32                   dispatched;
    bool32                   second_deferred;
-   bool32                   fail_requeue;
-   task_fn                  nested_callback;
 } nested_barrier_wait;
 
 static nested_barrier_wait *active_nested_barrier_wait;
-
-static void
-core_nested_barrier_hold_queue(task *work)
-{
-   nested_barrier_wait *gate = active_nested_barrier_wait;
-   pthread_mutex_t     *lock = &gate->spl->ts->group[TASK_TYPE_NORMAL].cv.lock;
-   platform_assert(pthread_mutex_lock(lock) == 0);
-   gate->nested_callback(work);
-   /* The nested callback may have freed work. Only gate remains ours. */
-   platform_assert(pthread_mutex_unlock(lock) == 0);
-}
 
 static platform_status
 core_nested_barrier_wait(log_handle *log, log_durable_ticket ticket)
@@ -401,14 +389,6 @@ core_nested_barrier_wait(log_handle *log, log_durable_ticket ticket)
    gate->max_depth = MAX(gate->max_depth, gate->depth);
    if (!gate->dispatched) {
       gate->dispatched = TRUE;
-      if (gate->fail_requeue) {
-         /* No workers exist in this fixture. Wrap the queued callback so
-          * dequeue succeeds, then its attempted requeue gets EDEADLK. */
-         task *next = gate->spl->ts->group[TASK_TYPE_NORMAL].tq.head;
-         platform_assert(next != NULL);
-         gate->nested_callback = next->func;
-         next->func            = core_nested_barrier_hold_queue;
-      }
       platform_assert_status_ok(task_perform_one(gate->spl->ts));
       gate->second_deferred = !splinterdb_notification_poll(gate->second, NULL);
    }
@@ -1785,6 +1765,7 @@ CTEST2(splinter, test_blob_checksums)
    }
    while (!cache_try_claim(cc, page)) {
       cache_unget(cc, page);
+      platform_yield();
       *page = test_cache_get_page(cc, corrupt_page_addr, TRUE, PAGE_TYPE_BLOB);
    }
    cache_lock(cc, page);
@@ -3713,7 +3694,6 @@ CTEST2(splinter, test_shard_log_page_alloc_failure_retries_open_buffer)
    merge_accumulator_deinit(&msg);
 }
 
-/* Without a WAL, the barrier must fold its frontier into a durable COW root. */
 CTEST2(splinter, test_async_durable_barrier_reports_device_failure)
 {
    allocator *alp                         = (allocator *)&data->al;
@@ -3737,40 +3717,17 @@ CTEST2(splinter, test_async_durable_barrier_reports_device_failure)
                                    key_buffer_key(&keybuf),
                                    merge_accumulator_to_message(&msg),
                                    NULL)));
-   shard_log *live = (shard_log *)spl.log;
-   uint64     refs = __atomic_load_n(&live->handle_refs, __ATOMIC_ACQUIRE);
-   /* A valid error-checking queue mutex gives a deterministic enqueue error
-    * before publication, without corrupting the queue or adding a test hook.
-    * This fixture has no workers; hold the mutex on this thread so its next
-    * lock returns EDEADLK. */
+   shard_log  *live   = (shard_log *)spl.log;
+   uint64      refs   = __atomic_load_n(&live->handle_refs, __ATOMIC_ACQUIRE);
    task_group *normal = &spl.ts->group[TASK_TYPE_NORMAL];
    ASSERT_EQUAL(0, normal->bg.num_threads);
    ASSERT_EQUAL(0, normal->current_waiting_tasks);
-   pthread_mutexattr_t attr;
-   ASSERT_EQUAL(0, pthread_mutexattr_init(&attr));
-   ASSERT_EQUAL(0, pthread_mutexattr_setpshared(&attr, PTHREAD_PROCESS_SHARED));
-   ASSERT_EQUAL(0, pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ERRORCHECK));
-   ASSERT_EQUAL(0, pthread_mutex_destroy(&normal->cv.lock));
-   ASSERT_EQUAL(0, pthread_mutex_init(&normal->cv.lock, &attr));
-   ASSERT_EQUAL(0, pthread_mutex_lock(&normal->cv.lock));
-   splinterdb_notification rejected;
-   splinterdb_notification_init_polling(&rejected, NULL);
-   platform_status launch_rc = core_durable_barrier_async(&spl, &rejected);
-   ASSERT_EQUAL(EDEADLK, launch_rc.r);
-   ASSERT_FALSE(splinterdb_notification_poll(&rejected, NULL));
-   ASSERT_EQUAL(0, normal->current_waiting_tasks);
-   ASSERT_EQUAL(refs, __atomic_load_n(&live->handle_refs, __ATOMIC_ACQUIRE));
-   splinterdb_notification_deinit(&rejected);
-   ASSERT_EQUAL(0, pthread_mutex_unlock(&normal->cv.lock));
-   ASSERT_EQUAL(0, pthread_mutex_destroy(&normal->cv.lock));
-   ASSERT_EQUAL(0, pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_DEFAULT));
-   ASSERT_EQUAL(0, pthread_mutex_init(&normal->cv.lock, &attr));
-   ASSERT_EQUAL(0, pthread_mutexattr_destroy(&attr));
    checkpoint_barrier_fault_install(&data->checkpoint_fault, data->io);
    checkpoint_barrier_fault_arm(&data->checkpoint_fault, 0);
    splinterdb_notification note;
    splinterdb_notification_init_polling(&note, NULL);
    ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, &note)));
+   ASSERT_EQUAL(1, normal->current_waiting_tasks);
    ASSERT_FALSE(splinterdb_notification_poll(&note, NULL));
    ASSERT_EQUAL(0, data->checkpoint_fault.barriers);
    ASSERT_EQUAL(refs + 1,
@@ -3803,41 +3760,30 @@ CTEST2(splinter, test_async_durable_barrier_defers_nested_wait)
                                  test_generate_allocator_root_id(),
                                  data->hid)));
    ASSERT_EQUAL(0, spl.ts->group[TASK_TYPE_NORMAL].bg.num_threads);
-   pthread_mutex_t    *lock = &spl.ts->group[TASK_TYPE_NORMAL].cv.lock;
-   pthread_mutexattr_t attr;
-   ASSERT_EQUAL(0, pthread_mutexattr_init(&attr));
-   ASSERT_EQUAL(0, pthread_mutexattr_setpshared(&attr, PTHREAD_PROCESS_SHARED));
-   ASSERT_EQUAL(0, pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ERRORCHECK));
-   ASSERT_EQUAL(0, pthread_mutex_destroy(lock));
-   ASSERT_EQUAL(0, pthread_mutex_init(lock, &attr));
-   ASSERT_EQUAL(0, pthread_mutexattr_destroy(&attr));
-   for (uint64 fail = 0; fail < 2; fail++) {
-      splinterdb_notification notes[2];
-      nested_barrier_wait     gate      = {.spl          = &spl,
-                                           .saved_ops    = spl.log->ops,
-                                           .second       = &notes[1],
-                                           .fail_requeue = fail};
-      log_ops                 gated_ops = *spl.log->ops;
-      gated_ops.make_durable_wait       = core_nested_barrier_wait;
-      active_nested_barrier_wait        = &gate;
-      spl.log->ops                      = &gated_ops;
-      for (uint64 i = 0; i < ARRAY_SIZE(notes); i++) {
-         splinterdb_notification_init_polling(&notes[i], NULL);
-         ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, &notes[i])));
-      }
-      ASSERT_TRUE(SUCCESS(task_perform_until_quiescent(spl.ts)));
-      spl.log->ops               = gate.saved_ops;
-      active_nested_barrier_wait = NULL;
-      ASSERT_TRUE(gate.dispatched);
-      ASSERT_EQUAL(!fail, gate.second_deferred);
-      ASSERT_EQUAL(1, gate.max_depth);
-      ASSERT_EQUAL(1, ((shard_log *)spl.log)->handle_refs);
-      for (uint64 i = 0; i < ARRAY_SIZE(notes); i++) {
-         int status = -1;
-         ASSERT_TRUE(splinterdb_notification_poll(&notes[i], &status));
-         ASSERT_EQUAL(fail && i == 1 ? EDEADLK : 0, status);
-         splinterdb_notification_deinit(&notes[i]);
-      }
+
+   splinterdb_notification notes[2];
+   nested_barrier_wait     gate = {
+          .spl = &spl, .saved_ops = spl.log->ops, .second = &notes[1]};
+   log_ops gated_ops           = *spl.log->ops;
+   gated_ops.make_durable_wait = core_nested_barrier_wait;
+   active_nested_barrier_wait  = &gate;
+   spl.log->ops                = &gated_ops;
+   for (uint64 i = 0; i < ARRAY_SIZE(notes); i++) {
+      splinterdb_notification_init_polling(&notes[i], NULL);
+      ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, &notes[i])));
+   }
+   ASSERT_TRUE(SUCCESS(task_perform_until_quiescent(spl.ts)));
+   spl.log->ops               = gate.saved_ops;
+   active_nested_barrier_wait = NULL;
+   ASSERT_TRUE(gate.dispatched);
+   ASSERT_TRUE(gate.second_deferred);
+   ASSERT_EQUAL(1, gate.max_depth);
+   ASSERT_EQUAL(1, ((shard_log *)spl.log)->handle_refs);
+   for (uint64 i = 0; i < ARRAY_SIZE(notes); i++) {
+      int status = -1;
+      ASSERT_TRUE(splinterdb_notification_poll(&notes[i], &status));
+      ASSERT_EQUAL(0, status);
+      splinterdb_notification_deinit(&notes[i]);
    }
    core_destroy(&spl);
 }

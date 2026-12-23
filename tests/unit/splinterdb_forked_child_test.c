@@ -96,7 +96,7 @@ CTEST2(splinterdb_forked_child, automatic_log_barriers_survive_process_exit)
    for (unsigned variant = 0; variant < 3; variant++) {
       splinterdb_config cfg = {
          .filename                   = data->master_cfg.io_filename,
-         .cache_size                 = 64 * Mega,
+         .cache_size                 = 256 * Mega,
          .disk_size                  = 4 * Giga,
          .data_cfg                   = &dcfg,
          .use_log                    = TRUE,
@@ -591,9 +591,10 @@ create_default_cfg(splinterdb_config *out_cfg, data_config *default_data_cfg)
 {
    *out_cfg = (splinterdb_config){.filename   = TEST_CONFIG_DEFAULT_IO_FILENAME,
                                   .cache_size = 64 * Mega,
-                                  .disk_size  = 10 * Giga,
-                                  .use_shmem  = TRUE,
-                                  .data_cfg   = default_data_cfg};
+                                  .memtable_capacity = 8 * Mega,
+                                  .disk_size         = 10 * Giga,
+                                  .use_shmem         = TRUE,
+                                  .data_cfg          = default_data_cfg};
 }
 
 /*

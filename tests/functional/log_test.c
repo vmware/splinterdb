@@ -1773,6 +1773,7 @@ test_log_malformed_record_bounds(clockcache        *cc,
    page_handle *page = &acquired_page;
    while (!cache_try_claim(cacheh, page)) {
       cache_unget(cacheh, page);
+      platform_yield();
       *page = test_cache_get_page(cacheh, sealed.addr, TRUE, PAGE_TYPE_LOG);
    }
    cache_lock(cacheh, page);
@@ -1849,6 +1850,7 @@ test_log_group_page_cycle(clockcache        *cc,
    page_handle *page = &acquired_page;
    while (!cache_try_claim(cacheh, page)) {
       cache_unget(cacheh, page);
+      platform_yield();
       *page = test_cache_get_page(cacheh, sealed.addr, TRUE, PAGE_TYPE_LOG);
    }
    cache_lock(cacheh, page);
@@ -1966,6 +1968,7 @@ test_log_blob_checksum_prefix(clockcache        *cc,
    page_handle *page = &acquired_page;
    while (!cache_try_claim(cacheh, page)) {
       cache_unget(cacheh, page);
+      platform_yield();
       *page =
          test_cache_get_page(cacheh, corrupt_page_addr, TRUE, PAGE_TYPE_BLOB);
    }
@@ -2199,6 +2202,7 @@ test_log_missing_group_preserves_prefix(clockcache             *cc,
 
    while (!cache_try_claim(cacheh, page)) {
       cache_unget(cacheh, page);
+      platform_yield();
       *page = test_cache_get_page(cacheh, missing_addr, TRUE, PAGE_TYPE_LOG);
    }
    cache_lock(cacheh, page);

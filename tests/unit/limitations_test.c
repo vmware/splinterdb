@@ -300,6 +300,34 @@ CTEST2(limitations, test_splinterdb_create_invalid_fanout)
    ASSERT_EQUAL(0, splinterdb_close(&kvsb, FALSE));
 }
 
+CTEST2(limitations, test_cache_must_fit_all_pinned_memtables)
+{
+   splinterdb       *db = NULL;
+   splinterdb_config cfg;
+   data_config       dcfg;
+   default_data_config_init(&dcfg);
+   create_default_cfg(&cfg, &dcfg, data->use_shmem);
+
+   // Four default memtables have a combined physical budget of 192 MiB.
+   cfg.cache_size = 192 * MiB - 64 * cfg.page_size;
+   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&cfg, &db));
+   ASSERT_NULL(db);
+   cfg.cache_size = 192 * MiB;
+   ASSERT_EQUAL(0, splinterdb_create(&cfg, &db));
+   ASSERT_EQUAL(0, splinterdb_close(&db, FALSE));
+
+   // Each slot needs its own final partial extent. On open the extent
+   // size comes from the database.
+   cfg.memtable_capacity = 1 * MiB + 1;
+   cfg.cache_size        = 8 * MiB + 2 * cfg.extent_size;
+   cfg.extent_size       = 0;
+   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_open(&cfg, &db));
+   ASSERT_NULL(db);
+   cfg.cache_size = 8 * MiB + 4 * TEST_CONFIG_DEFAULT_EXTENT_SIZE;
+   ASSERT_EQUAL(0, splinterdb_open(&cfg, &db));
+   ASSERT_EQUAL(0, splinterdb_close(&db, FALSE));
+}
+
 CTEST2(limitations, test_splinterdb_create_invalid_memtable_capacity)
 {
    splinterdb       *kvsb = NULL;
@@ -309,31 +337,31 @@ CTEST2(limitations, test_splinterdb_create_invalid_memtable_capacity)
    default_data_config_init(&default_data_cfg);
    create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
    cfg.memtable_capacity = UINT64_MAX / MEMTABLE_SPACE_OVERHEAD_FACTOR + 1;
-
-   int rc = splinterdb_create(&cfg, &kvsb);
-   ASSERT_NOT_EQUAL(0, rc);
+   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&cfg, &kvsb));
+   cfg.memtable_capacity--;
+   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&cfg, &kvsb));
 }
 
-CTEST2(limitations, test_memtable_capacity_rounds_up_to_one_extent)
+CTEST2(limitations, test_memtable_capacity_must_allow_first_insert)
 {
-   io_config io_cfg;
-   ZERO_CONTENTS(&io_cfg);
-   io_cfg.page_size   = 4 * KiB;
-   io_cfg.extent_size = 128 * KiB;
+   splinterdb       *db = NULL;
+   splinterdb_config cfg;
+   data_config       dcfg;
+   default_data_config_init(&dcfg);
+   create_default_cfg(&cfg, &dcfg, data->use_shmem);
 
-   clockcache_config cache_cfg;
-   clockcache_config_init(
-      &cache_cfg, &io_cfg, 64 * io_cfg.page_size, "", FALSE);
-
-   data_config data_cfg;
-   default_data_config_init(&data_cfg);
-   btree_config btree_cfg;
-   btree_config_init(&btree_cfg, &cache_cfg.super, &data_cfg);
-
-   memtable_config mt_cfg;
-   platform_status rc = memtable_config_init(&mt_cfg, &btree_cfg, 1, 1);
-   ASSERT_EQUAL(STATUS_OK.r, rc.r);
-   ASSERT_EQUAL(1, mt_cfg.max_extents_per_memtable);
+   // An empty tree already uses 11 extents. One more byte rounds the
+   // physical limit up to 12 extents and admits the first insertion.
+   cfg.memtable_capacity =
+      11 * cfg.extent_size / MEMTABLE_SPACE_OVERHEAD_FACTOR;
+   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&cfg, &db));
+   ASSERT_NULL(db);
+   cfg.memtable_capacity++;
+   ASSERT_EQUAL(0, splinterdb_create(&cfg, &db));
+   ASSERT_EQUAL(0,
+                splinterdb_insert(
+                   db, slice_create(1, "k"), message_create(1, "v"), NULL));
+   ASSERT_EQUAL(0, splinterdb_close(&db, FALSE));
 }
 
 CTEST2(limitations, test_splinterdb_create_invalid_data_callbacks)
@@ -690,7 +718,7 @@ create_default_cfg(splinterdb_config *out_cfg,
 {
    *out_cfg =
       (splinterdb_config){.filename    = TEST_CONFIG_DEFAULT_IO_FILENAME,
-                          .cache_size  = 64 * Mega,
+                          .cache_size  = 256 * Mega,
                           .disk_size   = 127 * Mega,
                           .page_size   = TEST_CONFIG_DEFAULT_PAGE_SIZE,
                           .extent_size = TEST_CONFIG_DEFAULT_EXTENT_SIZE,

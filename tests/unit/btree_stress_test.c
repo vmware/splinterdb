@@ -260,6 +260,14 @@ failing_insert_callback(void *arg)
    return STATUS_LIMIT_EXCEEDED;
 }
 
+static platform_status
+busy_insert_callback(void *arg)
+{
+   failing_insert_callback_context *ctxt = arg;
+   // Bound a mistaken retry so a regression fails instead of hanging.
+   return ++ctxt->calls == 1 ? STATUS_BUSY : STATUS_LIMIT_EXCEEDED;
+}
+
 CTEST2(btree_stress, insert_callback_failure_abandons_insert)
 {
    uint8          keybuf[1024];
@@ -323,28 +331,47 @@ CTEST2(btree_stress, insert_callback_failure_abandons_insert)
    lookup_result_deinit(&lookup);
 }
 
+static uint64
+count_pins(const clockcache *cc)
+{
+   uint64 pins = 0;
+   for (uint32 i = 0; i < cc->cfg->page_capacity; i++) {
+      pins += cc->pincount[i];
+   }
+   return pins;
+}
+
+static platform_status
+reject_blob_retain(allocator *al, uint64 addr, refcount *new_count)
+{
+   return STATUS_NO_MEMORY;
+}
+
 CTEST2(btree_stress, insert_callback_failure_after_root_growth)
 {
    mini_allocator mini;
    uint64         root_addr = test_btree_create(
       (cache *)&data->cc, &data->dbtree_cfg, &mini, PAGE_TYPE_MEMTABLE);
-   uint8 value[100] = {1};
+   // The first value is a blob so returning it requires a retain.
+   uint8 value[8192] = {1};
 
    for (uint64 i = 0; i < 25; i++) {
       uint64               key_data = htobe64(i);
       btree_insert_results results;
       btree_insert_results_init(&results, NULL);
-      platform_status rc = btree_insert(
-         (cache *)&data->cc,
-         &data->dbtree_cfg,
-         data->hid,
-         data->test_scratch,
-         root_addr,
-         &mini,
-         key_create(FALSE, sizeof(key_data), &key_data),
-         message_create_internal(
-            MESSAGE_TYPE_INSERT, NULL, slice_create(sizeof(value), value)),
-         &results);
+      platform_status rc =
+         btree_insert((cache *)&data->cc,
+                      &data->dbtree_cfg,
+                      data->hid,
+                      data->test_scratch,
+                      root_addr,
+                      &mini,
+                      key_create(FALSE, sizeof(key_data), &key_data),
+                      message_create_internal(
+                         MESSAGE_TYPE_INSERT,
+                         NULL,
+                         slice_create(i == 0 ? sizeof(value) : 100, value)),
+                      &results);
       btree_insert_results_deinit(&results);
       ASSERT_TRUE(SUCCESS(rc));
    }
@@ -358,30 +385,69 @@ CTEST2(btree_stress, insert_callback_failure_after_root_growth)
                                              &height)));
    ASSERT_EQUAL_U(0, height);
 
-   uint8  large_value[1400] = {2};
+   uint64  pins_before       = count_pins(&data->cc);
+   uint8   large_value[1400] = {2};
+   message replacement =
+      message_create_internal(MESSAGE_TYPE_INSERT,
+                              NULL,
+                              slice_create(sizeof(large_value), large_value));
    uint64 rejected_key_data = htobe64(UINT64_MAX);
    key    rejected_key =
       key_create(FALSE, sizeof(rejected_key_data), &rejected_key_data);
+   // A callback error during a split must not restart the insertion, even
+   // when it has the same status as a failed sibling claim.
    failing_insert_callback_context callback_ctxt = {0};
    btree_insert_results            results;
    btree_insert_results_init(&results, NULL);
    btree_insert_results_set_callback(
-      &results, failing_insert_callback, &callback_ctxt);
-   platform_status rc = btree_insert(
-      (cache *)&data->cc,
-      &data->dbtree_cfg,
-      data->hid,
-      data->test_scratch,
-      root_addr,
-      &mini,
-      rejected_key,
-      message_create_internal(MESSAGE_TYPE_INSERT,
-                              NULL,
-                              slice_create(sizeof(large_value), large_value)),
-      &results);
+      &results, busy_insert_callback, &callback_ctxt);
+   platform_status rc = btree_insert((cache *)&data->cc,
+                                     &data->dbtree_cfg,
+                                     data->hid,
+                                     data->test_scratch,
+                                     root_addr,
+                                     &mini,
+                                     rejected_key,
+                                     replacement,
+                                     &results);
    btree_insert_results_deinit(&results);
-   ASSERT_TRUE(STATUS_IS_EQ(rc, STATUS_LIMIT_EXCEEDED));
+   ASSERT_TRUE(STATUS_IS_EQ(rc, STATUS_BUSY));
    ASSERT_EQUAL_U(1, callback_ctxt.calls);
+   // Root growth keeps one new left child. The unpublished right child
+   // from the rejected leaf split must have released its pin.
+   ASSERT_EQUAL_U(pins_before + 1, count_pins(&data->cc));
+
+   // Force the other failure after allocation, while retaining the old
+   // blob. Verify we reached a split and abandoned it before the callback.
+   uint64        first_key = 0;
+   uint64        next_leaf = mini_next_addr(&mini, NUM_BLOB_BATCHES);
+   lookup_result lookup;
+   lookup_result_init(
+      &lookup, data->dbtree_cfg.data_cfg, SPLINTERDB_LOOKUP_VALUE, 0, NULL);
+   btree_insert_results_init(&results, &lookup);
+   btree_insert_results_set_callback(
+      &results, failing_insert_callback, &callback_ctxt);
+   allocator           *al       = cache_get_allocator(&data->cc.super);
+   const allocator_ops *original = al->ops;
+   allocator_ops        ops      = *original;
+   ops.inc_ref                   = reject_blob_retain;
+   al->ops                       = &ops;
+   rc                            = btree_insert(&data->cc.super,
+                     &data->dbtree_cfg,
+                     data->hid,
+                     data->test_scratch,
+                     root_addr,
+                     &mini,
+                     key_create(FALSE, sizeof(first_key), &first_key),
+                     replacement,
+                     &results);
+   al->ops                       = original;
+   btree_insert_results_deinit(&results);
+   ASSERT_TRUE(STATUS_IS_EQ(rc, STATUS_NO_MEMORY));
+   ASSERT_NOT_EQUAL(next_leaf, mini_next_addr(&mini, NUM_BLOB_BATCHES));
+   ASSERT_EQUAL_U(1, callback_ctxt.calls);
+   ASSERT_EQUAL_U(pins_before + 1, count_pins(&data->cc));
+   ASSERT_FALSE(lookup_result_found(&lookup));
 
    ASSERT_TRUE(SUCCESS(btree_get_root_height((cache *)&data->cc,
                                              &data->dbtree_cfg,
@@ -393,9 +459,6 @@ CTEST2(btree_stress, insert_callback_failure_after_root_growth)
    ASSERT_TRUE(btree_verify_tree(
       (cache *)&data->cc, &data->dbtree_cfg, root_addr, PAGE_TYPE_MEMTABLE));
 
-   lookup_result lookup;
-   lookup_result_init(
-      &lookup, data->dbtree_cfg.data_cfg, SPLINTERDB_LOOKUP_VALUE, 0, NULL);
    rc = btree_lookup((cache *)&data->cc,
                      &data->dbtree_cfg,
                      root_addr,
@@ -412,18 +475,152 @@ typedef struct {
    cache_ops        super;
    const cache_ops *original;
    uint64           leaf_addr;
+   uint64           reject_count;
    uint64           rejections;
+   uint64           counted_addr;   // count successful claims of this page
+   uint64           counted_claims; // number of claims of counted_addr
 } retry_leaf_claim_ops;
 
 static bool32
-retry_leaf_claim_once(cache *cc, page_handle *page)
+retry_leaf_claim(cache *cc, page_handle *page)
 {
-   retry_leaf_claim_ops *ops = (retry_leaf_claim_ops *)cc->ops;
-   if (page_handle_addr(page) == ops->leaf_addr && ops->rejections == 0) {
+   retry_leaf_claim_ops *ops  = (retry_leaf_claim_ops *)cc->ops;
+   uint64                addr = page_handle_addr(page);
+   if (addr == ops->leaf_addr && ops->rejections < ops->reject_count) {
       ops->rejections++;
       return FALSE;
    }
-   return ops->original->page_try_claim(cc, page);
+   bool32 claimed = ops->original->page_try_claim(cc, page);
+   if (claimed && addr == ops->counted_addr) {
+      ops->counted_claims++;
+   }
+   return claimed;
+}
+
+CTEST2(btree_stress, insert_retries_sibling_claim_before_allocating)
+{
+   cache         *cc  = &data->cc.super;
+   btree_config  *cfg = &data->dbtree_cfg;
+   mini_allocator mini;
+   uint64 root_addr = test_btree_create(cc, cfg, &mini, PAGE_TYPE_MEMTABLE);
+   // Two values fit in each leaf. Descending keys split the leftmost leaf.
+   uint8   value[IO_MAX_PAGE_SIZE / 3] = {1};
+   message msg                         = message_create_internal(
+      MESSAGE_TYPE_INSERT, NULL, slice_create(btree_page_size(cfg) / 3, value));
+   retry_leaf_claim_ops ops = {.super        = *cc->ops,
+                               .original     = cc->ops,
+                               .reject_count = BTREE_CLAIM_RETRIES + 1};
+   ops.super.page_try_claim = retry_leaf_claim;
+   uint64 next_leaf         = 0;
+   for (uint64 i = 0; i < 5; i++) {
+      if (i == 3) {
+         // The first split created a sibling. Force enough conflicts on
+         // that sibling to exhaust the local retries on the next split.
+         page_handle root =
+            test_cache_get_page(cc, root_addr, TRUE, PAGE_TYPE_MEMTABLE);
+         btree_hdr *hdr = (btree_hdr *)page_handle_data(&root);
+         ASSERT_EQUAL_U(2, hdr->num_entries);
+         ops.leaf_addr = btree_get_child_addr(cfg, hdr, 1);
+         cache_unget(cc, &root);
+         next_leaf = mini_next_addr(&mini, NUM_BLOB_BATCHES);
+      }
+      uint64               key_data = htobe64(5 - i);
+      btree_insert_results results;
+      btree_insert_results_init(&results, NULL);
+      cc->ops = &ops.super;
+      platform_status rc =
+         btree_insert(cc,
+                      cfg,
+                      data->hid,
+                      data->test_scratch,
+                      root_addr,
+                      &mini,
+                      key_create(FALSE, sizeof(key_data), &key_data),
+                      msg,
+                      &results);
+      cc->ops = ops.original;
+      btree_insert_results_deinit(&results);
+      ASSERT_TRUE(SUCCESS(rc));
+      if (ops.rejections != 0) {
+         break;
+      }
+   }
+   ASSERT_EQUAL_U(ops.reject_count, ops.rejections);
+   page_handle root =
+      test_cache_get_page(cc, root_addr, TRUE, PAGE_TYPE_MEMTABLE);
+   btree_hdr *hdr = (btree_hdr *)page_handle_data(&root);
+   ASSERT_EQUAL_U(3, hdr->num_entries);
+   ASSERT_EQUAL_U(next_leaf, btree_get_child_addr(cfg, hdr, 1));
+   cache_unget(cc, &root);
+   ASSERT_TRUE(btree_verify_tree(cc, cfg, root_addr, PAGE_TYPE_MEMTABLE));
+}
+
+// Return the root's last leaf if it holds two entries, else 0.
+static uint64
+full_last_leaf(cache *cc, btree_config *cfg, uint64 root_addr)
+{
+   page_handle root =
+      test_cache_get_page(cc, root_addr, TRUE, PAGE_TYPE_MEMTABLE);
+   btree_hdr *hdr       = (btree_hdr *)page_handle_data(&root);
+   uint64     leaf_addr = 0;
+   if (hdr->height == 1) {
+      leaf_addr = btree_get_child_addr(cfg, hdr, hdr->num_entries - 1);
+      page_handle leaf =
+         test_cache_get_page(cc, leaf_addr, TRUE, PAGE_TYPE_MEMTABLE);
+      if (((btree_hdr *)page_handle_data(&leaf))->num_entries != 2) {
+         leaf_addr = 0;
+      }
+      cache_unget(cc, &leaf);
+   }
+   cache_unget(cc, &root);
+   return leaf_addr;
+}
+
+CTEST2(btree_stress, insert_releases_parent_after_leaf_claim_retries)
+{
+   cache         *cc  = &data->cc.super;
+   btree_config  *cfg = &data->dbtree_cfg;
+   mini_allocator mini;
+   uint64 root_addr = test_btree_create(cc, cfg, &mini, PAGE_TYPE_MEMTABLE);
+   // Two values fit in each leaf. Ascending keys fill the last leaf.
+   uint8   value[IO_MAX_PAGE_SIZE / 3] = {1};
+   message msg                         = message_create_internal(
+      MESSAGE_TYPE_INSERT, NULL, slice_create(btree_page_size(cfg) / 3, value));
+   retry_leaf_claim_ops ops = {.super        = *cc->ops,
+                               .original     = cc->ops,
+                               .reject_count = BTREE_CLAIM_RETRIES + 1};
+   ops.super.page_try_claim = retry_leaf_claim;
+   for (uint64 i = 0; i < 8 && ops.leaf_addr == 0; i++) {
+      // Once the last leaf is full, the next key must split it. That insert
+      // claims the parent, then cannot claim the leaf.
+      ops.leaf_addr = full_last_leaf(cc, cfg, root_addr);
+      if (ops.leaf_addr != 0) {
+         ops.counted_addr = root_addr;
+      }
+      uint64               key_data = htobe64(i);
+      btree_insert_results results;
+      btree_insert_results_init(&results, NULL);
+      cc->ops = &ops.super;
+      platform_status rc =
+         btree_insert(cc,
+                      cfg,
+                      data->hid,
+                      data->test_scratch,
+                      root_addr,
+                      &mini,
+                      key_create(FALSE, sizeof(key_data), &key_data),
+                      msg,
+                      &results);
+      cc->ops = ops.original;
+      btree_insert_results_deinit(&results);
+      ASSERT_TRUE(SUCCESS(rc));
+   }
+   ASSERT_NOT_EQUAL(0, ops.leaf_addr);
+   ASSERT_EQUAL_U(ops.reject_count, ops.rejections);
+   // Running out of retries released the parent's claim, and the restarted
+   // insert claimed it again, rather than holding it while it waited.
+   ASSERT_EQUAL_U(2, ops.counted_claims);
+   ASSERT_TRUE(btree_verify_tree(cc, cfg, root_addr, PAGE_TYPE_MEMTABLE));
 }
 
 typedef struct {
@@ -503,9 +700,11 @@ CTEST2(btree_stress, insert_rebuild_failure_releases_parent_claim)
 
    // Model a lost child claim without timing dependence. Rebuilding the
    // update after that retry must release BOTH claims when the merge fails.
-   retry_leaf_claim_ops ops = {
-      .super = *cc->ops, .original = cc->ops, .leaf_addr = leaf_addr};
-   ops.super.page_try_claim              = retry_leaf_claim_once;
+   retry_leaf_claim_ops ops              = {.super        = *cc->ops,
+                                            .original     = cc->ops,
+                                            .leaf_addr    = leaf_addr,
+                                            .reject_count = 1};
+   ops.super.page_try_claim              = retry_leaf_claim;
    rebuild_failure_data_config merge_cfg = {.super = *cfg->data_cfg};
    merge_cfg.super.merge_tuples          = fail_rebuilt_merge;
    data_config *original_data_cfg        = cfg->data_cfg;

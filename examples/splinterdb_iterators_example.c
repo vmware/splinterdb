@@ -12,7 +12,7 @@
 
 #define DB_FILE_NAME    "splinterdb_iterators_example_db"
 #define DB_FILE_SIZE_MB 1024 // Size of SplinterDB device; Fixed when created
-#define CACHE_SIZE_MB   64   // Size of cache; can be changed across boots
+#define CACHE_SIZE_MB   256  // Size of cache; can be changed across boots
 
 // Declare a struct to build a key/value pair
 typedef struct kv_pair {

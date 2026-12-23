@@ -23,6 +23,14 @@ typedef uint16 node_offset; //  So we can make this bigger for bigger nodes.
 typedef node_offset table_entry;
 
 /*
+ * An insert that holds claims retries claiming another node this many times
+ * before it releases everything, yields and restarts from the root. The
+ * other claimant may be suspended: a leaf split holds the next leaf's claim
+ * across an allocation, which can yield.
+ */
+#define BTREE_CLAIM_RETRIES 100
+
+/*
  * *************************************************************************
  * BTree Node headers: Disk-resident structure:
  * Stored on pages of Page Type == PAGE_TYPE_MEMTABLE, PAGE_TYPE_BRANCH

@@ -13,7 +13,10 @@
  *    threads in different processes.
  * -----------------------------------------------------------------------------
  */
+#include <signal.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -545,5 +548,43 @@ CTEST2(platform_api, test_platform_condvar_init_destroy)
    }
    ASSERT_TRUE(SUCCESS(rc));
 
+   platform_condvar_lock(&cv);
+   platform_condvar_signal(&cv);
+   platform_condvar_broadcast(&cv);
+   platform_condvar_unlock(&cv);
+   platform_condvar_destroy(&cv);
+}
+
+// Force pthread_mutex_lock to report EDEADLK on a recursive acquisition.
+// The platform assertion must fire even in release builds.
+CTEST2(platform_api, test_condvar_lock_asserts_on_error)
+{
+   platform_condvar    cv = {.cond = PTHREAD_COND_INITIALIZER};
+   pthread_mutexattr_t attr;
+   ASSERT_EQUAL(0, pthread_mutexattr_init(&attr));
+   ASSERT_EQUAL(0, pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ERRORCHECK));
+   ASSERT_EQUAL(0, pthread_mutex_init(&cv.lock, &attr));
+   ASSERT_EQUAL(0, pthread_mutexattr_destroy(&attr));
+
+   pid_t child = fork();
+   ASSERT_TRUE(child >= 0);
+   if (child == 0) {
+      // Only this thread exists in the child. If another thread held a lock
+      // that the assertion path needs (stdio, malloc) at the fork, the child
+      // would hang, and so would waitpid() below. Die of SIGALRM instead,
+      // which fails the SIGABRT check.
+      signal(SIGALRM, SIG_DFL);
+      alarm(30);
+      const struct rlimit no_core = {0, 0};
+      setrlimit(RLIMIT_CORE, &no_core);
+      set_log_streams_for_tests(MSG_LEVEL_ERRORS);
+      platform_condvar_lock(&cv);
+      platform_condvar_lock(&cv);
+      _exit(1);
+   }
+   int status;
+   ASSERT_EQUAL(child, waitpid(child, &status, 0));
+   ASSERT_TRUE(WIFSIGNALED(status));
+   ASSERT_EQUAL(SIGABRT, WTERMSIG(status));
    platform_condvar_destroy(&cv);
 }
