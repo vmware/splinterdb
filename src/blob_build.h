@@ -27,8 +27,8 @@ typedef platform_status (*blob_tail_alloc_fn)(void  *arg,
                                               uint64 boundary,
                                               uint64 addrs[2]);
 typedef struct blob_tail_allocator {
-   blob_tail_alloc_fn alloc;
-   void              *arg;
+   CALL_MAY_WAIT blob_tail_alloc_fn alloc;
+   void                            *arg;
 } blob_tail_allocator;
 
 /* On success the caller owns the whole-extent references until a container

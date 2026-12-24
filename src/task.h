@@ -43,10 +43,10 @@ typedef struct task task;
 typedef void (*task_fn)(task *arg);
 
 struct task {
-   struct task *next;
-   task_fn      func;
-   task_system *ts;
-   timestamp    enqueue_time;
+   struct task          *next;
+   CALL_MAY_WAIT task_fn func;
+   task_system          *ts;
+   timestamp             enqueue_time;
 };
 
 typedef struct task_tracker      task_tracker;

@@ -1043,8 +1043,8 @@ typedef platform_status (*mini_for_each_fn)(cache    *cc,
                                             void     *arg);
 
 typedef struct for_each_func {
-   mini_for_each_fn func;
-   void            *arg;
+   CALL_MAY_WAIT mini_for_each_fn func;
+   void                          *arg;
 } for_each_func;
 
 MAY_WAIT static platform_status

@@ -36,9 +36,12 @@ if [ "${1:-""}" = "fixall" ]; then
    exit 0
 fi
 
-# If only a function's definition is marked MAY_WAIT, and not the declaration
-# that its callers see, the callers compile without the mark. Clang does not
-# warn about this. See docs/waiting.md.
+# Clang does not warn if
+# - only a function's definition is marked MAY_WAIT, and not the declaration
+#   that its callers see;
+# - a marked function is stored in a member of an _ops struct which is not
+#   marked CALL_MAY_WAIT.
+# Either way, the callers compile without the mark. See docs/waiting.md.
 check_wait_marks() {
    awk '
       FNR == 1 { previous = "" }
@@ -53,16 +56,33 @@ check_wait_marks() {
             first_marked[name] = marked
          } else if (marked && !first_marked[name]) {
             print first[name] ": needs MAY_WAIT, like " FILENAME ":" FNR
-            misplaced = 1
+            missing = 1
+         }
+      }
+      /^typedef struct [a-z_0-9]*_ops [{]$/ { ops = $3 }
+      /^[a-z].*_ops [a-z_0-9]* = [{]$/ { ops = $(NF - 3) }
+      /^}/ { ops = "" }
+      ops != "" && $1 == "CALL_MAY_WAIT" {
+         member_marked[ops "." substr($3, 1, length($3) - 1)] = 1
+      }
+      ops != "" && $1 ~ /^[.]/ && $2 == "=" {
+         member = ops $1
+         name = $3
+         sub(/,$/, "", name)
+         if ((first_marked[name] || first_marked[FILENAME ":" name]) &&
+             !member_marked[member]) {
+            print FILENAME ":" FNR ": " name " may wait, so " member \
+                  " needs CALL_MAY_WAIT"
+            missing = 1
          }
       }
       { previous = $0 }
-      END { exit misplaced }
+      END { exit missing }
    ' src/*.h src/platform_*/*.h src/*.c src/platform_*/*.c
 }
 
 if ! check_wait_marks; then
-   echo "Mark the first declaration of each function which may wait."
+   echo "Mark each function which may wait. See docs/waiting.md."
    exit 1
 fi
 

@@ -43,8 +43,8 @@ typedef struct pid_allocator {
 } pid_allocator;
 
 typedef struct thread_invocation {
-   platform_thread_worker worker;
-   void                  *arg;
+   CALL_MAY_WAIT platform_thread_worker worker;
+   void                                *arg;
 } thread_invocation;
 
 typedef struct id_allocator {

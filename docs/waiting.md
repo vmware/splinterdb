@@ -56,9 +56,13 @@ would otherwise keep the CPU.
 
 ### By clang
 
-Clang builds use `-Wthread-safety`. Every function in the library which may wait
-is marked `MAY_WAIT`, from [may_wait.h](../src/may_wait.h), on its first
-declaration. The following do not compile:
+Clang builds use `-Wthread-safety` to prevent one kind of bug: waiting with a
+spin lock held, or inside an I/O completion callback, no matter how many calls
+away the wait is.
+
+Every function in the library which may wait is marked `MAY_WAIT`, from
+[may_wait.h](../src/may_wait.h), on its first declaration. The following do not
+compile:
 
 - calling a marked function from one which is not marked;
 - calling a marked function with a spin lock held;
@@ -67,20 +71,45 @@ declaration. The following do not compile:
 So a function which is not marked does not wait. If you add a wait to one, mark
 it, and then mark the callers that the compiler reports. Mark the declaration in
 the header, if there is one: if only the definition is marked, clang does not
-check the callers in other files. [format-check.sh](../format-check.sh) looks
-for that mistake.
+check the callers in other files.
+
+Clang does not check calls through function pointers, and does not accept a mark
+on their type. Instead, mark a function pointer in a struct `CALL_MAY_WAIT` if a
+function stored there may wait. `cache_ops.page_get` is an example. Then only
+marked functions can read the pointer, and not with a spin lock held.
+
+[format-check.sh](../format-check.sh) looks for two mistakes which clang does
+not report: marking only the definition of a function, and storing a marked
+function in an unmarked member of a struct whose name ends in `_ops`.
 
 There are three special cases:
 
-- Clang cannot tell that a system call blocks, or what a function pointer may
-  call, so it does not ask for a mark on a function which waits only through one
-  of those. `cache_get()` is an example, because it calls a member of
-  `cache_ops`. Mark such functions by hand.
+- Clang cannot tell that a system call blocks, or what an unmarked function
+  pointer may call. Parameters are always unmarked, and so are pointers which
+  functions that never wait also read, such as `task_tracker.callback`. If a
+  function waits only through one of these, mark it by hand.
 - I/O completion callbacks may not wait, so never mark them. They continue their
   I/O with `io_async_resume()`.
 - Public headers cannot use `MAY_WAIT`. Mark the definition instead. If another
   file in the library calls the function, declare it again in a private header,
   with the mark.
+
+Clang can be wrong in two ways:
+
+- A mark covers every call of a function, whatever the arguments, and every
+  function stored in a pointer. If a call cannot wait, move it to a function of
+  its own, marked `DOES_NOT_WAIT`, as `io_async_resume()` is. Clang does not
+  check that function, but debug builds still do.
+- Clang does not tell spin locks apart, and does not compare conditions. So it
+  rejects holding two of them, and taking and releasing one under two separate
+  but equal conditions. Restructure the code.
+
+Clang does not check
+
+- page claims, mutexes and the memtable insert lock. Debug builds do;
+- the lock of an async wait queue, although it is a spin lock. Debug builds do;
+- whether the level of a wait is high enough. The simulation does;
+- the order in which locks are taken. Nothing does.
 
 Tests, tools and benchmarks need no marks, because the Makefile compiles them
 with `SPLINTERDB_UNMARKED_WAITS_ALLOWED`. In them, the compiler checks only the

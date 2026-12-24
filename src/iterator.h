@@ -25,13 +25,13 @@ typedef void (*iterator_print_fn)(iterator *itor);
  */
 typedef struct iterator_ops {
    /* Callers should not modify data pointed to by *key or *data */
-   iterator_curr_fn  curr;
-   iterator_bound_fn can_prev;
-   iterator_bound_fn can_next;
-   iterator_step_fn  next;
-   iterator_step_fn  prev;
-   iterator_seek_fn  seek;
-   iterator_print_fn print;
+   CALL_MAY_WAIT iterator_curr_fn  curr;
+   iterator_bound_fn               can_prev;
+   iterator_bound_fn               can_next;
+   CALL_MAY_WAIT iterator_step_fn  next;
+   CALL_MAY_WAIT iterator_step_fn  prev;
+   CALL_MAY_WAIT iterator_seek_fn  seek;
+   CALL_MAY_WAIT iterator_print_fn print;
 } iterator_ops;
 
 // To sub-class iterator, make an iterator your first field

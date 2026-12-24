@@ -60,7 +60,7 @@ platform_linux_get_pid()
 typedef void (*process_event_callback)(threadid, void *);
 
 typedef struct process_event_callback_list_node {
-   process_event_callback                   termination;
+   CALL_MAY_WAIT process_event_callback     termination;
    void                                    *arg;
    struct process_event_callback_list_node *next;
 } process_event_callback_list_node;

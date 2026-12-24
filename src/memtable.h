@@ -149,11 +149,11 @@ typedef struct memtable_context {
     * in a new live log with the guarantee that no insert can be mid-log_write.
     * Receives process_ctxt and the just-finalized generation.  NULL disables.
     */
-   process_fn rotate;
+   CALL_MAY_WAIT process_fn rotate;
    /* Process a rotated memtable _outside the critical section of the rotation.
     */
-   process_fn process;
-   void      *process_ctxt;
+   CALL_MAY_WAIT process_fn process;
+   void                    *process_ctxt;
 
 
    // batch distributed read/write locks protect the generation and

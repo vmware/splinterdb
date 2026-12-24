@@ -105,19 +105,19 @@ typedef void *(*io_get_context_fn)(io_handle *io);
  * An abstract IO interface, holding different IO Ops function pointers.
  */
 typedef struct io_ops {
-   io_read_fn                read;
-   io_write_fn               write;
-   io_range_is_readable_fn   range_is_readable;
-   io_async_state_init_fn    async_state_init;
-   io_cleanup_fn             cleanup;
-   io_wait_all_fn            wait_all;
-   io_durable_barrier_fn     durable_barrier;
-   io_register_thread_fn     register_thread;
-   io_deregister_thread_fn   deregister_thread;
-   io_max_latency_elapsed_fn max_latency_elapsed;
-   io_print_stats_fn         print_stats;
-   io_reset_stats_fn         reset_stats;
-   io_get_context_fn         get_context;
+   CALL_MAY_WAIT io_read_fn            read;
+   CALL_MAY_WAIT io_write_fn           write;
+   io_range_is_readable_fn             range_is_readable;
+   io_async_state_init_fn              async_state_init;
+   CALL_MAY_WAIT io_cleanup_fn         cleanup;
+   CALL_MAY_WAIT io_wait_all_fn        wait_all;
+   CALL_MAY_WAIT io_durable_barrier_fn durable_barrier;
+   io_register_thread_fn               register_thread;
+   io_deregister_thread_fn             deregister_thread;
+   io_max_latency_elapsed_fn           max_latency_elapsed;
+   io_print_stats_fn                   print_stats;
+   io_reset_stats_fn                   reset_stats;
+   io_get_context_fn                   get_context;
 } io_ops;
 
 /*
@@ -138,7 +138,7 @@ typedef platform_status (*io_async_state_get_result_fn)(io_async_state *state);
 
 typedef struct io_async_state_ops {
    io_async_state_append_page_fn append_page;
-   io_async_io_fn                run;
+   CALL_MAY_WAIT io_async_io_fn  run;
    io_async_state_get_result_fn  get_result;
    io_async_state_get_iovec_fn   get_iovec;
    io_async_state_deinit_fn      deinit;
@@ -253,7 +253,7 @@ io_async_run(void *buffer)
  * For completion callbacks, which may not wait. Continues an I/O which
  * io_async_run() started, so the I/O context is already set up.
  */
-static inline async_status
+DOES_NOT_WAIT static inline async_status
 io_async_resume(void *buffer)
 {
    io_async_state *state = (io_async_state *)buffer;

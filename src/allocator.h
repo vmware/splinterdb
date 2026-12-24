@@ -179,38 +179,38 @@ typedef void (*generic_void_allocator_fn)(allocator *al);
 typedef struct allocator_ops {
    allocator_get_config_fn get_config;
 
-   alloc_fn       alloc;
-   inc_ref_fn     inc_ref;
-   dec_ref_fn     dec_ref;
-   generic_ref_fn get_ref;
+   alloc_fn                     alloc;
+   CALL_MAY_WAIT inc_ref_fn     inc_ref;
+   CALL_MAY_WAIT dec_ref_fn     dec_ref;
+   CALL_MAY_WAIT generic_ref_fn get_ref;
    /* Packed maps can answer allocation-state checks without a hash lookup. */
    bool32 (*is_allocated)(allocator *al, uint64 addr);
 
    // After a mount, you must do either a recovery or a load
 
-   generic_status_allocator_fn  recovery_begin;
-   recovery_record_reference_fn recovery_record_reference;
-   generic_void_allocator_fn    recovery_finish;
+   generic_status_allocator_fn                recovery_begin;
+   CALL_MAY_WAIT recovery_record_reference_fn recovery_record_reference;
+   generic_void_allocator_fn                  recovery_finish;
 
-   generic_status_allocator_fn load_refcounts;
+   CALL_MAY_WAIT generic_status_allocator_fn load_refcounts;
 
-   persist_refcounts_fn persist;
+   CALL_MAY_WAIT persist_refcounts_fn persist;
 
    /* Optional: reclaim storage retained for a loaded or persisted allocation
     * snapshot. The caller must first durably invalidate the snapshot's
     * publication and keep the allocator quiescent throughout this call.
     * Loading a snapshot alone does not authorize releasing its storage. */
-   generic_status_allocator_fn release_snapshot;
+   CALL_MAY_WAIT generic_status_allocator_fn release_snapshot;
 
    get_size_fn in_use;
 
    get_size_fn  get_capacity;
    base_addr_fn extent_base_addr;
 
-   generic_void_allocator_fn assert_noleaks;
+   CALL_MAY_WAIT generic_void_allocator_fn assert_noleaks;
 
-   generic_void_allocator_fn print_stats;
-   generic_void_allocator_fn print_allocated;
+   CALL_MAY_WAIT generic_void_allocator_fn print_stats;
+   CALL_MAY_WAIT generic_void_allocator_fn print_allocated;
 } allocator_ops;
 
 // To sub-class allocator, make an allocator your first field;
@@ -319,7 +319,7 @@ allocator_recovery_finish(allocator *al)
 }
 
 
-static inline platform_status
+MAY_WAIT static inline platform_status
 allocator_load_refcounts(allocator *al)
 {
    return al->ops->load_refcounts(al);

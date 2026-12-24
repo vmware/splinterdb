@@ -159,18 +159,18 @@ typedef bool32 (*log_is_empty_fn)(log_handle *log);
 typedef uint64 (*log_size_fn)(log_handle *log);
 
 typedef struct log_ops {
-   log_write_prepare_fn          write_prepare;
-   log_write_prepared_message_fn write_prepared_message;
-   log_write_abort_fn            write_abort;
-   log_write_reserve_fn          write_reserve;
-   log_write_finish_fn           write_finish;
-   log_make_durable_begin_fn     make_durable_begin;
-   log_make_durable_wait_fn      make_durable_wait;
-   log_seal_fn                   seal;
-   log_deinit_fn                 deinit;
-   log_head_fn                   head;
-   log_is_empty_fn               is_empty;
-   log_size_fn                   size;
+   CALL_MAY_WAIT log_write_prepare_fn      write_prepare;
+   log_write_prepared_message_fn           write_prepared_message;
+   log_write_abort_fn                      write_abort;
+   log_write_reserve_fn                    write_reserve;
+   log_write_finish_fn                     write_finish;
+   CALL_MAY_WAIT log_make_durable_begin_fn make_durable_begin;
+   CALL_MAY_WAIT log_make_durable_wait_fn  make_durable_wait;
+   CALL_MAY_WAIT log_seal_fn               seal;
+   CALL_MAY_WAIT log_deinit_fn             deinit;
+   log_head_fn                             head;
+   log_is_empty_fn                         is_empty;
+   log_size_fn                             size;
    bool32 (*group_size_reached)(log_handle *log);
 } log_ops;
 
