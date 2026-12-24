@@ -1731,6 +1731,7 @@ typedef struct {
    platform_thread       thread;                  // IN
    platform_heap_id      hid;                     // IN
    bool32                mt_reader;               // IN readers are MT
+   bool32                has_writers;             // IN writers run too
    bool32                logger;                  // IN logger thread
    const uint64         *addr_arr;                // IN array of page addrs
    uint64                num_pages;               // IN #of pages to get
@@ -1747,37 +1748,42 @@ test_async_callback(void *ctxt)
    test_ctxt->status                = ready_to_continue;
 }
 
+// Wait for one async lookup of a batch, if it is still in flight
+static void
+test_wait_inflight_page(test_params *params, uint64 batch_start, uint64 j)
+{
+   cache_test_async_ctxt *ctxt = &params->ctxt[j];
+
+   if (ctxt->status != done) {
+      while (ctxt->status != done) {
+         if (ctxt->status == waiting_on_io) {
+            cache_cleanup(params->cc);
+         } else if (ctxt->status == ready_to_continue) {
+            ctxt->status     = waiting_on_io;
+            async_status res = cache_get_async(&ctxt->buffer);
+            if (res == ASYNC_STATUS_DONE) {
+               ctxt->status = done;
+            }
+         }
+      }
+
+      platform_assert(
+         page_handle_is_null(&params->handle_arr[batch_start + j]));
+      params->handle_arr[batch_start + j] =
+         test_cache_get_async_page(&ctxt->buffer);
+   }
+
+   platform_assert(page_handle_addr(&params->handle_arr[batch_start + j])
+                   == params->addr_arr[batch_start + j]);
+}
+
 // Wait for in flight async lookups
 static void
 test_wait_inflight(test_params *params,
                    uint64       batch_start) // Exclusive
 {
-   uint64 j;
-
-   for (j = 0; j < READER_BATCH_SIZE; j++) {
-      cache_test_async_ctxt *ctxt = &params->ctxt[j];
-
-      if (ctxt->status != done) {
-         while (ctxt->status != done) {
-            if (ctxt->status == waiting_on_io) {
-               cache_cleanup(params->cc);
-            } else if (ctxt->status == ready_to_continue) {
-               ctxt->status     = waiting_on_io;
-               async_status res = cache_get_async(&ctxt->buffer);
-               if (res == ASYNC_STATUS_DONE) {
-                  ctxt->status = done;
-               }
-            }
-         }
-
-         platform_assert(
-            page_handle_is_null(&params->handle_arr[batch_start + j]));
-         params->handle_arr[batch_start + j] =
-            test_cache_get_async_page(&ctxt->buffer);
-      }
-
-      platform_assert(page_handle_addr(&params->handle_arr[batch_start + j])
-                      == params->addr_arr[batch_start + j]);
+   for (uint64 j = 0; j < READER_BATCH_SIZE; j++) {
+      test_wait_inflight_page(params, batch_start, j);
    }
 }
 
@@ -1820,6 +1826,16 @@ test_do_read_batch(threadid tid, test_params *params, uint64 batch_start)
                ctxt->status = done;
                break;
             case ASYNC_STATUS_RUNNING:
+               /*
+                * cache_get_async() waits for writers before it returns. If we
+                * wait there for page A before finishing our load of page B, we
+                * can deadlock: the writer of A waits for a reader which holds A
+                * and waits for B. So when there are writers, take the pages
+                * strictly in order, as every other thread does.
+                */
+               if (params->has_writers) {
+                  test_wait_inflight_page(params, batch_start, j);
+               }
                break;
             default:
                platform_assert(0);
@@ -1898,15 +1914,8 @@ test_writer_thread(void *arg)
             handle_arr[k] = (page_handle){0};
          }
       }
-      do {
-         handle_arr[i] =
-            test_cache_get_page(cc, addr_arr[i], TRUE, PAGE_TYPE_MISC);
-         if (cache_try_claim(cc, &handle_arr[i])) {
-            break;
-         }
-         cache_unget(cc, &handle_arr[i]);
-         handle_arr[i] = (page_handle){0};
-      } while (1);
+      handle_arr[i] =
+         test_cache_get_claimed_page(cc, addr_arr[i], PAGE_TYPE_MISC);
       cache_lock(cc, &handle_arr[i]);
    }
    for (; k < num_pages; k++) {
@@ -2001,7 +2010,8 @@ test_cache_async(cache             *cc,
        * possible that async_get() returns retry. Not so with single
        * thread.
        */
-      params[i].mt_reader = total_threads > 1 ? TRUE : FALSE;
+      params[i].mt_reader   = total_threads > 1 ? TRUE : FALSE;
+      params[i].has_writers = num_writer_threads != 0;
       if (is_reader) {
          rc = platform_thread_create(
             &params[i].thread, FALSE, test_reader_thread, &params[i], hid);

@@ -29,6 +29,7 @@ typedef node_offset table_entry;
  * across an allocation, which can yield.
  */
 #define BTREE_CLAIM_RETRIES 100
+#define BTREE_CLAIM_WAITER  YIELD_WAITER_WITH_BACKOFF(1, 4096)
 
 /*
  * *************************************************************************

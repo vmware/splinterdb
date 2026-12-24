@@ -11,7 +11,7 @@
 #include "shard_log.h" // core constructs the concrete log via shard_log_create()
 #include "data_internal.h"
 #include "notification.h"
-#include "platform_sleep.h"
+#include "wait.h"
 #include "platform_time.h"
 #include "platform_util.h"
 #include "prefetch.h"
@@ -819,6 +819,13 @@ out:
 }
 
 /*
+ * A checkpoint may need a queued task to incorporate a memtable, or another
+ * thread to finish a transition which it has claimed.
+ */
+#define CORE_CHECKPOINT_WAITER(spl)                                            \
+   HELP_WAITER_WITH_BACKOFF((spl)->ts, 100, 3200)
+
+/*
  * Wait until the checkpoint cut identified by `target` is durably published.
  * Help a SEALING retry ourselves; if another thread owns PUBLISHING, poll
  * until it settles.  Incorporation and completion are deliberately outside
@@ -828,7 +835,7 @@ out:
 static platform_status
 core_checkpoint_wait_for_publication(core_handle *spl, uint64 target)
 {
-   uint64 wait = 100;
+   help_waiter waiter = CORE_CHECKPOINT_WAITER(spl);
    while (TRUE) {
       platform_mutex_lock(&spl->checkpoint_state_lock);
       bool32 published = spl->checkpoint.publications >= target;
@@ -854,9 +861,7 @@ core_checkpoint_wait_for_publication(core_handle *spl, uint64 target)
          return rc;
       }
 
-      task_perform_one_if_needed(spl->ts, 0);
-      platform_sleep_ns(wait);
-      wait = wait > 2048 ? wait : 2 * wait;
+      help_wait(&waiter);
    }
 }
 
@@ -1263,15 +1268,12 @@ core_begin_memtable_insert(core_handle *spl, uint64 *generation, memtable **mt)
       memtable_maybe_rotate_and_begin_insert(&spl->mt_ctxt, generation);
    timestamp trace_start =
       STATUS_IS_EQ(rc, STATUS_BUSY) ? platform_trace_begin() : 0;
-   uint64 retries = 0;
+   uint64      retries = 0;
+   help_waiter waiter  = HELP_WAITER_WITH_BACKOFF(spl->ts, 0, 0);
    while (STATUS_IS_EQ(rc, STATUS_BUSY)) {
       // Memtable isn't ready, do a task if available; may be required to
       // incorporate memtable that we're waiting on
-      platform_status task_rc = task_perform_one_if_needed(spl->ts, 0);
-      if (STATUS_IS_EQ(task_rc, STATUS_TIMEDOUT)) {
-         // Let the worker retiring the memtable run on cooperative schedulers.
-         platform_yield();
-      }
+      help_wait(&waiter);
       rc = memtable_maybe_rotate_and_begin_insert(&spl->mt_ctxt, generation);
       retries++;
    }
@@ -1972,6 +1974,7 @@ core_drain_btree_iterator_init_async(
       }
    }
 
+   io_waiter waiter = IO_WAITER(cache_get_io_handle(cc));
    while (done_count < num_inits) {
       bool32 made_progress = FALSE;
       for (uint64 i = 0; i < num_inits; i++) {
@@ -1994,7 +1997,7 @@ core_drain_btree_iterator_init_async(
       }
 
       if (!made_progress) {
-         cache_cleanup(cc);
+         io_wait(&waiter);
       }
    }
 
@@ -4184,8 +4187,8 @@ core_checkpoint_from_generation(core_handle *spl,
    }
    uint64 ticket = request.ticket;
 
-   uint64    wait     = 100;
-   timestamp deadline = platform_get_timestamp();
+   help_waiter waiter   = CORE_CHECKPOINT_WAITER(spl);
+   timestamp   deadline = platform_get_timestamp();
    while (TRUE) {
       bool32 incorporated;
       rc = core_checkpoint_target_status(spl, target, &incorporated);
@@ -4276,9 +4279,7 @@ core_checkpoint_from_generation(core_handle *spl,
          return rc;
       }
 
-      task_perform_one_if_needed(spl->ts, 0);
-      platform_sleep_ns(wait);
-      wait = wait > 2048 ? wait : 2 * wait;
+      help_wait(&waiter);
    }
 
    /*
@@ -4789,7 +4790,8 @@ void
 core_perform_tasks(core_handle *spl)
 {
    task_perform_all(spl->ts);
-   cache_cleanup(spl->cc);
+   io_waiter waiter = IO_WAITER(cache_get_io_handle(spl->cc));
+   io_wait(&waiter);
 }
 
 /*

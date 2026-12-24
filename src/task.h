@@ -9,6 +9,7 @@
 #include "platform_threads.h"
 #include "platform_condvar.h"
 #include "platform_time.h"
+#include "wait.h"
 
 /*
  * We maintain separate task groups for the memtable because memtable
@@ -188,7 +189,7 @@ task_end_blocking_wait(task_system *ts)
 /*
  * Initialize a task system and register the calling thread.
  */
-platform_status
+MAY_WAIT platform_status
 task_system_init(task_system              *system,
                  platform_heap_id          hid,
                  const task_system_config *cfg);
@@ -207,12 +208,12 @@ task_system_init(task_system              *system,
  * 2. Call task_perform_until_quiescent().
  * 3. Then call task_system_deinit().
  */
-void
+MAY_WAIT void
 task_system_deinit(task_system *ts);
 
 /* Enqueue a caller-provided task. Ownership transfers to the queue, and a
  * worker may already have run the task and freed it by the time we return. */
-void
+MAY_WAIT void
 task_enqueue(task_system *ts,
              task_type    type,
              task        *arg,
@@ -242,15 +243,17 @@ task_enqueue(task_system *ts,
  *   perform any tasks on that queue unless the number of background
  *   threads for that queue is 0.
  */
-platform_status
+MAY_WAIT platform_status
 task_perform_one_if_needed(task_system *ts, uint64 queue_scale_percent);
 
 /*
  * Performs one task if there is one waiting.  Otherwise returns
  * immediately.  Returns STATUS_TIMEDOUT to indicate that there was no
  * task to run.
+ *
+ * To run tasks while waiting for something, use help_wait() instead.
  */
-static inline platform_status
+MAY_WAIT RAW_WAIT static inline platform_status
 task_perform_one(task_system *ts)
 {
    return task_perform_one_if_needed(ts, 0);
@@ -261,11 +264,11 @@ task_perform_one(task_system *ts)
  * Returns as soon as it finds the queue is empty.  Useful
  * specifically when you are preparing to shut down the task system.
  */
-void
+MAY_WAIT void
 task_perform_all(task_system *ts);
 
 /* TRUE if there are no running or waiting tasks. */
-bool32
+MAY_WAIT bool32
 task_system_is_quiescent(task_system *ts);
 
 /*
@@ -273,7 +276,7 @@ task_system_is_quiescent(task_system *ts);
  * background tasks. Once the system is quiescent, no new tasks will be
  * enqueued unless the application does so.
  */
-platform_status
+MAY_WAIT platform_status
 task_perform_until_quiescent(task_system *ts);
 
 /*

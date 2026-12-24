@@ -410,14 +410,9 @@ CTEST2(writeback_set, test_repeated_rounds)
          for (uint64 i = 0; i < num_pages; i++) {
             uint64      addr = base_addr + i * page_size;
             page_handle acquired_page =
-               test_cache_get_page(ccp, addr, TRUE, PAGE_TYPE_MISC);
+               test_cache_get_claimed_page(ccp, addr, PAGE_TYPE_MISC);
             page_handle *page = &acquired_page;
             ASSERT_NOT_NULL(page);
-            while (!cache_try_claim(ccp, page)) {
-               cache_unget(ccp, page);
-               platform_yield();
-               *page = test_cache_get_page(ccp, addr, TRUE, PAGE_TYPE_MISC);
-            }
             cache_lock(ccp, page);
             memset(page_handle_data(page), (int)(round & 0xff), page_size);
             cache_unlock(ccp, page);
@@ -981,6 +976,7 @@ page_handoff_receive(void *arg)
       platform_assert_status_ok(handoff->rc);
    }
    if (handoff->allocated) {
+      wait_note_acquired(WAIT_RESOURCE_PAGE_CLAIM);
       cache_unlock(cc, handoff->page);
       cache_unclaim(cc, handoff->page);
    }
@@ -1031,12 +1027,15 @@ CTEST2(writeback_set, test_page_handle_thread_handoff)
          page = cache_alloc(cc, allocated_addr, PAGE_TYPE_MISC, &owned);
          memset(page_handle_data(page), 0, cache_page_size(cc));
       }
-      uint64          page_addr = mode == 1 ? addr : page_handle_addr(page);
-      page_handoff    handoff   = {.cc           = cc,
-                                   .page         = page,
-                                   .source_tid   = platform_get_tid(),
-                                   .allocated    = mode == 2,
-                                   .async_result = mode == 1 ? &state : NULL};
+      uint64       page_addr = mode == 1 ? addr : page_handle_addr(page);
+      page_handoff handoff   = {.cc           = cc,
+                                .page         = page,
+                                .source_tid   = platform_get_tid(),
+                                .allocated    = mode == 2,
+                                .async_result = mode == 1 ? &state : NULL};
+      if (handoff.allocated) {
+         wait_note_released(WAIT_RESOURCE_PAGE_CLAIM);
+      }
       platform_thread thread;
       ASSERT_TRUE(SUCCESS(platform_thread_create(
          &thread, FALSE, page_handoff_receive, &handoff, data->hid)));

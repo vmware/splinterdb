@@ -128,6 +128,7 @@
 #pragma once
 
 #include "platform_assert.h"
+#include "wait.h"
 
 /* Async functions return async_status.  ASYNC_STATUS_RUNNING means that the
  * function has not yet completed.  ASYNC_STATUS_DONE means that the function
@@ -290,16 +291,16 @@ static inline void
 async_wait_queue_lock(async_wait_queue *q)
 {
    while (__sync_lock_test_and_set(&q->lock, 1)) {
-      // FIXME: Should be platform_pause() but cannot include platform_inline.h
-      // here due to circular dependency induced by leakage of laio.h
-      __builtin_ia32_pause();
+      spin_wait();
    }
+   wait_note_acquired(WAIT_RESOURCE_SPIN_LOCK);
 }
 
 /* Internal function. */
 static inline void
 async_wait_queue_unlock(async_wait_queue *q)
 {
+   wait_note_released(WAIT_RESOURCE_SPIN_LOCK);
    __sync_lock_release(&q->lock);
 }
 

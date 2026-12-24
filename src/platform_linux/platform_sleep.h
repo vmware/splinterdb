@@ -4,10 +4,31 @@
 #pragma once
 
 #include "splinterdb/platform_linux/public_platform.h"
+#include "platform_coop_sim.h"
 #include "platform_units.h"
 #include <time.h>
 
-static inline void
+/*
+ * These are the building blocks of the waits in wait.h. Code which waits for
+ * something must use wait.h instead, so that it cannot forget to yield or to
+ * poll for I/O. A file which implements a wait can define
+ * SPLINTERDB_RAW_WAITS_ALLOWED before its first include.
+ */
+#ifdef SPLINTERDB_RAW_WAITS_ALLOWED
+#   define RAW_WAIT
+#else
+#   define RAW_WAIT __attribute__((deprecated("use a wait from wait.h")))
+#endif
+
+/* Brackets the headers that build one raw wait from another. */
+#define BEGIN_RAW_WAITS                                                        \
+   _Pragma("GCC diagnostic push")                                              \
+      _Pragma("GCC diagnostic ignored \"-Wdeprecated-declarations\"")
+#define END_RAW_WAITS _Pragma("GCC diagnostic pop")
+
+BEGIN_RAW_WAITS
+
+RAW_WAIT static inline void
 platform_pause()
 {
 #if defined(__i386__) || defined(__x86_64__)
@@ -21,19 +42,18 @@ platform_pause()
 #endif
 }
 
-/*
- * Callers use this as backoff while they wait for another thread to release
- * something. A platform with a cooperative scheduler must yield here, even
- * for very short durations; Linux threads are preemptive, so short sleeps
- * spin instead.
- */
-static inline void
+/* Sleep for about ns nanoseconds. */
+RAW_WAIT static inline void
 platform_sleep_ns(uint64 ns)
 {
    if (ns < USEC_TO_NSEC(50)) {
+#if PLATFORM_COOP_SIM
+      platform_coop_yield();
+#else
       for (uint64 i = 0; i < ns / 5 + 1; i++) {
          platform_pause();
       }
+#endif
    } else {
       struct timespec res;
       res.tv_sec  = ns / SEC_TO_NSEC(1);
@@ -43,10 +63,31 @@ platform_sleep_ns(uint64 ns)
 }
 
 /*
- * Let other runnable threads run before retrying an operation that depends
- * on them. A no-op on Linux, whose threads are preemptive.
+ * Let other runnable threads run. A no-op on Linux, whose threads are
+ * preemptive.
  */
-static inline void
+RAW_WAIT static inline void
 platform_yield()
 {
+#if PLATFORM_COOP_SIM
+   platform_coop_yield();
+#endif
 }
+
+/*
+ * Let other runnable threads run, and wait about ns nanoseconds before
+ * returning. Every wait in wait.h which can yield does so here. A platform with
+ * a cooperative scheduler must yield for every ns, including zero. Linux
+ * threads are preemptive, so this spins for short waits.
+ */
+RAW_WAIT static inline void
+platform_backoff(uint64 ns)
+{
+   if (ns == 0) {
+      platform_yield();
+   } else {
+      platform_sleep_ns(ns);
+   }
+}
+
+END_RAW_WAITS

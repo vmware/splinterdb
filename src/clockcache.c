@@ -10,7 +10,7 @@
  */
 #include "clockcache.h"
 #include "platform_threads.h"
-#include "platform_sleep.h"
+#include "wait.h"
 #include "platform_typed_alloc.h"
 #include "platform_time.h"
 #include "platform_buffer.h"
@@ -48,9 +48,6 @@
  * acquisition when a device is failing persistently.
  */
 #define CC_MAX_WRITEBACK_SYNC_RETRIES 8
-
-/* number of events to poll for during clockcache_wait */
-#define CC_DEFAULT_MAX_IO_EVENTS 1
 
 /*
  *-----------------------------------------------------------------------------
@@ -552,24 +549,6 @@ clockcache_extent_size(const clockcache *cc)
 
 /*
  *-----------------------------------------------------------------------------
- * clockcache_wait --
- *
- *      Does some work while waiting. Currently just polls for async IO
- *      completion.
- *
- *      This function needs to poll for async IO callback completion to avoid
- *      deadlock.
- *-----------------------------------------------------------------------------
- */
-void
-clockcache_wait(clockcache *cc)
-{
-   io_cleanup(cc->io, CC_DEFAULT_MAX_IO_EVENTS);
-}
-
-
-/*
- *-----------------------------------------------------------------------------
  * ref counts
  *
  *      Each entry has a distributed ref count. This ref count is striped
@@ -861,6 +840,19 @@ clockcache_try_get_read(clockcache *cc, uint32 entry_number, bool32 set_access)
    return GET_RC_CONFLICT;
 }
 
+/* Out of line so that uncontended reads do not pay for setting up a wait. */
+static __attribute__((noinline)) get_rc
+clockcache_get_read_contended(clockcache *cc, uint32 entry_number)
+{
+   yield_waiter waiter = YIELD_WAITER;
+   get_rc       rc;
+   do {
+      yield_wait(&waiter);
+      rc = clockcache_try_get_read(cc, entry_number, TRUE);
+   } while (rc == GET_RC_CONFLICT);
+   return rc;
+}
+
 /*
  *----------------------------------------------------------------------
  * clockcache_get_read
@@ -875,15 +867,11 @@ clockcache_try_get_read(clockcache *cc, uint32 entry_number, bool32 set_access)
 static get_rc
 clockcache_get_read(clockcache *cc, uint32 entry_number)
 {
+   might_yield();
    get_rc rc = clockcache_try_get_read(cc, entry_number, TRUE);
-
-   uint64 wait = 1;
-   while (rc == GET_RC_CONFLICT) {
-      platform_sleep_ns(wait);
-      wait = wait > 1024 ? wait : 2 * wait;
-      rc   = clockcache_try_get_read(cc, entry_number, TRUE);
+   if (rc == GET_RC_CONFLICT) {
+      rc = clockcache_get_read_contended(cc, entry_number);
    }
-
    return rc;
 }
 
@@ -1011,6 +999,7 @@ clockcache_writeback_page_sync(clockcache *cc, uint32 entry_number)
 static void
 clockcache_get_write(clockcache *cc, uint32 entry_number, threadid tid)
 {
+   might_wait_for_io();
    const uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
 
    debug_assert(clockcache_test_flag(cc, entry_number, CC_CLAIMED));
@@ -1040,7 +1029,8 @@ clockcache_get_write(clockcache *cc, uint32 entry_number, threadid tid)
     * paying, and it removes the dependency on another actor showing up. Doing
     * so does not grant the lock early, so the receipt stays honest either way.
     */
-   uint64 sync_retries = 0;
+   uint64    sync_retries     = 0;
+   io_waiter writeback_waiter = IO_WAITER(cc->io);
    while (clockcache_test_flag(cc, entry_number, CC_WRITEBACK)) {
       if (sync_retries < CC_MAX_WRITEBACK_SYNC_RETRIES
           && clockcache_try_retry_writeback(cc, entry_number))
@@ -1054,19 +1044,20 @@ clockcache_get_write(clockcache *cc, uint32 entry_number, threadid tid)
          clockcache_writeback_page_sync(cc, entry_number);
          continue;
       }
-      clockcache_wait(cc);
+      io_wait(&writeback_waiter);
    }
 
    // Wait for readers to finish
+   yield_waiter reader_waiter = YIELD_WAITER_WITH_BACKOFF(1, 1);
    for (threadid thr_i = 0; thr_i < CC_RC_WIDTH; thr_i++) {
       if (tid % CC_RC_WIDTH != thr_i) {
          while (clockcache_get_ref_by_number(cc, rc_number, thr_i)) {
-            platform_sleep_ns(1);
+            yield_wait(&reader_waiter);
          }
       } else {
          // we have a single ref, so wait for others to drop
          while (clockcache_get_ref_by_number(cc, rc_number, thr_i) > 1) {
-            platform_sleep_ns(1);
+            yield_wait(&reader_waiter);
          }
       }
    }
@@ -1283,14 +1274,16 @@ _Static_assert(CC_IO_STATE_POOL_SIZE <= 64,
  *
  *      An empty reserve means all CC_IO_STATE_POOL_SIZE states are checked out,
  *      i.e. that many writebacks are in flight, so waiting for one to land is
- *      guaranteed to make progress. clockcache_wait() is what makes the wait
- *      terminate: it reaps completions on this thread rather than relying on
- *      some other thread happening to do it.
+ *      guaranteed to make progress. io_wait() is what makes the wait terminate:
+ *      it reaps completions on this thread rather than relying on some other
+ *      thread happening to do it.
  *----------------------------------------------------------------------
  */
 static async_io_state *
 clockcache_io_state_acquire(clockcache *cc)
 {
+   might_wait_for_io();
+   io_waiter waiter = IO_WAITER(cc->io);
    while (TRUE) {
       async_io_state *state = TYPED_MALLOC(PROCESS_PRIVATE_HEAP_ID, state);
       if (state != NULL) {
@@ -1311,7 +1304,7 @@ clockcache_io_state_acquire(clockcache *cc)
          free_mask = prev & ~bit;
       }
 
-      clockcache_wait(cc);
+      io_wait(&waiter);
    }
 }
 
@@ -1438,12 +1431,13 @@ clockcache_batch_start_writeback(clockcache *cc, uint64 batch, bool32 is_urgent)
    allocator_config *allocator_cfg = allocator_get_config(cc->al);
    // Iterate through the entries in the batch and try to write out the extents.
    for (entry_no = start_entry_no; entry_no < end_entry_no; entry_no++) {
-      entry = &cc->entry[entry_no];
-      addr  = clockcache_entry_addr(entry);
       // test and test and set in the if condition
       if (clockcache_try_claim_writeback(cc, entry_no, is_urgent)) {
+         // Until we claimed it, the entry could be freed and reused.
+         entry = &cc->entry[entry_no];
+         addr  = clockcache_entry_addr(entry);
          debug_assert(clockcache_lookup(cc, addr) == entry_no);
-         first_addr = clockcache_entry_addr(entry);
+         first_addr = addr;
          // walk backwards through extent to find first cleanable entry
          do {
             first_addr -= page_size;
@@ -1552,8 +1546,8 @@ clockcache_batch_start_writeback(clockcache *cc, uint64 batch, bool32 is_urgent)
  * writeback; a pre-cut page that is not in writeback is either already clean,
  * or was held by a writer during the bulk pass and so cannot belong to this
  * checkpoint -- either way we skip it, which is what keeps this deadlock-free.
- * Per-context background reapers complete the issued writes; we also poll our
- * own context via clockcache_wait to help things along.
+ * Per-context background reapers complete the issued writes; io_wait() also
+ * polls our own context to help things along.
  *
  * Termination: once a page is in writeback the writer is excluded (see
  * clockcache_get_write), so it progresses to clean and, if re-dirtied, moves to
@@ -1580,7 +1574,8 @@ clockcache_writeback_dirty(clockcache *cc)
    // Wait for each pre-cut interval's writeback to complete, in a single pass.
    platform_status result = STATUS_OK;
    for (uint32 entry_no = 0; entry_no < cc->cfg->page_capacity; entry_no++) {
-      clockcache_entry *entry = clockcache_get_entry(cc, entry_no);
+      clockcache_entry *entry  = clockcache_get_entry(cc, entry_no);
+      io_waiter         waiter = IO_WAITER(cc->io);
       while (TRUE) {
          uint64 gen =
             __atomic_load_n(&entry->dirty_generation, __ATOMIC_RELAXED);
@@ -1602,7 +1597,7 @@ clockcache_writeback_dirty(clockcache *cc)
             result = STATUS_IO_ERROR;
             break;
          }
-         clockcache_wait(cc);
+         io_wait(&waiter);
       }
    }
 
@@ -1847,9 +1842,11 @@ clockcache_get_free_page(clockcache *cc,
    const threadid    tid          = platform_get_tid();
    clockcache_entry *entry;
 
+   might_wait_for_io();
    debug_assert((tid < MAX_THREADS), "Invalid tid=%lu\n", tid);
-   uint32 batch = cc->per_thread[tid].free_hand;
-   bool32 batch_locked =
+   io_waiter waiter = IO_WAITER(cc->io);
+   uint32    batch  = cc->per_thread[tid].free_hand;
+   bool32    batch_locked =
       batch != CC_UNMAPPED_ENTRY && clockcache_try_lock_batch(cc, batch);
 
    while (TRUE) {
@@ -1858,8 +1855,7 @@ clockcache_get_free_page(clockcache *cc,
          // be busy. Count attempts so a suspended cleaner or page holder
          // gets a turn even when we never observe the hand wrap.
          if (batches_left == 0) {
-            platform_yield();
-            clockcache_wait(cc);
+            io_wait(&waiter);
             num_passes++;
             if (!blocking && num_passes == 3) {
                return CC_UNMAPPED_ENTRY;
@@ -1867,7 +1863,7 @@ clockcache_get_free_page(clockcache *cc,
             batches_left = cc->cfg->batch_capacity;
          } else if (attempts != 0 && attempts % CC_BATCHES_BETWEEN_YIELDS == 0)
          {
-            platform_yield();
+            yield_turn();
          }
          attempts++;
          batches_left--;
@@ -2073,9 +2069,10 @@ clockcache_alloc(clockcache *cc, uint64 addr, page_type type, page_handle *page)
 static void
 clockcache_wait_for_load(clockcache *cc, uint32 entry_number)
 {
+   might_wait_for_io();
+   io_waiter waiter = IO_WAITER(cc->io);
    while (clockcache_test_flag(cc, entry_number, CC_LOADING)) {
-      platform_yield();
-      clockcache_wait(cc);
+      io_wait(&waiter);
    }
 }
 
@@ -2089,7 +2086,8 @@ clockcache_wait_for_load(clockcache *cc, uint32 entry_number)
 void
 clockcache_try_page_discard(clockcache *cc, uint64 addr)
 {
-   const threadid tid = platform_get_tid();
+   const threadid tid    = platform_get_tid();
+   yield_waiter   waiter = YIELD_WAITER_WITH_BACKOFF(0, 0);
    while (TRUE) {
       uint32 entry_number = clockcache_lookup(cc, addr);
       if (entry_number == CC_UNMAPPED_ENTRY) {
@@ -2136,7 +2134,7 @@ clockcache_try_page_discard(clockcache *cc, uint64 addr)
       if (clockcache_try_get_claim(cc, entry_number) != GET_RC_SUCCESS) {
          clockcache_dec_ref(cc, entry_number, tid);
          // Let the claimant run after dropping our read reference.
-         platform_yield();
+         yield_wait(&waiter);
          continue;
       }
 
@@ -4216,13 +4214,6 @@ clockcache_evict_all_virtual(cache *c, bool32 ignore_pinned)
    return clockcache_evict_all(cc, ignore_pinned);
 }
 
-void
-clockcache_wait_virtual(cache *c)
-{
-   clockcache *cc = (clockcache *)c;
-   return clockcache_wait(cc);
-}
-
 bool32
 clockcache_in_use_virtual(cache *c, uint64 addr)
 {
@@ -4323,6 +4314,12 @@ clockcache_get_allocator_virtual(const cache *c)
    return clockcache_get_allocator(cc);
 }
 
+io_handle *
+clockcache_get_io_handle_virtual(const cache *c)
+{
+   return ((const clockcache *)c)->io;
+}
+
 cache_config *
 clockcache_get_config_virtual(const cache *c)
 {
@@ -4355,7 +4352,6 @@ static cache_ops clockcache_ops = {
    .writeback_dirty      = clockcache_writeback_dirty_virtual,
    .durable_barrier      = clockcache_durable_barrier_virtual,
    .evict                = clockcache_evict_all_virtual,
-   .cleanup              = clockcache_wait_virtual,
    .in_use               = clockcache_in_use_virtual,
    .assert_ungot         = clockcache_assert_ungot_virtual,
    .assert_free          = clockcache_assert_no_locks_held_virtual,
@@ -4370,6 +4366,7 @@ static cache_ops clockcache_ops = {
    .enable_sync_get      = clockcache_enable_sync_get_virtual,
    .range_is_readable    = clockcache_range_is_readable_virtual,
    .get_allocator        = clockcache_get_allocator_virtual,
+   .get_io_handle        = clockcache_get_io_handle_virtual,
    .get_config           = clockcache_get_config_virtual,
 };
 
@@ -4580,7 +4577,8 @@ alloc_error:
  * resources.
  *
  * Callers are responsible for ensuring that the system is quiesced before
- * calling this function. Currently, this function also discards any dirty
+ * calling this function. This function waits for outstanding I/O, such as
+ * prefetches which nobody waited for. Currently, it also discards any dirty
  * pages in the cache, so callers must call cache_flush before calling this
  * function if they don't want to lose any data.
  */
@@ -4595,6 +4593,11 @@ clockcache_deinit(clockcache *cc) // IN/OUT
 #if defined(CC_LOG) || defined(ADDR_TRACING)
       platform_close_log_file(cc->logfile);
 #endif
+   }
+
+   if (cc->entry) {
+      // Completion callbacks use the memory which we are about to free.
+      io_wait_all(cc->io);
    }
 
    if (cc->lookup) {

@@ -14,6 +14,7 @@
 #include "splinterdb/data.h"
 #include "util.h"
 #include "platform_hash.h"
+#include "wait.h"
 
 /*
  * In Splinter, there is a strict max number of compacted tuples in a node, so
@@ -97,7 +98,7 @@ typedef struct ONDISK routing_hdr routing_hdr;
 
 /* Extending a filter retains its encoding configuration. Incoming hashes must
  * use old_filter->hash_seed (or cfg->seed for a new filter). */
-platform_status
+MAY_WAIT platform_status
 routing_filter_add(cache                *cc,
                    const routing_config *cfg,
                    routing_filter       *old_filter,
@@ -106,7 +107,7 @@ routing_filter_add(cache                *cc,
                    uint64                num_new_fingerprints,
                    uint16                value);
 
-platform_status
+MAY_WAIT platform_status
 routing_filter_lookup(cache                *cc,
                       const routing_config *cfg,
                       routing_filter       *filter,
@@ -137,7 +138,7 @@ routing_filter_query_init(routing_filter_query *query, key target)
 
 /* The routing-filter module selects the seed, so callers do not depend on
  * where a filter's hash configuration is stored. */
-platform_status
+MAY_WAIT platform_status
 routing_filter_lookup_with_query(cache                *cc,
                                  const routing_config *cfg,
                                  routing_filter       *filter,
@@ -145,7 +146,7 @@ routing_filter_lookup_with_query(cache                *cc,
                                  uint64               *found_values);
 
 /* Lookup a full-width hash produced with filter->hash_seed. */
-platform_status
+MAY_WAIT platform_status
 routing_filter_lookup_hash(cache                *cc,
                            const routing_config *cfg,
                            routing_filter       *filter,
@@ -246,10 +247,10 @@ DEFINE_ASYNC_STATE(routing_filter_lookup_async_state, 2,
    local, page_get_async_state_buffer, cache_get_state)
 // clang-format on
 
-async_status
+MAY_WAIT async_status
 routing_filter_lookup_async(routing_filter_lookup_async_state *state);
 
-void
+MAY_WAIT void
 routing_filter_dec_ref(cache *cc, routing_filter *filter);
 
 /*
@@ -257,7 +258,7 @@ routing_filter_dec_ref(cache *cc, routing_filter *filter);
  * recovery counterpart of routing_filter_inc_ref(); see
  * mini_recover_references().
  */
-platform_status
+MAY_WAIT platform_status
 routing_filter_recover_allocations(cache *cc, routing_filter *filter);
 
 __attribute__((warn_unused_result)) platform_status

@@ -1,12 +1,14 @@
 // Copyright 2018-2026 VMware, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+#define SPLINTERDB_RAW_WAITS_ALLOWED // implements help_wait()
+
 #include "task.h"
 #include "platform_log.h"
 #include "platform_time.h"
 #include "platform_typed_alloc.h"
-#include "platform_sleep.h"
 #include "platform_trace.h"
+#include "wait.h"
 #include "poison.h"
 
 const char *task_type_name[] = {"TASK_TYPE_INVALID",
@@ -189,7 +191,7 @@ task_group_run_task(task_group *group, task *assigned_task, bool32 foreground)
    // A task can requeue itself. Give other workers a turn even when the
    // queue never empties. Both foreground and background callers have
    // dropped the queue lock here.
-   platform_yield();
+   yield_turn();
 }
 
 /*
@@ -365,6 +367,9 @@ task_group_perform_one(task_group *group, uint64 queue_scale_percent)
       return STATUS_TIMEDOUT;
    }
 
+   // The task may need anything the caller holds.
+   might_help();
+
    task_group_lock(group);
    task *assigned_task = task_group_get_next_task(group);
    if (assigned_task == NULL) {
@@ -443,20 +448,26 @@ task_system_is_quiescent(task_system *ts)
    return result;
 }
 
+void
+help_wait(help_waiter *waiter)
+{
+   platform_status rc = task_perform_one(waiter->ts);
+   if (SUCCESS(rc)) {
+      // That may have been the task we need, so do not back off.
+      waiter->state.backoff_ns = waiter->first_backoff_ns;
+      wait_note_progress(&waiter->state);
+      return;
+   }
+   debug_assert(STATUS_IS_EQ(rc, STATUS_TIMEDOUT));
+   wait_backoff(&waiter->state, WAIT_LEVEL_HELP);
+}
+
 platform_status
 task_perform_until_quiescent(task_system *ts)
 {
-   uint64 wait = 1;
+   help_waiter waiter = HELP_WAITER(ts);
    while (!task_system_is_quiescent(ts)) {
-      platform_status rc = task_perform_one(ts);
-      if (SUCCESS(rc)) {
-         wait = 1;
-      } else if (STATUS_IS_EQ(rc, STATUS_TIMEDOUT)) {
-         platform_sleep_ns(wait);
-         wait = MIN(2 * wait, 1 << 16);
-      } else {
-         return rc;
-      }
+      help_wait(&waiter);
    }
    return STATUS_OK;
 }

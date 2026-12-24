@@ -15,6 +15,7 @@
 #include "platform_util.h"
 #include "platform_heap.h"
 #include "platform_time.h"
+#include "wait.h"
 #include <fcntl.h>
 
 typedef struct io_handle      io_handle;
@@ -147,7 +148,7 @@ struct io_async_state {
    const io_async_state_ops *ops;
 };
 
-static inline platform_status
+MAY_WAIT static inline platform_status
 io_read(io_handle *io, void *buf, uint64 bytes, uint64 addr)
 {
    return io->ops->read(io, buf, bytes, addr);
@@ -176,7 +177,7 @@ io_range_is_readable(io_handle *io, uint64 addr, uint64 bytes, bool32 *readable)
    return io->ops->range_is_readable(io, addr, bytes, readable);
 }
 
-static inline platform_status
+MAY_WAIT static inline platform_status
 io_write(io_handle *io, void *buf, uint64 bytes, uint64 addr)
 {
    return io->ops->write(io, buf, bytes, addr);
@@ -240,7 +241,7 @@ io_async_state_get_iovec(void *buffer, uint64 *iovlen)
    return state->ops->get_iovec(state, iovlen);
 }
 
-static inline async_status
+MAY_WAIT static inline async_status
 io_async_run(void *buffer)
 {
    io_async_state *state = (io_async_state *)buffer;
@@ -254,7 +255,12 @@ io_async_state_get_result(void *buffer)
    return state->ops->get_result(state);
 }
 
-static inline void
+/*
+ * Process count completions, or every outstanding one if count is zero. Waits
+ * for them if necessary, so it must yield on a cooperative scheduler. Returns
+ * early once no I/O is outstanding.
+ */
+MAY_WAIT RAW_WAIT static inline void
 io_cleanup(io_handle *io, uint64 count)
 {
    return io->ops->cleanup(io, count);
@@ -267,9 +273,10 @@ io_cleanup(io_handle *io, uint64 count)
 //
 // But I/Os that are issued after this call starts may not be complete when
 // this call returns.
-static inline void
+MAY_WAIT static inline void
 io_wait_all(io_handle *io)
 {
+   might_wait_for_io();
    return io->ops->wait_all(io);
 }
 
@@ -282,7 +289,7 @@ io_wait_all(io_handle *io)
  * asynchronous I/O completion.
  *--------------------------------------------------------------------------
  */
-static inline platform_status
+MAY_WAIT static inline platform_status
 io_durable_barrier(io_handle *io)
 {
    return io->ops->durable_barrier(io);
@@ -369,8 +376,8 @@ platform_status
 io_read_bootstrap(const char *filename, void *buf, uint64 bytes, uint64 addr);
 
 
-io_handle *
+MAY_WAIT io_handle *
 io_handle_create(io_config *cfg, platform_heap_id hid);
 
-void
+MAY_WAIT void
 io_handle_destroy(io_handle *ioh);

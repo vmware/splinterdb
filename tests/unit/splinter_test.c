@@ -75,17 +75,9 @@ typedef struct ONDISK test_log_entry {
 static page_handle
 test_splinter_claim_page(cache *cc, uint64 addr, page_type type)
 {
-   page_handle  acquired_page = test_cache_get_page(cc, addr, TRUE, type);
-   page_handle *page          = &acquired_page;
-   platform_assert(page != NULL);
-   while (!cache_try_claim(cc, page)) {
-      cache_unget(cc, page);
-      platform_yield();
-      *page = test_cache_get_page(cc, addr, TRUE, type);
-      platform_assert(page != NULL);
-   }
-   cache_lock(cc, page);
-   return *page;
+   page_handle page = test_cache_get_claimed_page(cc, addr, type);
+   cache_lock(cc, &page);
+   return page;
 }
 
 static void
@@ -1757,16 +1749,11 @@ CTEST2(splinter, test_blob_checksums)
    blob_page_iterator_deinit(&iter);
 
    page_handle acquired_page =
-      test_cache_get_page(cc, corrupt_page_addr, TRUE, PAGE_TYPE_BLOB);
+      test_cache_get_claimed_page(cc, corrupt_page_addr, PAGE_TYPE_BLOB);
    page_handle *page = &acquired_page;
    if (page == NULL) {
       rc = STATUS_IO_ERROR;
       goto cleanup;
-   }
-   while (!cache_try_claim(cc, page)) {
-      cache_unget(cc, page);
-      platform_yield();
-      *page = test_cache_get_page(cc, corrupt_page_addr, TRUE, PAGE_TYPE_BLOB);
    }
    cache_lock(cc, page);
    page_handle_data(page)[corrupt_page_offset] ^= 0x80;

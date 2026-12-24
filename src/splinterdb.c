@@ -27,7 +27,7 @@
 #include "task.h"
 #include "platform_typed_alloc.h"
 #include "platform_assert.h"
-#include "platform_sleep.h"
+#include "wait.h"
 #include "platform_units.h"
 #include "platform_threads.h"
 #include "poison.h"
@@ -167,20 +167,10 @@ splinterdb_notification_wait(splinterdb              *kvs,
                    && notification != SPLINTERDB_NOTIFICATION_FIRE_AND_FORGET);
    splinterdb_stats_read_lock(kvs);
 
-   int    status  = 0;
-   uint64 backoff = 1;
-
+   int         status = 0;
+   help_waiter waiter = HELP_WAITER(&kvs->task_sys);
    while (!splinterdb_notification_poll(notification, &status)) {
-      platform_status task_rc = task_perform_one(&kvs->task_sys);
-      if (SUCCESS(task_rc)) {
-         backoff = 1;
-      } else if (STATUS_IS_EQ(task_rc, STATUS_TIMEDOUT)) {
-         platform_sleep_ns(backoff);
-         backoff = MIN(2 * backoff, 1 << 16);
-      } else {
-         status = platform_status_to_int(task_rc);
-         break;
-      }
+      help_wait(&waiter);
    }
 
    splinterdb_stats_read_unlock(kvs);

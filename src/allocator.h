@@ -11,6 +11,7 @@
 
 #include "platform_log.h"
 #include "platform_io.h"
+#include "wait.h"
 
 typedef uint64 allocator_root_id;
 #define INVALID_ALLOCATOR_ROOT_ID (0)
@@ -264,19 +265,19 @@ allocator_inc_ref(allocator *al, uint64 addr, refcount *new_count)
    return al->ops->inc_ref(al, addr, new_count);
 }
 
-static inline refcount
+MAY_WAIT static inline refcount
 allocator_dec_ref(allocator *al, uint64 addr, page_type type)
 {
    return al->ops->dec_ref(al, addr, type);
 }
 
-static inline refcount
+MAY_WAIT static inline refcount
 allocator_get_refcount(allocator *al, uint64 addr)
 {
    return al->ops->get_ref(al, addr);
 }
 
-static inline bool32
+MAY_WAIT static inline bool32
 allocator_is_allocated(allocator *al, uint64 addr)
 {
    if (al->ops->is_allocated != NULL) {
@@ -304,7 +305,7 @@ allocator_recovery_begin(allocator *al)
    return al->ops->recovery_begin(al);
 }
 
-static inline platform_status
+MAY_WAIT static inline platform_status
 allocator_recovery_record_reference(allocator *al, uint64 addr, page_type type)
 {
    return al->ops->recovery_record_reference(al, addr, type);
@@ -324,7 +325,7 @@ allocator_load_refcounts(allocator *al)
    return al->ops->load_refcounts(al);
 }
 
-static inline platform_status
+MAY_WAIT static inline platform_status
 allocator_persist(allocator *al, uint64 *state_addr)
 {
    platform_status rc = allocator_reclamation_status(al);
@@ -339,7 +340,7 @@ allocator_persist(allocator *al, uint64 *state_addr)
 
 /* Only after durable invalidation of the allocation snapshot, with no
  * concurrent allocator users. Backends without snapshot storage need no op. */
-static inline platform_status
+MAY_WAIT static inline platform_status
 allocator_release_snapshot(allocator *al)
 {
    return al->ops->release_snapshot == NULL ? STATUS_OK

@@ -19,12 +19,13 @@
 
 #include "platform_status.h"
 #define POISON_FROM_PLATFORM_IMPLEMENTATION
+#define SPLINTERDB_RAW_WAITS_ALLOWED // implements the waits for I/O
 
 #include "laio.h"
 #include "platform_typed_alloc.h"
 #include "async.h"
 #include "platform_log.h"
-#include "platform_sleep.h"
+#include "wait.h"
 #include <linux/fs.h>
 #include <sys/prctl.h>
 #include <sys/ioctl.h>
@@ -51,6 +52,16 @@ static inline void
 laio_state_store(io_process_context *pctx, process_context_state state)
 {
    __atomic_store_n(&pctx->state, state, __ATOMIC_RELEASE);
+}
+
+/* The holder may join the cleaner thread, so this must be able to yield. */
+static void
+laio_context_lock(io_process_context *pctx)
+{
+   yield_waiter waiter = YIELD_WAITER;
+   while (__sync_lock_test_and_set(&pctx->lock, 1)) {
+      yield_wait(&waiter);
+   }
 }
 
 static inline uint64
@@ -169,11 +180,15 @@ laio_cleanup_one(io_process_context *pctx, int mincnt)
       return 0;
    }
 
+   wait_note_acquired(WAIT_RESOURCE_IO_CALLBACK);
+
    // Invoke the callback for the one event that completed.
    callback(pctx->ctx, event.obj, event.res, 0);
 
    // Release one waiter if there is one
    async_wait_queue_release_one(&pctx->submit_waiters);
+
+   wait_note_released(WAIT_RESOURCE_IO_CALLBACK);
 
    __sync_fetch_and_sub(&pctx->io_count, 1);
 
@@ -185,6 +200,13 @@ laio_cleaner(void *arg)
 {
    io_process_context *pctx = (io_process_context *)arg;
    prctl(PR_SET_NAME, "laio_cleaner", 0, 0, 0);
+#if PLATFORM_COOP_SIM
+   while (platform_coop_io_reaper_disabled()
+          && laio_state_load(pctx) != PROCESS_CONTEXT_STATE_SHUTTING_DOWN)
+   {
+      platform_sleep_ns(USEC_TO_NSEC(1000));
+   }
+#endif
    while (laio_state_load(pctx) != PROCESS_CONTEXT_STATE_SHUTTING_DOWN) {
       laio_cleanup_one(pctx, 1);
    }
@@ -277,7 +299,8 @@ laio_range_is_readable(io_handle *ioh,
                                           __ATOMIC_ACQUIRE,
                                           __ATOMIC_RELAXED))
          {
-            platform_sleep_ns(100);
+            // The holder only calls fstat() and never yields.
+            spin_wait();
             continue;
          }
          if (__atomic_load_n(&io->write_generation, __ATOMIC_ACQUIRE)
@@ -453,9 +476,7 @@ laio_get_thread_context(laio_handle *io)
    platform_assert(pid < MAX_THREADS, "Invalid pid=%lu", pid);
    io_process_context *pctx = &io->ctx[pid];
    if (laio_state_load(pctx) == PROCESS_CONTEXT_STATE_UNINITIALIZED) {
-      while (__sync_lock_test_and_set(&pctx->lock, 1)) {
-         // spin
-      }
+      laio_context_lock(pctx);
       if (laio_state_load(pctx) != PROCESS_CONTEXT_STATE_UNINITIALIZED) {
          __sync_lock_release(&pctx->lock);
          return pctx;
@@ -815,7 +836,24 @@ laio_cleanup(io_handle *ioh, uint64 count)
    // Or, check for all outstanding events (count == 0)
    int i = 0;
    while ((count == 0 || i < count) && 0 < laio_io_count_load(pctx)) {
-      i += laio_cleanup_one(pctx, 0);
+#if PLATFORM_COOP_SIM
+      if (count != 0 && platform_coop_io_reaper_disabled()) {
+         // Nobody else reaps, so do not leave a backlog behind.
+         while (laio_cleanup_one(pctx, 0) != 0) {
+            i = count;
+         }
+         if (i == count) {
+            break;
+         }
+      }
+#endif
+      if (laio_cleanup_one(pctx, 0) == 0) {
+         // Another thread may have reaped the completion we are waiting for,
+         // and not yet run its callback.
+         platform_backoff(0);
+         continue;
+      }
+      i++;
    }
 }
 
@@ -834,8 +872,9 @@ laio_wait_all(io_handle *ioh)
       if (i == platform_linux_get_pid()) {
          io_cleanup(ioh, 0);
       } else {
+         io_waiter waiter = IO_WAITER(ioh);
          while (0 < laio_io_count_load(&io->ctx[i])) {
-            io_cleanup(ioh, 0);
+            io_wait(&waiter);
          }
       }
    }
@@ -870,9 +909,7 @@ laio_process_termination_callback(threadid pid, void *arg)
 
    if (laio_state_load(pctx) == PROCESS_CONTEXT_STATE_INITIALIZED) {
       laio_cleanup(&io->super, 0);
-      while (__sync_lock_test_and_set(&pctx->lock, 1)) {
-         // spin
-      }
+      laio_context_lock(pctx);
       if (laio_state_load(pctx) != PROCESS_CONTEXT_STATE_INITIALIZED) {
          __sync_lock_release(&pctx->lock);
          return;

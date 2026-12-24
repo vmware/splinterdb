@@ -10,6 +10,8 @@
 
 [Limitations](./limitations.md)
 
+[Waiting, and cooperative schedulers](./waiting.md)
+
 [Diagnostics](./diagnostics.md)
 
 [Example C-programs](../examples/README.md)

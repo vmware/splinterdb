@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "blob.h"
-#include "platform_sleep.h"
 #include "poison.h"
 
 /* This rounding rule is part of BLOB_FORMAT: the decoder uses it to infer
@@ -468,26 +467,20 @@ blob_page_iterator_get_curr(blob_page_iterator *iter,
          cache_alloc(
             iter->cc, iter->fragment.addr, PAGE_TYPE_BLOB, &iter->page);
       } else {
-         platform_status rc = cache_get(
-            iter->cc, iter->fragment.addr, TRUE, PAGE_TYPE_BLOB, &iter->page);
+         bool32          alloc = iter->mode == BLOB_PAGE_ITERATOR_MODE_ALLOC;
+         platform_status rc =
+            alloc
+               ? cache_get_claimed(
+                    iter->cc, iter->fragment.addr, PAGE_TYPE_BLOB, &iter->page)
+               : cache_get(iter->cc,
+                           iter->fragment.addr,
+                           TRUE,
+                           PAGE_TYPE_BLOB,
+                           &iter->page);
          if (!SUCCESS(rc)) {
             return rc;
          }
-         if (iter->mode == BLOB_PAGE_ITERATOR_MODE_ALLOC) {
-            uint64 wait = 1;
-            while (!cache_try_claim(iter->cc, &iter->page)) {
-               cache_unget(iter->cc, &iter->page);
-               platform_sleep_ns(wait);
-               wait = MIN(2 * wait, 2048);
-               rc   = cache_get(iter->cc,
-                              iter->fragment.addr,
-                              TRUE,
-                              PAGE_TYPE_BLOB,
-                              &iter->page);
-               if (!SUCCESS(rc)) {
-                  return rc;
-               }
-            }
+         if (alloc) {
             cache_lock(iter->cc, &iter->page);
          }
       }

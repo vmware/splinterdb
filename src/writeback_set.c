@@ -101,47 +101,32 @@ writeback_set_wait(writeback_set *set)
          result = STATUS_BUSY;
       }
 
-      while (TRUE) {
-         cache_writeback_status status =
-            cache_writeback_get_status(set->cc, req);
-
-         if (status == CACHE_WRITEBACK_PENDING) {
-            /*
-             * cache_cleanup() reaps completions on this thread, which is what
-             * makes this loop progress rather than spin waiting for another
-             * thread to do it.
-             */
-            cache_cleanup(set->cc);
-            continue;
+      cache_writeback_status status = cache_wait_for_writeback(set->cc, req);
+      if (status == CACHE_WRITEBACK_FAILED) {
+         /*
+          * Record it but keep going, so that when we return no write
+          * belonging to this set is still outstanding and the caller can
+          * safely act on the failure.
+          */
+         platform_error_log("writeback_set_wait: writeback of addr %lu "
+                            "failed\n",
+                            req->addr);
+         entry->needs_retry = TRUE;
+         result             = STATUS_IO_ERROR;
+      } else if (status == CACHE_WRITEBACK_REDIRTIED) {
+         /*
+          * The contents we asked to be written did reach the device, so the
+          * request is satisfied -- but somebody dirtied the page again while
+          * we were writing it, which for a caller that owns these pages is a
+          * bug in its own locking rather than something the cache did.
+          */
+         platform_error_log("writeback_set_wait: addr %lu was re-dirtied "
+                            "during writeback\n",
+                            req->addr);
+         entry->needs_retry = TRUE;
+         if (SUCCESS(result)) {
+            result = STATUS_BUSY;
          }
-
-         if (status == CACHE_WRITEBACK_FAILED) {
-            /*
-             * Record it but keep going, so that when we return no write
-             * belonging to this set is still outstanding and the caller can
-             * safely act on the failure.
-             */
-            platform_error_log("writeback_set_wait: writeback of addr %lu "
-                               "failed\n",
-                               req->addr);
-            entry->needs_retry = TRUE;
-            result             = STATUS_IO_ERROR;
-         } else if (status == CACHE_WRITEBACK_REDIRTIED) {
-            /*
-             * The contents we asked to be written did reach the device, so the
-             * request is satisfied -- but somebody dirtied the page again while
-             * we were writing it, which for a caller that owns these pages is a
-             * bug in its own locking rather than something the cache did.
-             */
-            platform_error_log("writeback_set_wait: addr %lu was re-dirtied "
-                               "during writeback\n",
-                               req->addr);
-            entry->needs_retry = TRUE;
-            if (SUCCESS(result)) {
-               result = STATUS_BUSY;
-            }
-         }
-         break;
       }
    }
 

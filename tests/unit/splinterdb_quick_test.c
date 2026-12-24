@@ -34,6 +34,7 @@
 
 #include "platform_threads.h"
 #include "platform_sleep.h"
+#include "wait.h"
 #include "splinterdb/splinterdb.h"
 #include "splinterdb/data.h"
 #include "splinterdb/default_data_config.h"
@@ -4235,6 +4236,7 @@ stats_reset_worker(void *arg)
          break;
       }
       __atomic_fetch_add(&params->operations, 1, __ATOMIC_RELAXED);
+      yield_turn();
    }
 
    splinterdb_lookup_result_deinit(&result);

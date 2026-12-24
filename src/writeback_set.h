@@ -33,6 +33,7 @@
 
 #include "cache.h"
 #include "vector.h"
+#include "wait.h"
 
 typedef struct writeback_set_entry {
    cache_writeback_request request;
@@ -69,10 +70,10 @@ writeback_set_deinit(writeback_set *set);
  * write.  Consequently these calls fail only if the member could not be
  * enrolled at all (normally allocation failure).
  */
-platform_status
+MAY_WAIT platform_status
 writeback_set_add_page(writeback_set *set, page_handle *page, page_type type);
 
-platform_status
+MAY_WAIT platform_status
 writeback_set_add_extent(writeback_set *set, uint64 addr, page_type type);
 
 /*
@@ -88,11 +89,11 @@ writeback_set_add_extent(writeback_set *set, uint64 addr, page_type type);
  * waits until every issued request has finished, so no I/O belonging to the set
  * remains in flight when it returns.
  */
-platform_status
+MAY_WAIT platform_status
 writeback_set_wait(writeback_set *set);
 
 /* Reissue every member not completely covered by its previous request. */
-platform_status
+MAY_WAIT platform_status
 writeback_set_retry_incomplete(writeback_set *set);
 
 /*
@@ -105,7 +106,7 @@ writeback_set_retry_incomplete(writeback_set *set);
  * separate entry point leaves room for a narrower mechanism later without
  * changing callers.
  */
-platform_status
+MAY_WAIT platform_status
 writeback_set_make_durable(writeback_set *set);
 
 /*
