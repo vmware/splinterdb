@@ -154,7 +154,7 @@ struct clockcache {
    platform_heap_id     heap_id;
 
 #if SPLINTER_DEBUG
-   // Deterministic admission test; configure only on a quiescent cache.
+   // Hooks for deterministic race tests; configure only on a quiescent cache.
    void (*before_candidate_ref)(clockcache *, uint64, uint32, void *);
    void *before_candidate_ref_arg;
    void (*before_prefetch_publish)(clockcache *, uint64, uint32, void *);
@@ -165,6 +165,9 @@ struct clockcache {
                                        bool32,
                                        void *);
    void *after_candidate_ref_attempt_arg;
+   // Between looking up the entry of a page and claiming its writeback
+   void (*before_writeback_claim)(clockcache *, uint64, uint32, void *);
+   void *before_writeback_claim_arg;
 #endif
 
    // Distributed locks (the write bit is in the status uint32 of the entry)

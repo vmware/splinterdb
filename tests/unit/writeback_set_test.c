@@ -1094,3 +1094,201 @@ CTEST2(writeback_set, test_page_handle_outlives_acquiring_thread)
    cache_unget(cc, &handoff.page);
    cache_assert_free(cc);
 }
+
+#if SPLINTER_DEBUG
+/*
+ * Writeback extends a write to the neighbors of a dirty page. It looks up a
+ * neighbor's cache entry and then claims that entry, and in between, the
+ * neighbor can be evicted and another page can take the entry. These tests
+ * force that. No page may be lost, or written to another page's address.
+ */
+typedef enum neighbor_fate {
+   NEIGHBOR_REPLACED, // evicted, and `other` has its entry
+   NEIGHBOR_MOVED,    // as above, but then read back into another entry
+   NEIGHBOR_REMOVED,  // evicted, and its entry is free
+} neighbor_fate;
+
+typedef struct neighbor_race {
+   cache           *cc;
+   platform_heap_id hid;
+   neighbor_fate    fate;
+   uint64           neighbor;
+   uint64           other;
+   uint32           entry_number; // of the neighbor, before the race
+   page_handle      guards[62];
+   bool32           done;
+} neighbor_race;
+
+enum { DIRTY_BYTE = 1, NEIGHBOR_BYTE, OTHER_BYTE, GUARD_BYTE };
+
+static void
+neighbor_race_alloc(cache *cc, uint64 addr, int byte, page_handle *page)
+{
+   cache_alloc(cc, addr, PAGE_TYPE_MISC, page);
+   memset(page_handle_data(page), byte, cache_page_size(cc));
+   cache_unlock(cc, page);
+   cache_unclaim(cc, page);
+}
+
+static void
+neighbor_race_thread(void *arg)
+{
+   neighbor_race *race  = arg;
+   cache         *cc    = race->cc;
+   clockcache    *clock = (clockcache *)cc;
+
+   // The neighbor is the only page that can be evicted to make room.
+   page_handle other;
+   cache_alloc(cc, race->other, PAGE_TYPE_MISC, &other);
+   platform_assert(other.page == &clock->entry[race->entry_number].page);
+   memset(page_handle_data(&other), OTHER_BYTE, cache_page_size(cc));
+   if (race->fate == NEIGHBOR_MOVED) {
+      cache_unget(cc, &race->guards[0]);
+      page_handle neighbor =
+         test_cache_get_page(cc, race->neighbor, TRUE, PAGE_TYPE_MISC);
+      cache_unget(cc, &neighbor);
+   }
+   cache_unlock(cc, &other);
+   cache_unclaim(cc, &other);
+   cache_unget(cc, &other);
+   if (race->fate == NEIGHBOR_REMOVED) {
+      platform_assert(allocator_dec_ref(clock->al, race->other, PAGE_TYPE_MISC)
+                      == AL_NO_REFS);
+      cache_extent_discard(cc, race->other, PAGE_TYPE_MISC);
+   }
+}
+
+static void
+neighbor_race_run(clockcache *clock, uint64 addr, uint32 entry, void *arg)
+{
+   neighbor_race *race = arg;
+   if (addr != race->neighbor || race->done) {
+      return;
+   }
+   race->done         = TRUE;
+   race->entry_number = entry;
+   platform_thread thread;
+   platform_assert_status_ok(platform_thread_create(
+      &thread, FALSE, neighbor_race_thread, race, race->hid));
+   platform_assert_status_ok(platform_thread_join(&thread));
+}
+
+static void
+assert_on_disk(cache *cc, uint64 addr, int byte)
+{
+   buffer_handle buffer;
+   uint64        page_size = cache_page_size(cc);
+   ASSERT_TRUE(SUCCESS(platform_buffer_init(&buffer, page_size)));
+   uint8 *bytes = platform_buffer_getaddr(&buffer);
+   ASSERT_TRUE(
+      SUCCESS(io_read(cache_get_io_handle(cc), bytes, page_size, addr)));
+   for (uint64 i = 0; i < page_size; i++) {
+      ASSERT_EQUAL(byte, bytes[i], "addr %lu byte %lu", addr, i);
+   }
+   platform_buffer_deinit(&buffer);
+}
+
+/* Page 1 of an extent is dirty, and page `neighbor` of it is clean. */
+static void
+test_neighbor_race(struct CTEST_IMPL_DATA_SNAME(writeback_set) * data,
+                   bool32        checkpoint,
+                   uint64        neighbor,
+                   neighbor_fate fate)
+{
+   const uint64      page_size = data->io_cfg.page_size;
+   allocator        *al        = (allocator *)&data->al;
+   clockcache_config cfg;
+   clockcache_config_init(&cfg, &data->io_cfg, 64 * page_size, NULL, TRUE);
+   clockcache clock;
+   ASSERT_TRUE(SUCCESS(clockcache_init(&clock,
+                                       &cfg,
+                                       data->io,
+                                       al,
+                                       "neighbor",
+                                       data->hid,
+                                       platform_get_module_id())));
+   cache        *cc   = &clock.super;
+   neighbor_race race = {.cc = cc, .hid = data->hid, .fate = fate};
+   uint64        extent;
+   ASSERT_TRUE(SUCCESS(allocator_alloc(al, &extent, PAGE_TYPE_MISC)));
+   ASSERT_TRUE(SUCCESS(allocator_alloc(al, &race.other, PAGE_TYPE_MISC)));
+   race.neighbor = extent + neighbor * page_size;
+
+   // Fill the cache, with references to every page but the two of interest.
+   page_handle page;
+   neighbor_race_alloc(cc, race.neighbor, NEIGHBOR_BYTE, &page);
+   cache_unget(cc, &page);
+   uint64 base = 0;
+   for (uint64 i = 0; i < ARRAY_SIZE(race.guards); i++) {
+      uint64 offset = i % cfg.pages_per_extent;
+      if (offset == 0) {
+         ASSERT_TRUE(SUCCESS(allocator_alloc(al, &base, PAGE_TYPE_MISC)));
+      }
+      neighbor_race_alloc(
+         cc, base + offset * page_size, GUARD_BYTE, &race.guards[i]);
+   }
+   cache_flush(cc);
+   neighbor_race_alloc(cc, extent + page_size, DIRTY_BYTE, &page);
+   cache_unget(cc, &page);
+   ASSERT_EQUAL(1, cache_count_dirty(cc));
+
+   clock.before_writeback_claim_arg = &race;
+   clock.before_writeback_claim     = neighbor_race_run;
+   if (checkpoint) {
+      ASSERT_TRUE(SUCCESS(cache_writeback_dirty(cc)));
+   } else {
+      cache_writeback_request req;
+      ASSERT_TRUE(
+         SUCCESS(cache_writeback_extent(cc, extent, PAGE_TYPE_MISC, &req)));
+      ASSERT_EQUAL(CACHE_WRITEBACK_COMPLETE,
+                   cache_wait_for_writeback(cc, &req));
+   }
+   clock.before_writeback_claim = NULL;
+   ASSERT_TRUE(race.done);
+
+   // A page stuck in writeback would still be dirty after this.
+   cache_flush(cc);
+   ASSERT_EQUAL(0, cache_count_dirty(cc));
+   assert_on_disk(cc, extent + page_size, DIRTY_BYTE);
+   assert_on_disk(cc, race.neighbor, NEIGHBOR_BYTE);
+   if (fate != NEIGHBOR_REMOVED) {
+      assert_on_disk(cc, race.other, OTHER_BYTE);
+   }
+
+   for (uint64 i = fate == NEIGHBOR_MOVED; i < ARRAY_SIZE(race.guards); i++) {
+      cache_unget(cc, &race.guards[i]);
+   }
+   cache_assert_free(cc);
+   clockcache_deinit(&clock);
+}
+
+CTEST2(writeback_set, test_checkpoint_previous_page_replaced)
+{
+   test_neighbor_race(data, TRUE, 0, NEIGHBOR_REPLACED);
+}
+
+CTEST2(writeback_set, test_checkpoint_next_page_replaced)
+{
+   test_neighbor_race(data, TRUE, 2, NEIGHBOR_REPLACED);
+}
+
+CTEST2(writeback_set, test_checkpoint_next_page_moved)
+{
+   test_neighbor_race(data, TRUE, 2, NEIGHBOR_MOVED);
+}
+
+CTEST2(writeback_set, test_extent_page_replaced)
+{
+   test_neighbor_race(data, FALSE, 2, NEIGHBOR_REPLACED);
+}
+
+CTEST2(writeback_set, test_extent_page_moved)
+{
+   test_neighbor_race(data, FALSE, 2, NEIGHBOR_MOVED);
+}
+
+CTEST2(writeback_set, test_extent_page_removed)
+{
+   test_neighbor_race(data, FALSE, 2, NEIGHBOR_REMOVED);
+}
+#endif
