@@ -823,7 +823,7 @@ cache_evict(cache *cc, bool32 ignore_pinned_pages)
  *-----------------------------------------------------------------------------
  */
 BEGIN_RAW_WAITS
-RAW_WAIT static inline void
+MAY_WAIT RAW_WAIT static inline void
 cache_cleanup(cache *cc)
 {
    io_cleanup(cache_get_io_handle(cc), 1);
@@ -897,7 +897,7 @@ cache_print(platform_log_handle *log_handle, cache *cc)
  * Prints out performance statistics.
  *-----------------------------------------------------------------------------
  */
-static inline void
+MAY_WAIT static inline void
 cache_print_stats(platform_log_handle *log_handle, cache *cc)
 {
    return cc->ops->print_stats(log_handle, cc);
@@ -951,7 +951,7 @@ cache_range_is_readable(cache *cc, uint64 addr, uint64 bytes, bool32 *readable)
  * and that the page isn't free.
  *-----------------------------------------------------------------------------
  */
-static inline void
+MAY_WAIT static inline void
 cache_validate_page(cache *cc, page_handle *page, uint64 addr)
 {
    cc->ops->validate_page(cc, page, addr);

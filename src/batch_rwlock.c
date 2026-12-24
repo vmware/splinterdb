@@ -135,7 +135,7 @@ batch_rwlock_unclaim(batch_rwlock *lock, uint64 lock_idx)
  */
 
 /* Out of line so that uncontended readers do not pay for setting up a wait. */
-static __attribute__((noinline)) void
+MAY_WAIT static __attribute__((noinline)) void
 batch_rwlock_wait_for_writer(batch_rwlock *lock, uint64 lock_idx)
 {
    yield_waiter waiter = BATCH_RWLOCK_WAITER;

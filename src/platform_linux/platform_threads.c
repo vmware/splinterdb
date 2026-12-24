@@ -71,7 +71,7 @@ thread_registration_after_fork_child(void)
    ospid  = 0;
 }
 
-static void
+MAY_WAIT static void
 thread_registration_destructor(void *arg)
 {
    (void)arg;
@@ -249,7 +249,7 @@ deallocate_threadid(threadid tid)
  * For the locks that decref_xxxpid() holds while it runs the process
  * termination callbacks, which join threads and so may yield.
  */
-static void
+MAY_WAIT static void
 process_lock(volatile uint64 *lock)
 {
    yield_waiter waiter = YIELD_WAITER;
@@ -258,7 +258,7 @@ process_lock(volatile uint64 *lock)
    }
 }
 
-static platform_status
+MAY_WAIT static platform_status
 ensure_xxxpid_is_setup(void)
 {
    pid_t myospid = getpid();
@@ -295,7 +295,7 @@ ensure_xxxpid_is_setup(void)
    return STATUS_OK;
 }
 
-static void
+MAY_WAIT static void
 decref_xxxpid(void)
 {
    process_lock(&id_alloc->pid_allocator.lock);
@@ -387,7 +387,7 @@ platform_deregister_thread()
    decref_xxxpid();
 }
 
-static void
+MAY_WAIT static void
 thread_registration_cleanup_function(void *arg)
 {
    (void)arg;
@@ -464,7 +464,7 @@ platform_register_thread(void)
  * Thread creation and joining.
  ******************************************************************************/
 
-static void *
+MAY_WAIT static void *
 thread_worker_function(void *arg)
 {
    pthread_cleanup_push(thread_registration_cleanup_function, NULL);

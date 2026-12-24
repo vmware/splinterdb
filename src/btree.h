@@ -344,7 +344,7 @@ btree_create(cache              *cc,
 platform_status
 btree_validate_root(uint64 root_addr, btree_format format, page_type type);
 
-__attribute__((warn_unused_result)) platform_status
+MAY_WAIT __attribute__((warn_unused_result)) platform_status
 btree_inc_ref(cache *cc, const btree_config *cfg, uint64 root_addr);
 
 MAY_WAIT bool32
@@ -604,7 +604,7 @@ btree_pack_req_deinit(btree_pack_req *req, platform_heap_id hid)
 MAY_WAIT platform_status
 btree_pack(btree_pack_req *req);
 
-platform_status
+MAY_WAIT platform_status
 btree_count_in_range(cache              *cc,
                      const btree_config *cfg,
                      uint64              root_addr,
@@ -613,7 +613,7 @@ btree_count_in_range(cache              *cc,
                      key                 max_key,
                      btree_pivot_stats  *stats);
 
-platform_status
+MAY_WAIT platform_status
 btree_count_in_range_by_iterator(cache             *cc,
                                  btree_config      *cfg,
                                  uint64             root_addr,
@@ -622,20 +622,20 @@ btree_count_in_range_by_iterator(cache             *cc,
                                  key                max_key,
                                  btree_pivot_stats *stats);
 
-void
+MAY_WAIT void
 btree_print_memtable_tree(platform_log_handle *log_handle,
                           cache               *cc,
                           btree_config        *cfg,
                           uint64               addr);
 
-void
+MAY_WAIT void
 btree_print_tree(platform_log_handle *log_handle,
                  cache               *cc,
                  btree_config        *cfg,
                  uint64               addr,
                  page_type            type);
 
-void
+MAY_WAIT void
 btree_print_locked_node(platform_log_handle *log_handle,
                         const btree_config  *cfg,
                         cache               *cc,
@@ -643,34 +643,34 @@ btree_print_locked_node(platform_log_handle *log_handle,
                         btree_hdr           *hdr,
                         page_type            type);
 
-void
+MAY_WAIT void
 btree_print_node(platform_log_handle *log_handle,
                  cache               *cc,
                  const btree_config  *cfg,
                  btree_node          *node,
                  page_type            type);
 
-void
+MAY_WAIT void
 btree_print_tree_stats(platform_log_handle *log_handle,
                        cache               *cc,
                        btree_config        *cfg,
                        uint64               addr,
                        page_type            type);
 
-void
+MAY_WAIT void
 btree_print_lookup(cache        *cc,
                    btree_config *cfg,
                    uint64        root_addr,
                    page_type     type,
                    key           target);
 
-bool32
+MAY_WAIT bool32
 btree_verify_tree(cache *cc, btree_config *cfg, uint64 addr, page_type type);
 
 uint64
 btree_extent_count(cache *cc, btree_config *cfg, uint64 root_addr);
 
-platform_status
+MAY_WAIT platform_status
 btree_space_use_bytes(cache              *cc,
                       const btree_config *cfg,
                       uint64              root_addr,
@@ -726,7 +726,7 @@ btree_key_to_string(btree_config *cfg, key k, char str[static 128])
    return data_key_to_string(cfg->data_cfg, k, str, 128);
 }
 
-static inline void
+MAY_WAIT static inline void
 btree_message_to_string(btree_config *cfg, message data, char str[static 128])
 {
    return data_message_to_string(cfg->data_cfg, data, str, 128);

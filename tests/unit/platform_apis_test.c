@@ -263,7 +263,7 @@ static void
 async_read_shadow_callback(void *arg)
 {
    async_read_shadow_probe *probe = arg;
-   if (io_async_run(probe->state) != ASYNC_STATUS_DONE) {
+   if (io_async_resume(probe->state) != ASYNC_STATUS_DONE) {
       return;
    }
    async_read_shadow_check(probe);

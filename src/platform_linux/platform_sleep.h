@@ -4,6 +4,7 @@
 #pragma once
 
 #include "splinterdb/platform_linux/public_platform.h"
+#include "may_wait.h"
 #include "platform_coop_sim.h"
 #include "platform_units.h"
 #include <time.h>
@@ -43,7 +44,7 @@ platform_pause()
 }
 
 /* Sleep for about ns nanoseconds. */
-RAW_WAIT static inline void
+MAY_WAIT RAW_WAIT static inline void
 platform_sleep_ns(uint64 ns)
 {
    if (ns < USEC_TO_NSEC(50)) {
@@ -66,7 +67,7 @@ platform_sleep_ns(uint64 ns)
  * Let other runnable threads run. A no-op on Linux, whose threads are
  * preemptive.
  */
-RAW_WAIT static inline void
+MAY_WAIT RAW_WAIT static inline void
 platform_yield()
 {
 #if PLATFORM_COOP_SIM
@@ -80,7 +81,7 @@ platform_yield()
  * a cooperative scheduler must yield for every ns, including zero. Linux
  * threads are preemptive, so this spins for short waits.
  */
-RAW_WAIT static inline void
+MAY_WAIT RAW_WAIT static inline void
 platform_backoff(uint64 ns)
 {
    if (ns == 0) {

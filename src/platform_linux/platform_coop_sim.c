@@ -775,7 +775,7 @@ __wrap_sleep(unsigned int secs)
    return rc;
 }
 
-int
+MAY_WAIT int
 __wrap_sched_yield(void)
 {
    platform_coop_yield();

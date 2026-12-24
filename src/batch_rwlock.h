@@ -58,8 +58,8 @@ void
 batch_rwlock_deinit(batch_rwlock *lock);
 
 /* no lock -> shared lock */
-void
-batch_rwlock_get(batch_rwlock *lock, uint64 lock_idx) MAY_WAIT;
+MAY_WAIT void
+batch_rwlock_get(batch_rwlock *lock, uint64 lock_idx);
 
 /* shared lock -> no lock */
 void
@@ -76,16 +76,16 @@ batch_rwlock_try_claim(batch_rwlock *lock, uint64 lock_idx);
 
 /* shared-lock -> claim, BUT(!) may temporarily release the shared-lock in the
  * process. */
-void
-batch_rwlock_claim_loop(batch_rwlock *lock, uint64 lock_idx) MAY_WAIT;
+MAY_WAIT void
+batch_rwlock_claim_loop(batch_rwlock *lock, uint64 lock_idx);
 
 /* claim -> shared lock */
 void
 batch_rwlock_unclaim(batch_rwlock *lock, uint64 lock_idx);
 
 /* claim -> exclusive lock */
-void
-batch_rwlock_lock(batch_rwlock *lock, uint64 lock_idx) MAY_WAIT;
+MAY_WAIT void
+batch_rwlock_lock(batch_rwlock *lock, uint64 lock_idx);
 
 /* exclusive lock -> claim */
 void

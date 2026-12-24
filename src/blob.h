@@ -70,17 +70,17 @@ blob_root_num_extents(cache *cc, const parsed_blob *parsed, uint64 index);
 
 /* Consumes the reference, including on failure. Failed reclamation is recorded
  * with the allocator and must not be retried. Never touches packed tails. */
-platform_status
+MAY_WAIT platform_status
 blob_ref_release(cache *cc, blob_ref ref);
 
 /* Count this incoming edge, and discover outgoing edges only on first visit.
  * Only valid during an allocator recovery rebuild. */
-platform_status
+MAY_WAIT platform_status
 blob_ref_recover(cache *cc, blob_ref ref);
 
 /* Release the whole-extent references of a successfully built, unadopted
  * descriptor. Tail allocations remain owned by the destination container. */
-platform_status
+MAY_WAIT platform_status
 blob_release_refs(cache *cc, slice descriptor);
 
 typedef struct page_fragment {
@@ -133,10 +133,10 @@ blob_length(slice sblob);
  * an invalid descriptor format and STATUS_IO_ERROR when a page is absent or the
  * stored checksum does not match.
  */
-platform_status
+MAY_WAIT platform_status
 blob_validate(cache *cc, slice sblob);
 
-platform_status
+MAY_WAIT platform_status
 blob_page_iterator_init(cache                  *cc,
                         blob_page_iterator     *iter,
                         slice                   sblobby,
@@ -146,7 +146,7 @@ blob_page_iterator_init(cache                  *cc,
 void
 blob_page_iterator_deinit(blob_page_iterator *iter);
 
-platform_status
+MAY_WAIT platform_status
 blob_page_iterator_get_curr(blob_page_iterator *iter,
                             uint64             *offset,
                             slice              *result);
@@ -154,20 +154,20 @@ blob_page_iterator_get_curr(blob_page_iterator *iter,
 bool
 blob_page_iterator_at_end(blob_page_iterator *iter);
 
-void
+MAY_WAIT void
 blob_page_iterator_advance_bytes(blob_page_iterator *iter, uint64 num_bytes);
 
-void
+MAY_WAIT void
 blob_page_iterator_advance_page(blob_page_iterator *iter);
 
-platform_status
+MAY_WAIT platform_status
 blob_materialize(cache           *cc,
                  slice            sblob,
                  uint64           start,
                  uint64           end,
                  writable_buffer *result);
 
-platform_status
+MAY_WAIT platform_status
 blob_materialize_full(cache *cc, slice sblob, writable_buffer *result);
 
 /*
@@ -179,7 +179,7 @@ blob_materialize_full(cache *cc, slice sblob, writable_buffer *result);
  * set: the blob holds the record's value, so a unit declared durable without
  * it would replay a record whose value never reached the device.
  */
-platform_status
+MAY_WAIT platform_status
 blob_writeback(cache *cc, slice sblob, writeback_set *set);
 
 /* Preorder walk of whole extents, including intermediate pointer extents.
@@ -193,7 +193,7 @@ typedef platform_status (*blob_extent_callback)(cache *cc,
                                                 void  *arg);
 
 /* A NULL visitor validates pointer topology and terminators only. */
-platform_status
+MAY_WAIT platform_status
 blob_walk_extents(cache               *cc,
                   slice                sblob,
                   bool32               disk_only,
@@ -204,5 +204,5 @@ blob_walk_extents(cache               *cc,
  * extent roots count incoming edges; pointer descendants are enumerated once.
  * Tail extents are reserved once because packed tails share container storage.
  * Call only during an allocator recovery rebuild. */
-platform_status
+MAY_WAIT platform_status
 blob_recover_allocations(cache *cc, slice sblob);

@@ -171,7 +171,7 @@ valid_node_addr(const disk_reader *reader, uint64 addr)
 
 /* Read just the containing tag page; the stream checksum is checked separately
  * when the main ordered tag scan reaches this page. */
-static platform_status
+MAY_WAIT static platform_status
 check_node_tag(disk_reader *reader, uint64 addr)
 {
    const disk_geometry *geometry = reader->geometry;
@@ -190,7 +190,7 @@ check_node_tag(disk_reader *reader, uint64 addr)
    return tag == AL_ONE_REF ? STATUS_OK : STATUS_INVALID_STATE;
 }
 
-static platform_status
+MAY_WAIT static platform_status
 read_node(disk_reader *reader)
 {
    const disk_geometry *geometry = reader->geometry;
@@ -246,7 +246,7 @@ read_node(disk_reader *reader)
    return STATUS_OK;
 }
 
-static platform_status
+MAY_WAIT static platform_status
 next_record(disk_reader *reader, uint64 expected_extent, refcount *value)
 {
    if (reader->records_read == reader->summary.overflow_records) {

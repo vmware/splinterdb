@@ -224,7 +224,7 @@ clockcache_config_init(clockcache_config *cache_config,
                        const char        *cache_logfile,
                        uint64             use_stats);
 
-platform_status
+MAY_WAIT platform_status
 clockcache_init(clockcache        *cc,   // OUT
                 clockcache_config *cfg,  // IN
                 io_handle         *io,   // IN
@@ -233,5 +233,5 @@ clockcache_init(clockcache        *cc,   // OUT
                 platform_heap_id   hid,  // IN
                 platform_module_id mid); // IN
 
-void
+MAY_WAIT void
 clockcache_deinit(clockcache *cc); // IN

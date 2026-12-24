@@ -4,6 +4,7 @@
 #pragma once
 
 #include "splinterdb/splinterdb.h"
+#include "may_wait.h"
 #include "platform_heap.h"
 #include "platform_status.h"
 
@@ -20,8 +21,13 @@ notification_create_blocking(platform_heap_id          hid,
 void
 notification_release_blocking(splinterdb_notification *note);
 
+// The public header cannot use MAY_WAIT, so mark this here.
+MAY_WAIT _Bool
+splinterdb_notification_poll(const splinterdb_notification *notification,
+                             int                           *status);
+
 // NULL is the internal no-recipient value; public sentinels are translated by
 // the API before reaching this helper.
-void
+MAY_WAIT void
 splinterdb_notification_complete(splinterdb_notification *note,
                                  platform_status          status);

@@ -42,14 +42,14 @@ blob_descriptor_size_bound(const blob_build_config *cfg,
                            uint64                   length,
                            uint64                  *size);
 
-platform_status
+MAY_WAIT platform_status
 blob_build(const blob_build_config   *cfg,
            cache                     *cc,
            const blob_tail_allocator *tails,
            slice                      data,
            writable_buffer           *result);
 
-platform_status
+MAY_WAIT platform_status
 blob_clone(const blob_build_config   *cfg,
            cache                     *cc,
            const blob_tail_allocator *tails,

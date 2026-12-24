@@ -70,7 +70,7 @@ memtable_mark_nonempty(memtable_context *ctxt)
    }
 }
 
-static inline void
+MAY_WAIT static inline void
 memtable_process(memtable_context *ctxt, uint64 generation)
 {
    ctxt->process(ctxt->process_ctxt, generation);
@@ -97,7 +97,7 @@ memtable_end_insert(memtable_context *ctxt)
  * insert lock via memtable_try_begin_insert_rotation().  Pair with
  * memtable_unblock_inserts().
  */
-static void
+MAY_WAIT static void
 memtable_block_inserts(memtable_context *ctxt)
 {
    batch_rwlock_get(&ctxt->rwlock, MEMTABLE_INSERT_LOCK_IDX);
@@ -113,7 +113,7 @@ memtable_unblock_inserts(memtable_context *ctxt)
    wait_note_released(WAIT_RESOURCE_INSERT_LOCK);
 }
 
-static inline bool32
+MAY_WAIT static inline bool32
 memtable_try_begin_insert_rotation(memtable_context *ctxt)
 {
    if (!batch_rwlock_try_claim(&ctxt->rwlock, MEMTABLE_INSERT_LOCK_IDX)) {

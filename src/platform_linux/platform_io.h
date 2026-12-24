@@ -241,8 +241,20 @@ io_async_state_get_iovec(void *buffer, uint64 *iovlen)
    return state->ops->get_iovec(state, iovlen);
 }
 
+/* Starts the I/O. May wait to set up this process's I/O context. */
 MAY_WAIT static inline async_status
 io_async_run(void *buffer)
+{
+   io_async_state *state = (io_async_state *)buffer;
+   return state->ops->run(state);
+}
+
+/*
+ * For completion callbacks, which may not wait. Continues an I/O which
+ * io_async_run() started, so the I/O context is already set up.
+ */
+static inline async_status
+io_async_resume(void *buffer)
 {
    io_async_state *state = (io_async_state *)buffer;
    return state->ops->run(state);
@@ -372,7 +384,7 @@ io_config_init(io_config  *io_cfg,
 platform_status
 io_config_valid(io_config *cfg);
 
-platform_status
+MAY_WAIT platform_status
 io_read_bootstrap(const char *filename, void *buf, uint64 bytes, uint64 addr);
 
 

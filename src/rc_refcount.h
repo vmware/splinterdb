@@ -111,5 +111,5 @@ rc_refcount_dec(rc_refcount *map, uint64 extent);
 
 /* Per-shard coherent accounting; the aggregate may span concurrent updates.
  * Includes requested container/table storage, not heap allocation headers. */
-void
+MAY_WAIT void
 rc_refcount_get_usage(rc_refcount *map, rc_refcount_usage *usage);

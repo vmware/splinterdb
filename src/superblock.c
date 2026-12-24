@@ -346,7 +346,7 @@ out:
  * Checksum the in-memory image and write it to a physical slot.  Does not make
  * it durable; superblock_make_durable() issues the barrier.
  */
-static platform_status
+MAY_WAIT static platform_status
 superblock_write_slot(superblock_context *ctx, uint64 slot)
 {
    ctx->image->checksum = superblock_checksum(ctx->image);

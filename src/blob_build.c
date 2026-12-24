@@ -11,7 +11,7 @@ checksum_blob_data(slice data)
    return platform_checksum128(bytes, slice_length(data), BLOB_CHECKSUM_SEED);
 }
 
-static platform_status
+MAY_WAIT static platform_status
 allocate_leftover_entries(const blob_build_config   *cfg,
                           cache                     *cc,
                           const blob_tail_allocator *tails,
@@ -143,7 +143,7 @@ blob_descriptor_size_bound(const blob_build_config *cfg,
  * and the zero terminator (unless full) are initialized. source is non-NULL
  * when re-encoding a large clone; in that case share data extents while
  * constructing a smaller descriptor. */
-static platform_status
+MAY_WAIT static platform_status
 build_blob_extent(const blob_build_config   *cfg,
                   cache                     *cc,
                   const blob_tail_allocator *tails,
@@ -219,7 +219,7 @@ build_blob_extent(const blob_build_config   *cfg,
 }
 
 /* Undo only acquired roots, including partially constructed descriptors. */
-static void
+MAY_WAIT static void
 release_roots(cache *cc, writable_buffer *result, uint64 roots, uint64 height)
 {
    blob *descriptor = writable_buffer_data(result);
@@ -228,7 +228,7 @@ release_roots(cache *cc, writable_buffer *result, uint64 roots, uint64 height)
    }
 }
 
-static platform_status
+MAY_WAIT static platform_status
 build_blob_table(const blob_build_config   *cfg,
                  cache                     *cc,
                  const blob_tail_allocator *tails,
@@ -336,7 +336,7 @@ out:
    return rc;
 }
 
-static platform_status
+MAY_WAIT static platform_status
 clone_blob_table(const blob_build_config   *cfg,
                  cache                     *cc,
                  const blob_tail_allocator *tails,

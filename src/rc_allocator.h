@@ -80,7 +80,7 @@ rc_allocator_init(rc_allocator      *al,
 void
 rc_allocator_deinit(rc_allocator *al);
 
-__attribute__((warn_unused_result)) platform_status
+MAY_WAIT __attribute__((warn_unused_result)) platform_status
 rc_allocator_inc_ref(rc_allocator *al, uint64 addr, refcount *new_count);
 
 /*
@@ -96,5 +96,5 @@ rc_allocator_mount(rc_allocator      *al,
                    platform_module_id mid);
 
 /* Quiescent: caller must first durably invalidate the saved allocation map. */
-platform_status
+MAY_WAIT platform_status
 rc_allocator_release_snapshot(rc_allocator *al);

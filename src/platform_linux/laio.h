@@ -73,9 +73,9 @@ typedef struct laio_handle {
 platform_status
 laio_config_valid(io_config *cfg);
 
-io_handle *
+MAY_WAIT io_handle *
 laio_handle_create(io_config *cfg, platform_heap_id hid);
 
 // The IO system must be quiesced before calling this function.
-void
+MAY_WAIT void
 laio_handle_destroy(io_handle *ioh);

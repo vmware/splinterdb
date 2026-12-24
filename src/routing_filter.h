@@ -271,7 +271,7 @@ routing_filter_estimate_unique_keys_from_count(uint32 fingerprint_size,
 uint32
 routing_filter_estimate_unique_keys(const routing_filter *filter);
 
-platform_status
+MAY_WAIT platform_status
 routing_filter_estimate_unique_fp(cache                *cc,
                                   const routing_config *cfg,
                                   platform_heap_id      hid,
@@ -280,19 +280,19 @@ routing_filter_estimate_unique_fp(cache                *cc,
                                   uint32               *num_unique_fp,
                                   uint32               *fingerprint_size);
 
-platform_status
+MAY_WAIT platform_status
 routing_filter_space_use_bytes(cache                *cc,
                                const routing_filter *filter,
                                uint64               *bytes);
 
 // Debug functions
 
-void
+MAY_WAIT void
 routing_filter_verify(cache          *cc,
                       routing_config *cfg,
                       routing_filter *filter,
                       uint16          value,
                       iterator       *itor);
 
-void
+MAY_WAIT void
 routing_filter_print(cache *cc, routing_config *cfg, routing_filter *filter);

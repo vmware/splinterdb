@@ -199,7 +199,7 @@ resolve_key_range(key_lower_limit    lower,
 
 // It is safe to call curr whenever iterator_in_range() returns true
 // otherwise the behavior of iterator_curr is undefined
-static inline void
+MAY_WAIT static inline void
 iterator_curr(iterator *itor, key *curr_key, message *msg)
 {
    itor->ops->curr(itor, curr_key, msg);
@@ -223,25 +223,25 @@ iterator_can_curr(iterator *itor)
    return itor->ops->can_next(itor) && itor->ops->can_prev(itor);
 }
 
-static inline platform_status
+MAY_WAIT static inline platform_status
 iterator_next(iterator *itor)
 {
    return itor->ops->next(itor);
 }
 
-static inline platform_status
+MAY_WAIT static inline platform_status
 iterator_prev(iterator *itor)
 {
    return itor->ops->prev(itor);
 }
 
-static inline platform_status
+MAY_WAIT static inline platform_status
 iterator_seek(iterator *itor, comparison seek_type, key seek_key)
 {
    return itor->ops->seek(itor, seek_type, seek_key);
 }
 
-static inline void
+MAY_WAIT static inline void
 iterator_print(iterator *itor)
 {
    return itor->ops->print(itor);

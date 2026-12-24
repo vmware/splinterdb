@@ -55,7 +55,7 @@ laio_state_store(io_process_context *pctx, process_context_state state)
 }
 
 /* The holder may join the cleaner thread, so this must be able to yield. */
-static void
+MAY_WAIT static void
 laio_context_lock(io_process_context *pctx)
 {
    yield_waiter waiter = YIELD_WAITER;
@@ -148,7 +148,7 @@ laio_print_stats(io_handle *ioh, platform_log_handle *log_handle)
  * Context management
  */
 
-static int
+MAY_WAIT static int
 laio_cleanup_one(io_process_context *pctx, int mincnt)
 {
    struct io_event event = {0};
@@ -195,7 +195,7 @@ laio_cleanup_one(io_process_context *pctx, int mincnt)
    return 1;
 }
 
-static void *
+MAY_WAIT static void *
 laio_cleaner(void *arg)
 {
    io_process_context *pctx = (io_process_context *)arg;
@@ -353,7 +353,7 @@ laio_range_is_readable(io_handle *ioh,
 /*
  * laio_read() - Basically a wrapper around pread().
  */
-static platform_status
+MAY_WAIT static platform_status
 laio_read(io_handle *ioh, void *buf, uint64 bytes, uint64 addr)
 {
    laio_handle *io;
@@ -392,7 +392,7 @@ laio_read(io_handle *ioh, void *buf, uint64 bytes, uint64 addr)
 /*
  * laio_write() - Basically a wrapper around pwrite().
  */
-static platform_status
+MAY_WAIT static platform_status
 laio_write(io_handle *ioh, void *buf, uint64 bytes, uint64 addr)
 {
    laio_handle *io        = (laio_handle *)ioh;
@@ -446,7 +446,7 @@ laio_write(io_handle *ioh, void *buf, uint64 bytes, uint64 addr)
  * ordering needed by checkpoint publication on buffered files.
  *--------------------------------------------------------------------------
  */
-static platform_status
+MAY_WAIT static platform_status
 laio_durable_barrier(io_handle *ioh)
 {
    laio_handle *io = (laio_handle *)ioh;
@@ -469,7 +469,7 @@ laio_durable_barrier(io_handle *ioh)
 /*
  * Accessor method: Return opaque handle to IO-context setup by io_setup().
  */
-static io_process_context *
+MAY_WAIT static io_process_context *
 laio_get_thread_context(laio_handle *io)
 {
    threadid pid = platform_linux_get_pid();
@@ -611,7 +611,7 @@ laio_async_callback(io_context_t ctx, struct iocb *iocb, long res, long res2)
    }
 }
 
-static async_status
+MAY_WAIT static async_status
 laio_async_run(io_async_state *gios)
 {
    // Reset submit_status to 1 every time we enter the function (1 is the return
@@ -823,7 +823,7 @@ laio_async_state_init(io_async_state   *state,
  * running process. Up to 'count' outstanding IO requests will be processed.
  * Specify 'count' as 0 to process completion of all pending IO requests.
  */
-static void
+MAY_WAIT static void
 laio_cleanup(io_handle *ioh, uint64 count)
 {
    laio_handle *io = (laio_handle *)ioh;
@@ -861,7 +861,7 @@ laio_cleanup(io_handle *ioh, uint64 count)
  * laio_wait_all() - Handle completion of outstanding IO requests for our
  * process, and wait for all other process's IOs to complete.
  */
-static void
+MAY_WAIT static void
 laio_wait_all(io_handle *ioh)
 {
    laio_handle *io;
@@ -901,7 +901,7 @@ laio_wakeup_cleaner(io_process_context *pctx,
 }
 
 
-static void
+MAY_WAIT static void
 laio_process_termination_callback(threadid pid, void *arg)
 {
    laio_handle        *io   = (laio_handle *)arg;

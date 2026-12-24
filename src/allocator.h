@@ -360,25 +360,25 @@ allocator_get_capacity(allocator *al)
    return al->ops->get_capacity(al);
 }
 
-static inline void
+MAY_WAIT static inline void
 allocator_assert_noleaks(allocator *al)
 {
    return al->ops->assert_noleaks(al);
 }
 
-static inline void
+MAY_WAIT static inline void
 allocator_print_stats(allocator *al)
 {
    return al->ops->print_stats(al);
 }
 
-static inline void
+MAY_WAIT static inline void
 allocator_print_allocated(allocator *al)
 {
    return al->ops->print_allocated(al);
 }
 
-static inline bool32
+MAY_WAIT static inline bool32
 allocator_page_valid(allocator *al, uint64 addr)
 {
    allocator_config *allocator_cfg = allocator_get_config(al);

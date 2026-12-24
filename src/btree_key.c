@@ -131,7 +131,7 @@ typedef struct {
    bool32                live;
 } btree_key_cursor;
 
-static platform_status
+MAY_WAIT static platform_status
 btree_key_cursor_init(const btree_config   *cfg,
                       btree_key_cursor     *c,
                       const btree_key_view *view,
@@ -159,7 +159,7 @@ btree_key_cursor_deinit(btree_key_cursor *c)
    }
 }
 
-static platform_status
+MAY_WAIT static platform_status
 btree_key_cursor_get(btree_key_cursor *c, slice *part)
 {
    if (!c->view->blob) {
@@ -172,7 +172,7 @@ btree_key_cursor_get(btree_key_cursor *c, slice *part)
    return blob_page_iterator_get_curr(&c->iter, &offset, part);
 }
 
-static void
+MAY_WAIT static void
 btree_key_cursor_advance(btree_key_cursor *c, uint64 bytes)
 {
    c->offset += bytes;
@@ -181,7 +181,7 @@ btree_key_cursor_advance(btree_key_cursor *c, uint64 bytes)
    }
 }
 
-static platform_status
+MAY_WAIT static platform_status
 btree_key_compare_streamed(const btree_config   *cfg,
                            const btree_key_view *a,
                            const btree_key_view *b,

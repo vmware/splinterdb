@@ -29,7 +29,7 @@ mini_blob_descriptor_size_bound(const mini_blob_config *cfg,
    return blob_descriptor_size_bound(&build, extent_size, length, size);
 }
 
-static platform_status
+MAY_WAIT static platform_status
 mini_blob_allocate_tail(void  *arg,
                         uint64 bytes,
                         uint64 alignment,
@@ -70,7 +70,7 @@ mini_blob_allocate_tail(void  *arg,
    return STATUS_OK;
 }
 
-static platform_status
+MAY_WAIT static platform_status
 mini_blob_adopt(const mini_blob_config *cfg,
                 cache                  *cc,
                 mini_allocator         *mini,
@@ -96,7 +96,7 @@ mini_blob_adopt(const mini_blob_config *cfg,
    return rc;
 }
 
-static platform_status
+MAY_WAIT static platform_status
 mini_blob_construct(const mini_blob_config *cfg,
                     cache                  *cc,
                     mini_allocator         *mini,

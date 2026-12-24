@@ -474,7 +474,7 @@ clockcache_assert_page_type_valid(uint64 addr, page_type type)
                    addr);
 }
 
-static inline void
+MAY_WAIT static inline void
 clockcache_assert_page_access_valid(clockcache *cc, uint64 addr, page_type type)
 {
    clockcache_assert_page_type_valid(addr, type);
@@ -841,7 +841,7 @@ clockcache_try_get_read(clockcache *cc, uint32 entry_number, bool32 set_access)
 }
 
 /* Out of line so that uncontended reads do not pay for setting up a wait. */
-static __attribute__((noinline)) get_rc
+MAY_WAIT static __attribute__((noinline)) get_rc
 clockcache_get_read_contended(clockcache *cc, uint32 entry_number)
 {
    yield_waiter waiter = YIELD_WAITER;
@@ -864,7 +864,7 @@ clockcache_get_read_contended(clockcache *cc, uint32 entry_number)
  *      blocks if another thread holds a write lock
  *----------------------------------------------------------------------
  */
-static get_rc
+MAY_WAIT static get_rc
 clockcache_get_read(clockcache *cc, uint32 entry_number)
 {
    might_yield();
@@ -951,7 +951,7 @@ clockcache_try_retry_writeback(clockcache *cc, uint32 entry_number)
  *      error state for someone else to retry.
  *----------------------------------------------------------------------
  */
-static void
+MAY_WAIT static void
 clockcache_writeback_page_sync(clockcache *cc, uint32 entry_number)
 {
    clockcache_entry *entry = clockcache_get_entry(cc, entry_number);
@@ -996,7 +996,7 @@ clockcache_writeback_page_sync(clockcache *cc, uint32 entry_number)
  *      clockcache_get).
  *----------------------------------------------------------------------
  */
-static void
+MAY_WAIT static void
 clockcache_get_write(clockcache *cc, uint32 entry_number, threadid tid)
 {
    might_wait_for_io();
@@ -1342,7 +1342,7 @@ _Static_assert(CC_IO_STATE_POOL_SIZE <= 64,
  *      thread happening to do it.
  *----------------------------------------------------------------------
  */
-static async_io_state *
+MAY_WAIT static async_io_state *
 clockcache_io_state_acquire(clockcache *cc)
 {
    might_wait_for_io();
@@ -1402,7 +1402,7 @@ clockcache_write_callback(void *wbs)
    async_io_state *state = (async_io_state *)wbs;
    clockcache     *cc    = state->cc;
 
-   if (io_async_run(state->iostate) != ASYNC_STATUS_DONE) {
+   if (io_async_resume(state->iostate) != ASYNC_STATUS_DONE) {
       return;
    }
 
@@ -1466,7 +1466,7 @@ clockcache_write_callback(void *wbs)
  *      they are not.
  *----------------------------------------------------------------------
  */
-static platform_status
+MAY_WAIT static platform_status
 clockcache_batch_start_writeback(clockcache *cc, uint64 batch, bool32 is_urgent)
 {
    uint32         entry_no, next_entry_no;
@@ -1607,7 +1607,7 @@ clockcache_batch_start_writeback(clockcache *cc, uint64 batch, bool32 is_urgent)
  * a generation above the cut.
  *--------------------------------------------------------------------------
  */
-platform_status
+MAY_WAIT platform_status
 clockcache_writeback_dirty(clockcache *cc)
 {
    uint64 cutoff =
@@ -1842,7 +1842,7 @@ clockcache_unlock_batch(clockcache *cc, uint32 batch)
  * Return a locked batch or CC_UNMAPPED_ENTRY if the batch is busy. The
  * caller counts both busy and full batches toward the same scan budget.
  */
-static uint32
+MAY_WAIT static uint32
 clockcache_try_acquire_batch(clockcache *cc, bool32 is_urgent)
 {
    uint32 evict_hand =
@@ -1881,7 +1881,7 @@ clockcache_try_acquire_batch(clockcache *cc, bool32 is_urgent)
  *      after it alone has failed for a whole pass.
  *----------------------------------------------------------------------
  */
-uint32
+MAY_WAIT uint32
 clockcache_get_free_page(clockcache *cc,
                          uint32      status,
                          page_type   type,
@@ -1978,7 +1978,7 @@ clockcache_get_free_page(clockcache *cc,
  *      Asserts that there are no pins, read locks, claims or write locks.
  *-----------------------------------------------------------------------------
  */
-void
+MAY_WAIT void
 clockcache_flush(clockcache *cc)
 {
    // make sure all aio is complete first
@@ -2010,7 +2010,7 @@ clockcache_flush(clockcache *cc)
  *      evicts all the pages.
  *-----------------------------------------------------------------------------
  */
-platform_status
+MAY_WAIT platform_status
 clockcache_evict_all(clockcache *cc, bool32 ignore_pinned_pages)
 {
    uint32 evict_hand;
@@ -2077,7 +2077,7 @@ clockcache_evict_all(clockcache *cc, bool32 ignore_pinned_pages)
  *      a write lock.
  *----------------------------------------------------------------------
  */
-page_handle *
+MAY_WAIT page_handle *
 clockcache_alloc(clockcache *cc, uint64 addr, page_type type, page_handle *page)
 {
    clockcache_assert_page_access_valid(cc, addr, type);
@@ -2119,7 +2119,7 @@ clockcache_alloc(clockcache *cc, uint64 addr, page_type type, page_handle *page)
  * finds an entry for the next page. Give the loader a turn on a cooperative
  * scheduler.
  */
-static void
+MAY_WAIT static void
 clockcache_wait_for_load(clockcache *cc, uint32 entry_number)
 {
    might_wait_for_io();
@@ -2136,7 +2136,7 @@ clockcache_wait_for_load(clockcache *cc, uint32 entry_number)
  *      Evicts the page with address addr if it is in cache.
  *----------------------------------------------------------------------
  */
-void
+MAY_WAIT void
 clockcache_try_page_discard(clockcache *cc, uint64 addr)
 {
    const threadid tid    = platform_get_tid();
@@ -2236,7 +2236,7 @@ clockcache_try_page_discard(clockcache *cc, uint64 addr)
  *      but will evict and discard dirty pages.
  *----------------------------------------------------------------------
  */
-void
+MAY_WAIT void
 clockcache_extent_discard(clockcache *cc, uint64 addr, page_type type)
 {
    platform_assert(type >= PAGE_TYPE_FIRST && type < NUM_PAGE_TYPES);
@@ -2253,7 +2253,7 @@ clockcache_extent_discard(clockcache *cc, uint64 addr, page_type type)
 /*
  * Get addr if addr is at entry_number.  Returns TRUE if successful.
  */
-static bool32
+MAY_WAIT static bool32
 clockcache_get_in_cache(clockcache      *cc,           // IN
                         uint64           addr,         // IN
                         bool32           blocking,     // IN
@@ -2359,7 +2359,7 @@ clockcache_release_unpublished_entry(clockcache *cc, uint32 entry_number)
    clockcache_set_status(cc, entry_number, CC_FREE_STATUS);
 }
 
-static uint64
+MAY_WAIT static uint64
 clockcache_acquire_entry_for_load(clockcache *cc, // IN
                                   uint64      addr,
                                   page_type   type) // OUT
@@ -2428,7 +2428,7 @@ clockcache_finish_load(clockcache     *cc,   // IN
    async_wait_queue_release_all(&entry->waiters);
 }
 
-static bool32
+MAY_WAIT static bool32
 clockcache_get_from_disk(clockcache      *cc,   // IN
                          uint64           addr, // IN
                          page_type        type, // IN
@@ -2491,7 +2491,7 @@ clockcache_get_from_disk(clockcache      *cc,   // IN
  *      Blocks while the page is loaded into cache if necessary.
  *----------------------------------------------------------------------
  */
-static bool32
+MAY_WAIT static bool32
 clockcache_get_internal(clockcache      *cc,       // IN
                         uint64           addr,     // IN
                         bool32           blocking, // IN
@@ -2546,7 +2546,7 @@ clockcache_get_internal(clockcache      *cc,       // IN
  *      Returns with a read lock held on success.
  *----------------------------------------------------------------------
  */
-platform_status
+MAY_WAIT platform_status
 clockcache_get(clockcache  *cc,
                uint64       addr,
                bool32       blocking,
@@ -2611,7 +2611,7 @@ _Static_assert(_Alignof(clockcache_get_async_state)
  * Result is FALSE if we failed to find the page in cache and hence need to
  * retry the get from the beginning, TRUE if we succeeded.
  */
-static async_status
+MAY_WAIT static async_status
 clockcache_get_in_cache_async(clockcache_get_async_state *state, uint64 depth)
 {
    async_begin(state, depth);
@@ -2691,7 +2691,7 @@ clockcache_get_from_disk_async_callback(void *arg)
 
    // Check whether we are done.  If not, this will enqueue us for a future
    // callback so we can check again.
-   if (io_async_run(state->work.iostate) != ASYNC_STATUS_DONE) {
+   if (io_async_resume(state->work.iostate) != ASYNC_STATUS_DONE) {
       return;
    }
    platform_status rc = io_async_state_get_result(state->work.iostate);
@@ -2706,7 +2706,7 @@ clockcache_get_from_disk_async_callback(void *arg)
    state->callback(state->callback_arg);
 }
 
-static async_status
+MAY_WAIT static async_status
 clockcache_get_from_disk_async(clockcache_get_async_state *state, uint64 depth)
 {
    async_begin(state, depth);
@@ -2798,7 +2798,7 @@ clockcache_get_from_disk_async(clockcache_get_async_state *state, uint64 depth)
 }
 
 // Result is TRUE if successful, FALSE otherwise
-static async_status
+MAY_WAIT static async_status
 clockcache_get_internal_async(clockcache_get_async_state *state, uint64 depth)
 {
    async_begin(state, depth);
@@ -2822,7 +2822,7 @@ clockcache_get_internal_async(clockcache_get_async_state *state, uint64 depth)
    async_return(state);
 }
 
-async_status
+MAY_WAIT async_status
 clockcache_get_async(clockcache_get_async_state *state)
 {
    async_begin(state, 0);
@@ -2919,7 +2919,7 @@ clockcache_unclaim(clockcache *cc, page_handle *page)
  *     addition to the CC_CLAIMED flag.
  *----------------------------------------------------------------------
  */
-void
+MAY_WAIT void
 clockcache_lock(clockcache *cc, page_handle *page)
 {
    uint32 entry_number = clockcache_page_to_entry_number(cc, page);
@@ -3160,7 +3160,7 @@ clockcache_writeback_claim_page_at(clockcache *cc,
  *      Never blocks. See cache_writeback_page() for the contract.
  *-----------------------------------------------------------------------------
  */
-platform_status
+MAY_WAIT platform_status
 clockcache_writeback_page(clockcache              *cc,
                           page_handle             *page,
                           page_type                type,
@@ -3244,7 +3244,7 @@ clockcache_writeback_page(clockcache              *cc,
  *      clockcache_writeback_get_status().
  *-----------------------------------------------------------------------------
  */
-platform_status
+MAY_WAIT platform_status
 clockcache_writeback_extent(clockcache              *cc,
                             uint64                   addr,
                             page_type                type,
@@ -3483,7 +3483,7 @@ clockcache_prefetch_callback(void *pfs)
 
    // Check whether we are done.  If not, this will enqueue us for a future
    // callback so we can check again.
-   if (io_async_run(state->iostate) != ASYNC_STATUS_DONE) {
+   if (io_async_resume(state->iostate) != ASYNC_STATUS_DONE) {
       return;
    }
 
@@ -3566,7 +3566,7 @@ clockcache_prefetch_discard_empty(async_io_state **state)
    *state = NULL;
 }
 
-static void
+MAY_WAIT static void
 clockcache_prefetch_pages(clockcache *cc,
                           uint64      first_addr,
                           uint64      num_pages,
@@ -3786,7 +3786,7 @@ clockcache_prefetch_pages(clockcache *cc,
  *      Prefetch asynchronously loads the extent with given base address.
  *-----------------------------------------------------------------------------
  */
-void
+MAY_WAIT void
 clockcache_prefetch(clockcache *cc, uint64 base_addr, page_type type)
 {
    platform_assert(cc != NULL);
@@ -3806,7 +3806,7 @@ clockcache_prefetch(clockcache *cc, uint64 base_addr, page_type type)
  *      Prefetch asynchronously loads the single page at addr.
  *-----------------------------------------------------------------------------
  */
-void
+MAY_WAIT void
 clockcache_prefetch_page(clockcache *cc, uint64 addr, page_type type)
 {
    clockcache_prefetch_pages(cc, addr, 1, type);
@@ -3853,7 +3853,7 @@ clockcache_print(platform_log_handle *log_handle, clockcache *cc)
    return;
 }
 
-void
+MAY_WAIT void
 clockcache_validate_page(clockcache *cc, page_handle *page, uint64 addr)
 {
    debug_assert(allocator_page_valid(cc->al, addr));
@@ -3904,7 +3904,7 @@ clockcache_io_stats(clockcache *cc, uint64 *read_bytes, uint64 *write_bytes)
    *read_bytes  = read_pages * 4 * KiB;
 }
 
-void
+MAY_WAIT void
 clockcache_print_stats(platform_log_handle *log_handle, clockcache *cc)
 {
    uint64      i;
@@ -4128,7 +4128,7 @@ cache_config_ops clockcache_config_ops = {
    .extent_size = clockcache_config_extent_size_virtual,
 };
 
-page_handle *
+MAY_WAIT page_handle *
 clockcache_alloc_virtual(cache       *c,
                          uint64       addr,
                          page_type    type,
@@ -4138,14 +4138,14 @@ clockcache_alloc_virtual(cache       *c,
    return clockcache_alloc(cc, addr, type, page);
 }
 
-void
+MAY_WAIT void
 clockcache_extent_discard_virtual(cache *c, uint64 addr, page_type type)
 {
    clockcache *cc = (clockcache *)c;
    return clockcache_extent_discard(cc, addr, type);
 }
 
-platform_status
+MAY_WAIT platform_status
 clockcache_get_virtual(cache       *c,
                        uint64       addr,
                        bool32       blocking,
@@ -4177,7 +4177,7 @@ clockcache_unclaim_virtual(cache *c, page_handle *page)
    clockcache_unclaim(cc, page);
 }
 
-void
+MAY_WAIT void
 clockcache_lock_virtual(cache *c, page_handle *page)
 {
    clockcache *cc = (clockcache *)c;
@@ -4191,14 +4191,14 @@ clockcache_unlock_virtual(cache *c, page_handle *page)
    clockcache_unlock(cc, page);
 }
 
-void
+MAY_WAIT void
 clockcache_prefetch_virtual(cache *c, uint64 addr, page_type type)
 {
    clockcache *cc = (clockcache *)c;
    clockcache_prefetch(cc, addr, type);
 }
 
-void
+MAY_WAIT void
 clockcache_prefetch_page_virtual(cache *c, uint64 addr, page_type type)
 {
    clockcache *cc = (clockcache *)c;
@@ -4237,7 +4237,7 @@ clockcache_get_async_state_init_virtual(void             *payload,
    async_waiter_init(&state->work.wait_node);
 }
 
-static async_status
+MAY_WAIT static async_status
 clockcache_get_async_virtual(void *payload)
 {
    return clockcache_get_async((clockcache_get_async_state *)payload);
@@ -4254,7 +4254,7 @@ clockcache_get_async_state_result_virtual(void *payload, page_handle *page)
    return state->result_status;
 }
 
-platform_status
+MAY_WAIT platform_status
 clockcache_writeback_page_virtual(cache                   *c,
                                   page_handle             *page,
                                   page_type                type,
@@ -4264,7 +4264,7 @@ clockcache_writeback_page_virtual(cache                   *c,
    return clockcache_writeback_page(cc, page, type, req);
 }
 
-platform_status
+MAY_WAIT platform_status
 clockcache_writeback_extent_virtual(cache                   *c,
                                     uint64                   addr,
                                     page_type                type,
@@ -4282,28 +4282,28 @@ clockcache_writeback_get_status_virtual(cache                         *c,
    return clockcache_writeback_get_status(cc, req);
 }
 
-void
+MAY_WAIT void
 clockcache_flush_virtual(cache *c)
 {
    clockcache *cc = (clockcache *)c;
    clockcache_flush(cc);
 }
 
-platform_status
+MAY_WAIT platform_status
 clockcache_writeback_dirty_virtual(cache *c)
 {
    clockcache *cc = (clockcache *)c;
    return clockcache_writeback_dirty(cc);
 }
 
-platform_status
+MAY_WAIT platform_status
 clockcache_durable_barrier_virtual(cache *c)
 {
    clockcache *cc = (clockcache *)c;
    return io_durable_barrier(cc->io);
 }
 
-platform_status
+MAY_WAIT platform_status
 clockcache_evict_all_virtual(cache *c, bool32 ignore_pinned)
 {
    clockcache *cc = (clockcache *)c;
@@ -4338,14 +4338,14 @@ clockcache_print_virtual(platform_log_handle *log_handle, cache *c)
    clockcache_print(log_handle, cc);
 }
 
-void
+MAY_WAIT void
 clockcache_validate_page_virtual(cache *c, page_handle *page, uint64 addr)
 {
    clockcache *cc = (clockcache *)c;
    clockcache_validate_page(cc, page, addr);
 }
 
-void
+MAY_WAIT void
 clockcache_print_stats_virtual(platform_log_handle *log_handle, cache *c)
 {
    clockcache *cc = (clockcache *)c;

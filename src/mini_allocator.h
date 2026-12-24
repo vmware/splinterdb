@@ -235,13 +235,13 @@ mini_meta_cursor_prev(mini_meta_cursor *cursor);
 
 /* Return total bytes allocated by the mini_allocator, including space used by
  * the mini_allocator itself.*/
-platform_status
+MAY_WAIT platform_status
 mini_space_use_bytes(cache    *cc,
                      uint64    meta_head,
                      page_type type,
                      uint64   *bytes);
 
-void
+MAY_WAIT void
 mini_print(cache *cc, uint64 meta_head, page_type type);
 
 static inline uint64

@@ -51,6 +51,7 @@
 
 #pragma once
 
+#include "may_wait.h"
 #include "platform_assert.h"
 #include "platform_coop_sim.h"
 #include "platform_sleep.h"
@@ -68,35 +69,6 @@ typedef struct task_system task_system;
 #else
 #   define WAIT_CHECKS 0
 #endif
-
-/*
- *-----------------------------------------------------------------------------
- * Compile-time checks
- *
- * Clang's thread-safety analysis verifies that no code calls a function marked
- * MAY_WAIT while it holds a spin lock, and that every path releases the lock.
- * It looks at one function at a time, so mark each function which may wait and
- * could plausibly be called with a spin lock held. The runtime checks below
- * catch whatever is not marked.
- *-----------------------------------------------------------------------------
- */
-#if defined(__clang__)
-#   define WAIT_ATTRIBUTE(...) __attribute__((__VA_ARGS__))
-#else
-#   define WAIT_ATTRIBUTE(...)
-#endif
-
-struct WAIT_ATTRIBUTE(capability("spin section")) wait_spin_section {
-   int unused;
-};
-/* Exists only for the analysis. It is never defined. */
-extern struct wait_spin_section in_spin_section;
-
-#define MAY_WAIT            WAIT_ATTRIBUTE(locks_excluded(&in_spin_section))
-#define ENTERS_SPIN_SECTION WAIT_ATTRIBUTE(acquire_capability(&in_spin_section))
-#define LEAVES_SPIN_SECTION WAIT_ATTRIBUTE(release_capability(&in_spin_section))
-/* For the functions which implement a spin lock. */
-#define IMPLEMENTS_SPIN_LOCK WAIT_ATTRIBUTE(no_thread_safety_analysis)
 
 /*
  *-----------------------------------------------------------------------------
@@ -129,7 +101,7 @@ wait_note_acquired(wait_resource resource);
 void
 wait_note_released(wait_resource resource);
 
-void
+MAY_WAIT void
 wait_assert_allowed(wait_level level, const char *func, int line);
 
 #else
@@ -144,7 +116,7 @@ wait_note_released(wait_resource UNUSED_PARAM(resource))
 {
 }
 
-static inline void
+MAY_WAIT static inline void
 wait_assert_allowed(wait_level  UNUSED_PARAM(level),
                     const char *UNUSED_PARAM(func),
                     int         UNUSED_PARAM(line))
@@ -244,28 +216,27 @@ spin_wait(void)
 }
 END_RAW_WAITS
 
-void
-yield_wait(yield_waiter *waiter) MAY_WAIT;
+MAY_WAIT void
+yield_wait(yield_waiter *waiter);
 
 /*
  * For a waiter which holds something that the thread it waits for may need.
  * Returns FALSE, without waiting, once the waiter has waited max_waits times.
  * The caller must then release what it holds and start over.
  */
-bool32
-yield_wait_bounded(yield_waiter *waiter, uint64 max_waits) MAY_WAIT
-   __attribute__((warn_unused_result));
+MAY_WAIT __attribute__((warn_unused_result)) bool32
+yield_wait_bounded(yield_waiter *waiter, uint64 max_waits);
 
-void
-io_wait(io_waiter *waiter) MAY_WAIT;
+MAY_WAIT void
+io_wait(io_waiter *waiter);
 
 /* Defined in task.c. Runs a queued task if there is one. */
-void
-help_wait(help_waiter *waiter) MAY_WAIT;
+MAY_WAIT void
+help_wait(help_waiter *waiter);
 
 /* For implementing waits: the backoff which ends each of them. */
-void
-wait_backoff(wait_state *state, wait_level level) MAY_WAIT;
+MAY_WAIT void
+wait_backoff(wait_state *state, wait_level level);
 
 /* For implementing waits: a wait which made progress is not stuck. */
 static inline void
@@ -280,5 +251,5 @@ wait_note_progress(wait_state *UNUSED_PARAM(state))
  * Give other threads a turn between steps of a long job. This is not a wait:
  * the caller has work to do, and is only being fair.
  */
-void
-yield_turn(void) MAY_WAIT;
+MAY_WAIT void
+yield_turn(void);

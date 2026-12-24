@@ -58,7 +58,7 @@ rc_allocator_has_refcounts(rc_allocator *al)
    return al->compact.words != NULL;
 }
 
-static inline refcount
+MAY_WAIT static inline refcount
 rc_allocator_count_load(rc_allocator *al, uint64 extent)
 {
    return rc_refcount_get(&al->compact, extent);
@@ -363,7 +363,7 @@ rc_allocator_recovery_begin(rc_allocator *al)
    return rc_allocator_init_refcounts(al);
 }
 
-platform_status
+MAY_WAIT platform_status
 rc_allocator_recovery_record_reference(rc_allocator *al,
                                        uint64        extent_addr,
                                        page_type     type)
@@ -432,7 +432,7 @@ rc_allocator_recovery_finish(rc_allocator *al)
 
 /* The snapshot codec is shared by the allocator and the offline inspector.
  */
-static platform_status
+MAY_WAIT static platform_status
 rc_allocator_snapshot_read(void *context, void *buf, uint64 bytes, uint64 addr)
 {
    rc_allocator *al = context;
@@ -479,7 +479,7 @@ rc_allocator_snapshot_chain(void *context, uint64 addr)
    return STATUS_OK;
 }
 
-platform_status
+MAY_WAIT platform_status
 rc_allocator_load_refcounts(rc_allocator *al)
 {
    platform_status status = rc_allocator_alloc_refcount_buffer(al);
@@ -552,7 +552,7 @@ rc_allocator_release_snapshot(rc_allocator *al)
  * previous snapshot before this can overwrite the fixed map. No descriptor is
  * published here: on success the caller publishes only after our barrier.
  * Failed preparation leaves *state_addr unchanged and may require recovery. */
-platform_status
+MAY_WAIT platform_status
 rc_allocator_persist(rc_allocator *al, uint64 *state_addr)
 {
    platform_assert(al->map_is_valid);
@@ -724,7 +724,7 @@ rc_allocator_inc_ref(rc_allocator *al, uint64 addr, refcount *new_count)
    return STATUS_OK;
 }
 
-refcount
+MAY_WAIT refcount
 rc_allocator_dec_ref(rc_allocator *al, uint64 addr, page_type type)
 {
    platform_assert(al->map_is_valid);
@@ -746,7 +746,7 @@ rc_allocator_dec_ref(rc_allocator *al, uint64 addr, page_type type)
    return ref_count;
 }
 
-refcount
+MAY_WAIT refcount
 rc_allocator_get_ref(rc_allocator *al, uint64 addr)
 {
    /* Recovery reads references it has already recorded before the whole map is
@@ -907,7 +907,7 @@ rc_allocator_in_use(rc_allocator *al)
  *      Max allocations, and page type stats are since last mount.
  *----------------------------------------------------------------------
  */
-void
+MAY_WAIT void
 rc_allocator_print_stats(rc_allocator *al)
 {
    // clang-format off
@@ -1000,7 +1000,7 @@ rc_allocator_print_stats(rc_allocator *al)
  *      log handle.
  *----------------------------------------------------------------------
  */
-void
+MAY_WAIT void
 rc_allocator_print_allocated(rc_allocator *al)
 {
    uint64   i;
@@ -1044,7 +1044,7 @@ rc_allocator_print_allocated(rc_allocator *al)
  *      these operations.
  *----------------------------------------------------------------------
  */
-void
+MAY_WAIT void
 rc_allocator_assert_noleaks(rc_allocator *al)
 {
    for (page_type type = PAGE_TYPE_FIRST; type < NUM_PAGE_TYPES; type++) {
@@ -1078,21 +1078,21 @@ rc_allocator_alloc_virtual(allocator *a, uint64 *addr, page_type type)
    return rc_allocator_alloc(al, addr, type);
 }
 
-platform_status
+MAY_WAIT platform_status
 rc_allocator_inc_ref_virtual(allocator *a, uint64 addr, refcount *new_count)
 {
    rc_allocator *al = (rc_allocator *)a;
    return rc_allocator_inc_ref(al, addr, new_count);
 }
 
-refcount
+MAY_WAIT refcount
 rc_allocator_dec_ref_virtual(allocator *a, uint64 addr, page_type type)
 {
    rc_allocator *al = (rc_allocator *)a;
    return rc_allocator_dec_ref(al, addr, type);
 }
 
-refcount
+MAY_WAIT refcount
 rc_allocator_get_ref_virtual(allocator *a, uint64 addr)
 {
    rc_allocator *al = (rc_allocator *)a;
@@ -1114,7 +1114,7 @@ rc_allocator_recovery_begin_virtual(allocator *a)
    return rc_allocator_recovery_begin(al);
 }
 
-platform_status
+MAY_WAIT platform_status
 rc_allocator_recovery_record_reference_virtual(allocator *a,
                                                uint64     addr,
                                                page_type  type)
@@ -1131,14 +1131,14 @@ rc_allocator_recovery_finish_virtual(allocator *a)
 }
 
 
-platform_status
+MAY_WAIT platform_status
 rc_allocator_load_refcounts_virtual(allocator *a)
 {
    rc_allocator *al = (rc_allocator *)a;
    return rc_allocator_load_refcounts(al);
 }
 
-platform_status
+MAY_WAIT platform_status
 rc_allocator_persist_virtual(allocator *a, uint64 *state_addr)
 {
    rc_allocator *al = (rc_allocator *)a;
@@ -1160,28 +1160,28 @@ rc_allocator_get_capacity_virtual(allocator *a)
    return rc_allocator_get_capacity(al);
 }
 
-void
+MAY_WAIT void
 rc_allocator_assert_noleaks_virtual(allocator *a)
 {
    rc_allocator *al = (rc_allocator *)a;
    rc_allocator_assert_noleaks(al);
 }
 
-void
+MAY_WAIT void
 rc_allocator_print_stats_virtual(allocator *a)
 {
    rc_allocator *al = (rc_allocator *)a;
    rc_allocator_print_stats(al);
 }
 
-void
+MAY_WAIT void
 rc_allocator_print_allocated_virtual(allocator *a)
 {
    rc_allocator *al = (rc_allocator *)a;
    rc_allocator_print_allocated(al);
 }
 
-static platform_status
+MAY_WAIT static platform_status
 rc_allocator_release_snapshot_virtual(allocator *a)
 {
    return rc_allocator_release_snapshot((rc_allocator *)a);

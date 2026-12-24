@@ -182,7 +182,7 @@ typedef struct memtable_context {
    memtable mt[MAX_MEMTABLES];
 } memtable_context;
 
-platform_status
+MAY_WAIT platform_status
 memtable_maybe_rotate_and_begin_insert(memtable_context *ctxt,
                                        uint64           *generation);
 
@@ -192,31 +192,31 @@ memtable_maybe_rotate_and_begin_insert(memtable_context *ctxt,
  * but do not themselves select or mutate a memtable.  Pair with
  * memtable_end_insert().
  */
-void
+MAY_WAIT void
 memtable_begin_insert(memtable_context *ctxt);
 
 void
 memtable_end_insert(memtable_context *ctxt);
 
-void
+MAY_WAIT void
 memtable_begin_lookup(memtable_context *ctxt);
 
 void
 memtable_end_lookup(memtable_context *ctxt);
 
-void
+MAY_WAIT void
 memtable_block_lookups(memtable_context *ctxt);
 
 void
 memtable_unblock_lookups(memtable_context *ctxt);
 
-platform_status __attribute__((warn_unused_result))
+MAY_WAIT __attribute__((warn_unused_result)) platform_status
 memtable_root_inc_ref(memtable_context *ctxt, uint64 root_addr);
 
-bool32
+MAY_WAIT bool32
 memtable_root_dec_ref(memtable_context *ctxt, uint64 root_addr);
 
-platform_status
+MAY_WAIT platform_status
 memtable_insert(memtable_context     *ctxt,
                 memtable             *mt,
                 platform_heap_id      heap_id,
@@ -224,7 +224,7 @@ memtable_insert(memtable_context     *ctxt,
                 message               msg,
                 btree_insert_results *results);
 
-platform_status
+MAY_WAIT platform_status
 memtable_recycle(memtable_context *ctxt, memtable *mt);
 
 void
@@ -255,7 +255,7 @@ memtable_state_string(memtable_state state);
  * If it rotates, the finalized generation is written to generation_out when
  * non-NULL.
  */
-platform_status
+MAY_WAIT platform_status
 memtable_force_rotation_if(memtable_context              *ctxt,
                            memtable_rotation_predicate_fn predicate,
                            void                          *predicate_arg,
@@ -279,16 +279,16 @@ memtable_force_rotation_if(memtable_context              *ctxt,
  * callback started (e.g. core's checkpoint log cut) is resolved by the process
  * callback, just as it is for a natural rotation.
  */
-platform_status
+MAY_WAIT platform_status
 memtable_force_rotation(memtable_context *ctxt, uint64 *generation_out);
 
-platform_status
+MAY_WAIT platform_status
 memtable_init(memtable *mt, cache *cc, memtable_config *cfg, uint64 generation);
 
-void
+MAY_WAIT void
 memtable_deinit(cache *cc, memtable *mt);
 
-platform_status
+MAY_WAIT platform_status
 memtable_context_init(memtable_context *ctxt,
                       platform_heap_id  hid,
                       cache            *cc,
@@ -306,7 +306,7 @@ memtable_context_init(memtable_context *ctxt,
  * fresh-database case and has no incorporated generation.  A caller must not
  * wrap a checkpoint generation of UINT64_MAX into zero.
  */
-platform_status
+MAY_WAIT platform_status
 memtable_context_init_at_generation(memtable_context *ctxt,
                                     platform_heap_id  hid,
                                     cache            *cc,
@@ -316,7 +316,7 @@ memtable_context_init_at_generation(memtable_context *ctxt,
                                     void             *process_ctxt,
                                     uint64            first_generation);
 
-void
+MAY_WAIT void
 memtable_context_deinit(memtable_context *ctxt);
 
 platform_status
@@ -373,7 +373,7 @@ memtable_increment_to_generation_retired(memtable_context *ctxt,
    ctxt->generation_retired++;
 }
 
-static inline void
+MAY_WAIT static inline void
 memtable_lock_incorporation_lock(memtable_context *ctxt)
 {
    platform_mutex_lock(&ctxt->incorporation_mutex);
@@ -385,7 +385,7 @@ memtable_unlock_incorporation_lock(memtable_context *ctxt)
    platform_mutex_unlock(&ctxt->incorporation_mutex);
 }
 
-static inline void
+MAY_WAIT static inline void
 memtable_zap(cache *cc, memtable *mt)
 {
    btree_dec_ref(cc, mt->cfg, mt->root_addr, PAGE_TYPE_MEMTABLE);
@@ -414,19 +414,19 @@ memtable_is_empty(memtable_context *mt_ctxt);
 bool32
 memtable_is_full(const memtable_config *cfg, memtable *mt);
 
-static inline bool32
+MAY_WAIT static inline bool32
 memtable_verify(cache *cc, memtable *mt)
 {
    return btree_verify_tree(cc, mt->cfg, mt->root_addr, PAGE_TYPE_MEMTABLE);
 }
 
-static inline void
+MAY_WAIT static inline void
 memtable_print(platform_log_handle *log_handle, cache *cc, memtable *mt)
 {
    btree_print_memtable_tree(log_handle, cc, mt->cfg, mt->root_addr);
 }
 
-static inline void
+MAY_WAIT static inline void
 memtable_print_stats(platform_log_handle *log_handle, cache *cc, memtable *mt)
 {
    btree_print_tree_stats(
