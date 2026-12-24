@@ -4681,8 +4681,10 @@ trunk_pivot_state_prepare_maplet_compaction(
    trunk_pivot_state_unlock(state);
 
    // Taking a reference can wait for a mutex. Do not do that under the spin
-   // lock. Until we commit, the state keeps its own reference to this maplet,
-   // because only its maplet compaction task, which is us, replaces it.
+   // lock. The state may be abandoned meanwhile, but it keeps its reference to
+   // this maplet until it is destroyed, and our task's reference to the state
+   // prevents that. Only a maplet compaction commit replaces the maplet, and we
+   // are the only maplet compaction of this state.
    platform_status rc =
       routing_filter_inc_ref(context->cc, &result.base_maplet);
    if (SUCCESS(rc)) {
