@@ -301,6 +301,7 @@ rc_refcount_set(rc_refcount *map, uint64 extent, refcount value)
 refcount
 rc_refcount_get(rc_refcount *map, uint64 extent)
 {
+   might_yield(); // for the shard lock, which only some counts need
    rc_refcount_check_extent(map, extent);
    uint32 tag = rc_refcount_tag(map, extent);
    if (tag != RC_REFCOUNT_ESCAPE) {
@@ -335,6 +336,7 @@ rc_refcount_try_claim(rc_refcount *map, uint64 extent)
 platform_status
 rc_refcount_try_inc(rc_refcount *map, uint64 extent, refcount *new_value)
 {
+   might_yield(); // for the shard lock, which only some counts need
    rc_refcount_check_extent(map, extent);
    while (TRUE) {
       uint32 tag = rc_refcount_tag(map, extent);
@@ -404,6 +406,7 @@ rc_refcount_try_inc(rc_refcount *map, uint64 extent, refcount *new_value)
 refcount
 rc_refcount_dec(rc_refcount *map, uint64 extent)
 {
+   might_yield(); // for the shard lock, which only some counts need
    rc_refcount_check_extent(map, extent);
    while (TRUE) {
       uint32 tag = rc_refcount_tag(map, extent);

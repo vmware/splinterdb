@@ -261,7 +261,7 @@ routing_filter_dec_ref(cache *cc, routing_filter *filter);
 MAY_WAIT platform_status
 routing_filter_recover_allocations(cache *cc, routing_filter *filter);
 
-__attribute__((warn_unused_result)) platform_status
+MAY_WAIT __attribute__((warn_unused_result)) platform_status
 routing_filter_inc_ref(cache *cc, const routing_filter *filter);
 
 uint32
