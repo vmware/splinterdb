@@ -36,6 +36,36 @@ if [ "${1:-""}" = "fixall" ]; then
    exit 0
 fi
 
+# If only a function's definition is marked MAY_WAIT, and not the declaration
+# that its callers see, the callers compile without the mark. Clang does not
+# warn about this. See docs/waiting.md.
+check_wait_marks() {
+   awk '
+      FNR == 1 { previous = "" }
+      previous ~ /^[A-Za-z_]/ && match($0, /^[a-z_][a-z_0-9]*\(/) {
+         name = substr($0, 1, RLENGTH - 1)
+         if (previous ~ /(^| )static /) {
+            name = FILENAME ":" name
+         }
+         marked = previous ~ /^MAY_WAIT /
+         if (!(name in first)) {
+            first[name] = FILENAME ":" FNR
+            first_marked[name] = marked
+         } else if (marked && !first_marked[name]) {
+            print first[name] ": needs MAY_WAIT, like " FILENAME ":" FNR
+            misplaced = 1
+         }
+      }
+      { previous = $0 }
+      END { exit misplaced }
+   ' src/*.h src/platform_*/*.h src/*.c src/platform_*/*.c
+}
+
+if ! check_wait_marks; then
+   echo "Mark the first declaration of each function which may wait."
+   exit 1
+fi
+
 if source_files | xargs -0 -r "$TOOL" --Werror --dry-run; then
    echo Format OK
    exit 0

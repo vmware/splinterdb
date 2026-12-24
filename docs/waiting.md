@@ -56,15 +56,35 @@ would otherwise keep the CPU.
 
 ### By clang
 
-Clang builds use `-Wthread-safety`. Functions which may wait are marked
-`MAY_WAIT`. Calling one with a spin lock held, or returning without releasing
-the lock, does not compile.
+Clang builds use `-Wthread-safety`. Every function in the library which may wait
+is marked `MAY_WAIT`, from [may_wait.h](../src/may_wait.h), on its first
+declaration. The following do not compile:
 
-The analysis looks at one function at a time. It does not notice a call to an
-unmarked function which itself waits, so mark any function that waits and is
-declared in a header. Many older ones are not marked yet. Attributes have no
-effect on function pointers, so mark the wrapper, such as `cache_get()`, and not
-the member of `cache_ops`.
+- calling a marked function from one which is not marked;
+- calling a marked function with a spin lock held;
+- returning without releasing a spin lock.
+
+So a function which is not marked does not wait. If you add a wait to one, mark
+it, and then mark the callers that the compiler reports. Mark the declaration in
+the header, if there is one: if only the definition is marked, clang does not
+check the callers in other files. [format-check.sh](../format-check.sh) looks
+for that mistake.
+
+There are three special cases:
+
+- Clang cannot tell that a system call blocks, or what a function pointer may
+  call, so it does not ask for a mark on a function which waits only through one
+  of those. `cache_get()` is an example, because it calls a member of
+  `cache_ops`. Mark such functions by hand.
+- I/O completion callbacks may not wait, so never mark them. They continue their
+  I/O with `io_async_resume()`.
+- Public headers cannot use `MAY_WAIT`. Mark the definition instead. If another
+  file in the library calls the function, declare it again in a private header,
+  with the mark.
+
+Tests, tools and benchmarks need no marks, because the Makefile compiles them
+with `SPLINTERDB_UNMARKED_WAITS_ALLOWED`. In them, the compiler checks only the
+spin locks.
 
 ### By debug builds
 
@@ -118,3 +138,6 @@ The platform must provide:
 
 The library does not yield while it holds a platform spin lock, or inside an I/O
 completion callback.
+
+If any other platform function may yield, mark it `MAY_WAIT`. Clang then reports
+every caller which is not prepared for that.
