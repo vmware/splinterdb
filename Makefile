@@ -88,6 +88,8 @@ GIT_VERSION_CFLAGS += -DGIT_VERSION=\"$(GIT_VERSION)\"
 # Fix annoying warning about avx-256 vs avx-512
 ifeq "$(findstring clang, $(CC))" "clang"
    CFLAGS += -Wno-invalid-feature-combination
+   # Checks that nothing waits while holding a spin lock. See src/wait.h.
+   CFLAGS += -Wthread-safety
 endif
 
 cpu_arch := $(shell uname -p)
@@ -156,6 +158,37 @@ endif
 
 help::
 	@echo '  BUILD_MEMORY_FAULT_INJECTION={0,1}: Disable/enable allocation fault injection (Default: disabled)'
+
+# ************************************************************************
+# Cooperative-scheduler simulation. See docs/waiting.md.
+ifndef BUILD_COOP_SIM
+   BUILD_COOP_SIM=0
+endif
+
+ifeq "$(BUILD_COOP_SIM)" "1"
+   ifneq "$(BUILD_MODE)" "debug"
+      $(error BUILD_COOP_SIM=1 requires BUILD_MODE=debug)
+   endif
+   # Only one thread runs at a time, so optimize to keep the tests bearable.
+   # Debug builds are not otherwise optimized, and gcc's warnings about
+   # possibly uninitialized variables are only this noisy with optimization.
+   CFLAGS  += -DPLATFORM_COOP_SIM=1 -O2 -Wno-maybe-uninitialized
+   LDFLAGS += $(COOP_SIM_WRAPPED_CALLS:%=-Wl,--wrap=%)
+   BUILD_DIR:=$(BUILD_DIR)-coop
+else ifneq "$(BUILD_COOP_SIM)" "0"
+   $(error Unknown BUILD_COOP_SIM mode "$(BUILD_COOP_SIM)".  Valid values are "0" or "1". Default is "0")
+endif
+
+# Every call which can block, and so must give up the simulated CPU.
+COOP_SIM_WRAPPED_CALLS = pthread_create pthread_join pthread_mutex_lock \
+                         pthread_cond_wait pthread_cond_timedwait \
+                         pthread_barrier_wait sem_wait nanosleep \
+                         clock_nanosleep usleep sleep sched_yield pread \
+                         pwrite fdatasync fsync io_getevents wait waitpid
+
+help::
+	@echo '  BUILD_COOP_SIM={0,1}: Disable/enable cooperative-scheduler simulation (Default: disabled)'
+	@echo '                        Requires BUILD_MODE=debug. See docs/waiting.md.'
 
 TEST_MEMORY_FAULT_DISABLED_CFLAGS = -DPLATFORM_MEMORY_FAULT_INJECTION_DISABLED_IN_THIS_FILE
 
@@ -275,6 +308,9 @@ TESTOBJ := $(TESTSRC:%.c=$(OBJDIR)/%.o)
 
 $(filter-out $(OBJDIR)/tests/unit/platform_apis_test.o,$(TESTOBJ)): \
    EXTRA_CFLAGS += $(TEST_MEMORY_FAULT_DISABLED_CFLAGS)
+
+# Tests may sleep, and may poll for I/O or run tasks one step at a time.
+$(TESTOBJ): EXTRA_CFLAGS += -DSPLINTERDB_RAW_WAITS_ALLOWED
 
 # ----
 # Binaries from unit-test sources in tests/unit/ sub-dir
@@ -432,9 +468,11 @@ $(foreach unit,$(UNIT_TESTBINS),$(eval $(call unit_test_self_dependency,$(unit))
 #
 # These will need to be fleshed out for filters, io subsystem, trunk,
 # etc. as we create mini unit test executables for those subsystems.
-PLATFORM_SYS = $(OBJDIR)/$(SRCDIR)/$(PLATFORM_DIR)/platform_assert.o \
+PLATFORM_SYS = $(OBJDIR)/$(SRCDIR)/wait.o \
+               $(OBJDIR)/$(SRCDIR)/$(PLATFORM_DIR)/platform_assert.o \
                $(OBJDIR)/$(SRCDIR)/$(PLATFORM_DIR)/platform_buffer.o \
                $(OBJDIR)/$(SRCDIR)/$(PLATFORM_DIR)/platform_condvar.o \
+               $(OBJDIR)/$(SRCDIR)/$(PLATFORM_DIR)/platform_coop_sim.o \
                $(OBJDIR)/$(SRCDIR)/$(PLATFORM_DIR)/platform_heap.o \
                $(OBJDIR)/$(SRCDIR)/$(PLATFORM_DIR)/platform_log.o \
                $(OBJDIR)/$(SRCDIR)/$(PLATFORM_DIR)/platform_mutex.o \
@@ -477,6 +515,7 @@ $(BINDIR)/$(UNITDIR)/misc_test: $(UTIL_SYS) \
                                 $(OBJDIR)/$(SRCDIR)/histogram.o \
                                 $(COMMON_UNIT_TESTOBJ)
 $(BINDIR)/$(UNITDIR)/vector_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ)
+$(BINDIR)/$(UNITDIR)/wait_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ)
 $(BINDIR)/$(UNITDIR)/rc_refcount_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ) $(OBJDIR)/$(SRCDIR)/rc_refcount.o
 $(BINDIR)/$(UNITDIR)/ondisk_ref_test: $(COMMON_UNIT_TESTOBJ) $(LIBDIR)/libsplinterdb.so
 $(BINDIR)/$(UNITDIR)/rc_allocator_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ) $(PLATFORM_IO_SYS) \
@@ -614,6 +653,7 @@ unit/ondisk_ref_test:              $(BINDIR)/$(UNITDIR)/ondisk_ref_test
 unit/rc_allocator_test:            $(BINDIR)/$(UNITDIR)/rc_allocator_test
 unit/rc_refcount_test:             $(BINDIR)/$(UNITDIR)/rc_refcount_test
 unit/platform_threads_test:        $(BINDIR)/$(UNITDIR)/platform_threads_test
+unit/wait_test:                    $(BINDIR)/$(UNITDIR)/wait_test
 unit/btree_test:                   $(BINDIR)/$(UNITDIR)/btree_test
 unit/btree_stress_test:            $(BINDIR)/$(UNITDIR)/btree_stress_test
 unit/writeback_set_test:           $(BINDIR)/$(UNITDIR)/writeback_set_test

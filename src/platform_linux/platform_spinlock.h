@@ -4,6 +4,7 @@
 #pragma once
 
 #include "platform_status.h"
+#include "wait.h"
 #include <pthread.h>
 
 // Spin lock
@@ -30,21 +31,23 @@ platform_spinlock_destroy(platform_spinlock *lock)
    return CONST_STATUS(ret);
 }
 
-static inline platform_status
+ENTERS_SPIN_SECTION IMPLEMENTS_SPIN_LOCK static inline platform_status
 platform_spin_lock(platform_spinlock *lock)
 {
    int ret;
 
    ret = pthread_spin_lock(lock);
+   wait_note_acquired(WAIT_RESOURCE_SPIN_LOCK);
 
    return CONST_STATUS(ret);
 }
 
-static inline platform_status
+LEAVES_SPIN_SECTION IMPLEMENTS_SPIN_LOCK static inline platform_status
 platform_spin_unlock(platform_spinlock *lock)
 {
    int ret;
 
+   wait_note_released(WAIT_RESOURCE_SPIN_LOCK);
    ret = pthread_spin_unlock(lock);
 
    return CONST_STATUS(ret);

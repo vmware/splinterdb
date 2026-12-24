@@ -23,6 +23,15 @@ test_cache_get_page(cache *cc, uint64 addr, bool32 blocking, page_type type)
 }
 
 static inline page_handle
+test_cache_get_claimed_page(cache *cc, uint64 addr, page_type type)
+{
+   page_handle     page;
+   platform_status rc = cache_get_claimed(cc, addr, type, &page);
+   platform_assert_status_ok(rc);
+   return page;
+}
+
+static inline page_handle
 test_cache_get_async_page(page_get_async_state_buffer *state)
 {
    page_handle     page;

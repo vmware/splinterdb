@@ -11,6 +11,8 @@
 
 #include "allocator.h"
 #include "async.h"
+#include "platform_io.h"
+#include "wait.h"
 
 /* Shared page identity, immutable while a successful handle owns a reference.
  * Cache implementations keep this object alive until the reference is released.
@@ -200,7 +202,7 @@ typedef struct cache_writeback_request {
 } cache_writeback_request;
 
 typedef enum cache_writeback_status {
-   /* The write is still outstanding.  Poll cache_cleanup() and re-check. */
+   /* The write is still outstanding. */
    CACHE_WRITEBACK_PENDING,
    /* The write completed: the contents as of the request reached the device.
     * Note this is completion, NOT durability -- see cache_durable_barrier(). */
@@ -247,6 +249,7 @@ typedef platform_status (*cache_range_is_readable_fn)(cache  *cc,
                                                       uint64  bytes,
                                                       bool32 *readable);
 typedef allocator *(*get_allocator_fn)(const cache *cc);
+typedef io_handle *(*get_io_handle_fn)(const cache *cc);
 typedef cache_config *(*cache_config_fn)(const cache *cc);
 typedef void (*cache_print_fn)(platform_log_handle *log_handle, cache *cc);
 
@@ -280,7 +283,6 @@ typedef struct cache_ops {
    cache_generic_status_fn    writeback_dirty;
    cache_generic_status_fn    durable_barrier;
    evict_fn                   evict;
-   cache_generic_void_fn      cleanup;
    page_addr_pred_fn          in_use;
    page_addr_fn               assert_ungot;
    cache_generic_void_fn      assert_free;
@@ -295,6 +297,7 @@ typedef struct cache_ops {
    enable_sync_get_fn         enable_sync_get;
    cache_range_is_readable_fn range_is_readable;
    get_allocator_fn           get_allocator;
+   get_io_handle_fn           get_io_handle;
    cache_config_fn            get_config;
 } cache_ops;
 
@@ -324,14 +327,18 @@ struct cache {
  * Fills the caller-owned handle and returns it with the write lock held.
  * On failure returns NULL and clears the handle. The handle can be moved to
  * another registered thread with ordinary synchronization, like cache_get().
+ * Its claim moves with it, so the threads must then call
+ * wait_note_released() and wait_note_acquired().
  *----------------------------------------------------------------------
  */
-static inline page_handle *
+MAY_WAIT static inline page_handle *
 cache_alloc(cache *cc, uint64 addr, page_type type, page_handle *page)
 {
    page_handle *result = cc->ops->page_alloc(cc, addr, type, page);
    if (result == NULL) {
       ZERO_CONTENTS(page);
+   } else {
+      wait_note_acquired(WAIT_RESOURCE_PAGE_CLAIM);
    }
    return result;
 }
@@ -352,7 +359,7 @@ cache_alloc(cache *cc, uint64 addr, page_type type, page_handle *page)
  * for the same backing page.
  *----------------------------------------------------------------------
  */
-static inline void
+MAY_WAIT static inline void
 cache_extent_discard(cache *cc, uint64 addr, page_type type)
 {
    cc->ops->extent_discard(cc, addr, type);
@@ -381,7 +388,7 @@ cache_extent_discard(cache *cc, uint64 addr, page_type type)
  * The asynchronous get API below reports the same address errors.
  *----------------------------------------------------------------------
  */
-static inline platform_status
+MAY_WAIT static inline platform_status
 cache_get(cache       *cc,
           uint64       addr,
           bool32       blocking,
@@ -408,7 +415,7 @@ cache_get_async_state_init(page_get_async_state_buffer *buffer,
       &buffer->payload, cc, addr, type, callback, callback_arg);
 }
 
-static inline async_status
+MAY_WAIT static inline async_status
 cache_get_async(page_get_async_state_buffer *buffer)
 {
    return buffer->cc->ops->page_get_async(&buffer->payload);
@@ -468,7 +475,11 @@ cache_unget(cache *cc, page_handle *page)
 static inline bool32
 cache_try_claim(cache *cc, page_handle *page)
 {
-   return cc->ops->page_try_claim(cc, page);
+   bool32 claimed = cc->ops->page_try_claim(cc, page);
+   if (claimed) {
+      wait_note_acquired(WAIT_RESOURCE_PAGE_CLAIM);
+   }
+   return claimed;
 }
 
 /*
@@ -485,7 +496,34 @@ cache_try_claim(cache *cc, page_handle *page)
 static inline void
 cache_unclaim(cache *cc, page_handle *page)
 {
-   return cc->ops->page_unclaim(cc, page);
+   cc->ops->page_unclaim(cc, page);
+   wait_note_released(WAIT_RESOURCE_PAGE_CLAIM);
+}
+
+/*
+ *----------------------------------------------------------------------
+ * cache_get_claimed
+ *
+ * Acquires the page at addr with a claim, waiting for other claimants. The
+ * caller must not hold anything that another claimant may be waiting for.
+ *
+ * Returns what cache_get() returns. On failure the caller owns nothing.
+ *----------------------------------------------------------------------
+ */
+MAY_WAIT static inline platform_status
+cache_get_claimed(cache *cc, uint64 addr, page_type type, page_handle *page)
+{
+   // A claimant can do I/O while it holds the claim, so it can be suspended.
+   yield_waiter waiter = YIELD_WAITER;
+   while (TRUE) {
+      platform_status rc = cache_get(cc, addr, TRUE, type, page);
+      if (!SUCCESS(rc) || cache_try_claim(cc, page)) {
+         return rc;
+      }
+      // Drop our reference, or the claimant could never write-lock the page.
+      cache_unget(cc, page);
+      yield_wait(&waiter);
+   }
 }
 
 /*
@@ -502,7 +540,7 @@ cache_unclaim(cache *cc, page_handle *page)
  * Acquiring the write lock marks the page dirty.
  *----------------------------------------------------------------------
  */
-static inline void
+MAY_WAIT static inline void
 cache_lock(cache *cc, page_handle *page)
 {
    return cc->ops->page_lock(cc, page);
@@ -536,7 +574,7 @@ cache_unlock(cache *cc, page_handle *page)
  *
  *----------------------------------------------------------------------
  */
-static inline void
+MAY_WAIT static inline void
 cache_prefetch(cache *cc, uint64 addr, page_type type)
 {
    return cc->ops->page_prefetch(cc, addr, type);
@@ -554,7 +592,7 @@ cache_prefetch(cache *cc, uint64 addr, page_type type)
  *
  *----------------------------------------------------------------------
  */
-static inline void
+MAY_WAIT static inline void
 cache_prefetch_page(cache *cc, uint64 addr, page_type type)
 {
    return cc->ops->page_prefetch_page(cc, addr, type);
@@ -621,7 +659,7 @@ cache_unpin(cache *cc, page_handle *page)
  * failure.
  *-----------------------------------------------------------------------------
  */
-static inline platform_status
+MAY_WAIT static inline platform_status
 cache_writeback_page(cache                   *cc,
                      page_handle             *page,
                      page_type                type,
@@ -653,7 +691,7 @@ cache_writeback_page(cache                   *cc,
  * both observe its completion.
  *-----------------------------------------------------------------------------
  */
-static inline platform_status
+MAY_WAIT static inline platform_status
 cache_writeback_extent(cache                   *cc,
                        uint64                   addr,
                        page_type                type,
@@ -667,10 +705,8 @@ cache_writeback_extent(cache                   *cc,
  *-----------------------------------------------------------------------------
  * cache_writeback_get_status
  *
- * Whether the write named by *req has completed. Never blocks; a caller
- * waiting for completion loops on this and cache_cleanup(), which reaps I/O
- * completions on the calling thread and is therefore what makes the loop
- * progress rather than merely spin.
+ * Whether the write named by *req has completed. Never blocks; to wait, use
+ * cache_wait_for_writeback().
  *
  * Completion is not durability: follow with cache_durable_barrier().
  *-----------------------------------------------------------------------------
@@ -679,6 +715,34 @@ static inline cache_writeback_status
 cache_writeback_get_status(cache *cc, const cache_writeback_request *req)
 {
    return cc->ops->writeback_get_status(cc, req);
+}
+
+static inline io_handle *
+cache_get_io_handle(const cache *cc)
+{
+   return cc->ops->get_io_handle(cc);
+}
+
+/*
+ *-----------------------------------------------------------------------------
+ * cache_wait_for_writeback
+ *
+ * Waits until the write named by *req is no longer pending, and returns its
+ * status.
+ *-----------------------------------------------------------------------------
+ */
+MAY_WAIT static inline cache_writeback_status
+cache_wait_for_writeback(cache *cc, const cache_writeback_request *req)
+{
+   might_wait_for_io();
+   io_waiter waiter = IO_WAITER(cache_get_io_handle(cc));
+   while (TRUE) {
+      cache_writeback_status status = cache_writeback_get_status(cc, req);
+      if (status != CACHE_WRITEBACK_PENDING) {
+         return status;
+      }
+      io_wait(&waiter);
+   }
 }
 
 /*
@@ -690,7 +754,7 @@ cache_writeback_get_status(cache *cc, const cache_writeback_request *req)
  * Asserts that there are no pins, read locks, claims or write locks.
  *-----------------------------------------------------------------------------
  */
-static inline void
+MAY_WAIT static inline void
 cache_flush(cache *cc)
 {
    cc->ops->flush(cc);
@@ -704,7 +768,7 @@ cache_flush(cache *cc)
  * but not locked at the time of the call.  May writeback other pages, as well.
  *-----------------------------------------------------------------------------
  */
-static inline platform_status
+MAY_WAIT static inline platform_status
 cache_writeback_dirty(cache *cc)
 {
    return cc->ops->writeback_dirty(cc);
@@ -719,7 +783,7 @@ cache_writeback_dirty(cache *cc)
  * after publishing a checkpoint superblock.
  *-----------------------------------------------------------------------------
  */
-static inline platform_status
+MAY_WAIT static inline platform_status
 cache_durable_barrier(cache *cc)
 {
    return cc->ops->durable_barrier(cc);
@@ -743,7 +807,7 @@ cache_durable_barrier(cache *cc)
  * call again.
  *-----------------------------------------------------------------------------
  */
-static inline platform_status
+MAY_WAIT static inline platform_status
 cache_evict(cache *cc, bool32 ignore_pinned_pages)
 {
    return cc->ops->evict(cc, ignore_pinned_pages);
@@ -753,17 +817,19 @@ cache_evict(cache *cc, bool32 ignore_pinned_pages)
  *-----------------------------------------------------------------------------
  * cache_cleanup
  *
- * Ensures all pending cache callbacks are called.
+ * Processes an I/O completion, if any I/O is outstanding, and then yields.
  *
- * Test facility.
- * Used in tests to process pending IO completions during test shutdowns.
+ * Test facility. Elsewhere, use io_wait().
  *-----------------------------------------------------------------------------
  */
-static inline void
+BEGIN_RAW_WAITS
+RAW_WAIT static inline void
 cache_cleanup(cache *cc)
 {
-   return cc->ops->cleanup(cc);
+   io_cleanup(cache_get_io_handle(cc), 1);
+   platform_yield();
 }
+END_RAW_WAITS
 
 /*
  *-----------------------------------------------------------------------------

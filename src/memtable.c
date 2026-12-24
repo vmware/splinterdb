@@ -10,7 +10,7 @@
  */
 
 #include "memtable.h"
-#include "platform_sleep.h"
+#include "wait.h"
 
 #include "poison.h"
 
@@ -80,12 +80,14 @@ void
 memtable_begin_insert(memtable_context *ctxt)
 {
    batch_rwlock_get(&ctxt->rwlock, MEMTABLE_INSERT_LOCK_IDX);
+   wait_note_acquired(WAIT_RESOURCE_INSERT_LOCK);
 }
 
 void
 memtable_end_insert(memtable_context *ctxt)
 {
    batch_rwlock_unget(&ctxt->rwlock, MEMTABLE_INSERT_LOCK_IDX);
+   wait_note_released(WAIT_RESOURCE_INSERT_LOCK);
 }
 
 /*
@@ -101,12 +103,14 @@ memtable_block_inserts(memtable_context *ctxt)
    batch_rwlock_get(&ctxt->rwlock, MEMTABLE_INSERT_LOCK_IDX);
    batch_rwlock_claim_loop(&ctxt->rwlock, MEMTABLE_INSERT_LOCK_IDX);
    batch_rwlock_lock(&ctxt->rwlock, MEMTABLE_INSERT_LOCK_IDX);
+   wait_note_acquired(WAIT_RESOURCE_INSERT_LOCK);
 }
 
 static void
 memtable_unblock_inserts(memtable_context *ctxt)
 {
    batch_rwlock_full_unlock(&ctxt->rwlock, MEMTABLE_INSERT_LOCK_IDX);
+   wait_note_released(WAIT_RESOURCE_INSERT_LOCK);
 }
 
 static inline bool32
@@ -177,11 +181,14 @@ memtable_unblock_lookups(memtable_context *ctxt)
 }
 
 
+/* These wait for another inserter to rotate the memtable. */
+#define MEMTABLE_WAITER YIELD_WAITER_WITH_BACKOFF(100, 3200)
+
 platform_status
 memtable_maybe_rotate_and_begin_insert(memtable_context *ctxt,
                                        uint64           *generation)
 {
-   uint64 wait = 100;
+   yield_waiter waiter = MEMTABLE_WAITER;
    while (TRUE) {
       memtable_begin_insert(ctxt);
       uint64    current_generation = ctxt->generation;
@@ -190,11 +197,10 @@ memtable_maybe_rotate_and_begin_insert(memtable_context *ctxt,
       if (memtable_get_state(current_mt) != MEMTABLE_STATE_READY) {
          // The next memtable is not ready yet, back off and wait.
          memtable_end_insert(ctxt);
-         platform_sleep_ns(wait);
-         wait = wait > 2048 ? wait : 2 * wait;
+         yield_wait(&waiter);
          continue;
       }
-      wait = 100;
+      waiter = MEMTABLE_WAITER;
 
       if (memtable_is_full(&ctxt->cfg, current_mt)) {
          // If the current memtable is full, try to retire it
@@ -244,8 +250,7 @@ memtable_maybe_rotate_and_begin_insert(memtable_context *ctxt,
             memtable_process(ctxt, current_generation);
          } else {
             memtable_end_insert(ctxt);
-            platform_sleep_ns(wait);
-            wait = wait > 2048 ? wait : 2 * wait;
+            yield_wait(&waiter);
          }
          continue;
       }

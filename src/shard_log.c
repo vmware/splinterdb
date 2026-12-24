@@ -12,7 +12,7 @@
 #include "shard_log.h"
 #include "data_blob_build.h"
 #include "data_internal.h"
-#include "platform_sleep.h"
+#include "wait.h"
 #include "platform_hash.h"
 #include "platform_random.h"
 #include "platform_typed_alloc.h"
@@ -1540,14 +1540,16 @@ shard_log_find_next_group_to_graduate(shard_log         *log,
    return group;
 }
 
+/* The other end of each handoff below may do I/O before it finishes. */
+#define SHARD_LOG_WAITER YIELD_WAITER_WITH_BACKOFF(100, 3200)
+
 /* Wait for every operation which selected this group before its cut. */
 static void
 shard_log_wait_for_operations(shard_log *log, log_durable_ticket ticket)
 {
-   uint64 wait = 100;
+   yield_waiter waiter = SHARD_LOG_WAITER;
    while (!shard_log_operations_are_after(log, ticket)) {
-      platform_sleep_ns(wait);
-      wait = wait > 2048 ? wait : 2 * wait;
+      yield_wait(&waiter);
    }
 }
 
@@ -1561,7 +1563,7 @@ static void
 shard_log_wait_for_accepting_publication(shard_log       *log,
                                          shard_log_group *current)
 {
-   uint64 wait = 100;
+   yield_waiter waiter = SHARD_LOG_WAITER;
    debug_code(bool32 hook_called = FALSE);
    while (TRUE) {
       uint64 accepting_id =
@@ -1579,8 +1581,7 @@ shard_log_wait_for_accepting_publication(shard_log       *log,
             log, SHARD_LOG_TEST_ACCEPTING_HANDOFF_WAIT, current->id);
          hook_called = TRUE;
       });
-      platform_sleep_ns(wait);
-      wait = wait > 2048 ? wait : 2 * wait;
+      yield_wait(&waiter);
    }
 }
 
@@ -1593,7 +1594,7 @@ shard_log_wait_for_accepting_publication(shard_log       *log,
 static void
 shard_log_wait_for_cut(shard_log *log, log_durable_ticket ticket)
 {
-   uint64 wait = 100;
+   yield_waiter waiter = SHARD_LOG_WAITER;
    while (TRUE) {
       uint64 accepting_id =
          __atomic_load_n(&log->accepting.id, __ATOMIC_ACQUIRE);
@@ -1611,8 +1612,7 @@ shard_log_wait_for_cut(shard_log *log, log_durable_ticket ticket)
          return;
       }
 
-      platform_sleep_ns(wait);
-      wait = wait > 2048 ? wait : 2 * wait;
+      yield_wait(&waiter);
    }
 }
 
@@ -1997,8 +1997,8 @@ shard_log_make_durable_wait(log_handle *logh, log_durable_ticket ticket)
 platform_status
 shard_log_seal(log_handle *logh)
 {
-   shard_log         *log  = (shard_log *)logh;
-   uint64             wait = 100;
+   shard_log         *log    = (shard_log *)logh;
+   yield_waiter       waiter = SHARD_LOG_WAITER;
    log_durable_ticket target;
    threadid           tid = platform_get_tid();
 
@@ -2035,8 +2035,7 @@ shard_log_seal(log_handle *logh)
             while (__atomic_load_n(&log->accepting.group, __ATOMIC_ACQUIRE)
                    != NULL)
             {
-               platform_sleep_ns(wait);
-               wait = wait > 2048 ? wait : 2 * wait;
+               yield_wait(&waiter);
             }
             break;
          }
@@ -2047,8 +2046,7 @@ shard_log_seal(log_handle *logh)
                          "%lu",
                          target,
                          expected_state);
-         platform_sleep_ns(wait);
-         wait = wait > 2048 ? wait : 2 * wait;
+         yield_wait(&waiter);
          continue;
       }
 

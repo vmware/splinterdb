@@ -1270,17 +1270,9 @@ test_memtable_async_lookup(test_memtable_context   *ctxt,
 static page_handle
 test_btree_claim_page(cache *cc, uint64 addr, page_type type)
 {
-   page_handle  acquired_page = test_cache_get_page(cc, addr, TRUE, type);
-   page_handle *page          = &acquired_page;
-   platform_assert(page != NULL);
-   while (!cache_try_claim(cc, page)) {
-      cache_unget(cc, page);
-      platform_yield();
-      *page = test_cache_get_page(cc, addr, TRUE, type);
-      platform_assert(page != NULL);
-   }
-   cache_lock(cc, page);
-   return *page;
+   page_handle page = test_cache_get_claimed_page(cc, addr, type);
+   cache_lock(cc, &page);
+   return page;
 }
 
 static void

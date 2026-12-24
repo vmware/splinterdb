@@ -14,7 +14,7 @@
 #include "cache.h"
 #include "mini_allocator.h"
 #include "util.h"
-#include "platform_sleep.h"
+#include "wait.h"
 
 #include "poison.h"
 
@@ -226,7 +226,7 @@ mini_full_lock_meta_tail(mini_allocator *mini, page_handle *meta_page)
     * mini is shared, so meta_tail can change before we obtain the claim; check
     * it again after the claim succeeds.
     */
-   uint64 wait = 1;
+   yield_waiter waiter = YIELD_WAITER;
    while (1) {
       uint64 meta_tail = __atomic_load_n(&mini->meta_tail, __ATOMIC_ACQUIRE);
       platform_status rc =
@@ -244,8 +244,7 @@ mini_full_lock_meta_tail(mini_allocator *mini, page_handle *meta_page)
          cache_unclaim(mini->cc, meta_page);
          cache_unget(mini->cc, meta_page);
       }
-      platform_sleep_ns(wait);
-      wait = wait > 1024 ? wait : 2 * wait;
+      yield_wait(&waiter);
    }
    cache_lock(mini->cc, meta_page);
 
@@ -490,15 +489,16 @@ mini_append_entry_to_page(mini_allocator *mini,
 static uint64
 mini_lock_batch_get_next_addr(mini_allocator *mini, uint64 batch)
 {
+   // The holder allocates extents and metadata pages, so it can be suspended.
+   might_yield();
    uint64 next_addr =
       __atomic_load_n(&mini->next_addr[batch], __ATOMIC_ACQUIRE);
-   uint64 wait = 1;
+   yield_waiter waiter = YIELD_WAITER;
    while (next_addr == MINI_WAIT
           || !__sync_bool_compare_and_swap(
              &mini->next_addr[batch], next_addr, MINI_WAIT))
    {
-      platform_sleep_ns(wait);
-      wait      = wait > 1024 ? wait : 2 * wait;
+      yield_wait(&waiter);
       next_addr = __atomic_load_n(&mini->next_addr[batch], __ATOMIC_ACQUIRE);
    }
    return next_addr;

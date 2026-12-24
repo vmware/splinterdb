@@ -6,6 +6,10 @@ source timing_utils.sh
 
 DB_CAPACITY="--db-capacity-gib 25"
 
+# Checkpoint many times during a short run. The defaults are one cache of log,
+# plus a grace period of two memtables in which to wait for a memtable to fill.
+CHECKPOINT_OFTEN="--checkpoint-log-size-mib 2 --checkpoint-log-grace-mib 2"
+
 function run()
 {
     run_with_timing "$*" ${BINDIR}/$@ $DB_CAPACITY
@@ -98,38 +102,45 @@ function functionality_tests() {
     run driver_test splinter_test --functionality 10000000 1000                            --cache-capacity-mib 4096
 }
 
-# 8 minutes
-#
 # Logging (and hence auto-checkpointing) is off by default in every other group
 # here, so without these the checkpoint machinery goes essentially unexercised
-# outside the unit tests.  --checkpoint-log-size-mib is deliberately far below
-# the production default (one cache's worth) so that checkpoints fire many times
-# during a short run; run_checkpointed() asserts they actually did.
-function checkpoint_tests() {
-    # 45 sec each.  Correctness under checkpointing: the shadow-verified
+# outside the unit tests.  Most of them use CHECKPOINT_OFTEN so that checkpoints
+# fire many times during a short run; run_checkpointed() asserts they actually
+# did.
+# 2 minutes
+function checkpoint_tests_1() {
+    # 3 sec each.  Correctness under checkpointing: the shadow-verified
     # workload, which will catch a checkpoint that corrupts or loses data.
-    run_checkpointed driver_test splinter_test --functionality 500000 100 --seed 135 --log --checkpoint-log-size-mib 2 --stats
-    run_checkpointed driver_test splinter_test --functionality 500000 100 --use-shmem --seed 135 --log --checkpoint-log-size-mib 2 --stats
+    run_checkpointed driver_test splinter_test --functionality 500000 100 --seed 135 --log $CHECKPOINT_OFTEN --stats
+    run_checkpointed driver_test splinter_test --functionality 500000 100 --use-shmem --seed 135 --log $CHECKPOINT_OFTEN --stats
 
-    # 60 sec.  Concurrent inserts/lookups/range-lookups across a log cut.
-    run_checkpointed driver_test splinter_test --perf --max-async-inflight 0 --num-insert-threads 4 --num-lookup-threads 4 --num-range-lookup-threads 4 --num-inserts 300000 --cache-capacity-mib 512 --log --checkpoint-log-size-mib 2 --stats --num-normal-bg-threads 2 --num-memtable-bg-threads 2
+    # 10 sec.  Concurrent inserts/lookups/range-lookups across a log cut.
+    run_checkpointed driver_test splinter_test --perf --max-async-inflight 0 --num-insert-threads 4 --num-lookup-threads 4 --num-range-lookup-threads 4 --num-inserts 1200000 --cache-capacity-mib 512 --log $CHECKPOINT_OFTEN --stats --num-normal-bg-threads 2 --num-memtable-bg-threads 2
 
-    # 90 sec each.  Regression coverage for the pending_gcs crash: a checkpoint
+    # 90 sec.  Deletes.
+    run_checkpointed driver_test splinter_test --delete --tree-size-mib 512 --log $CHECKPOINT_OFTEN --stats
+}
+
+# 2.5 minutes
+function checkpoint_tests_2() {
+    # 50 sec each.  Regression coverage for the pending_gcs crash: a checkpoint
     # retiring the old root while an async lookup still pins it in the cache
     # deferred the node's destruction onto a scratch context that was freed
     # immediately after.  Needs async lookups AND frequent checkpoints together.
-    run_checkpointed driver_test splinter_test --parallel-perf --max-async-inflight 10 --num-pthreads 8 --tree-size-mib 512 --num-normal-bg-threads 4 --num-memtable-bg-threads 2 --log --checkpoint-log-size-mib 2 --stats
-    run_checkpointed driver_test splinter_test --parallel-perf --max-async-inflight 0 --num-pthreads 8 --lookup-positive-percent 10 --tree-size-mib 512 --log --checkpoint-log-size-mib 2 --stats
+    run_checkpointed driver_test splinter_test --parallel-perf --max-async-inflight 10 --num-pthreads 8 --tree-size-mib 512 --num-normal-bg-threads 4 --num-memtable-bg-threads 2 --log $CHECKPOINT_OFTEN --stats
+    run_checkpointed driver_test splinter_test --parallel-perf --max-async-inflight 0 --num-pthreads 8 --lookup-positive-percent 10 --tree-size-mib 512 --log $CHECKPOINT_OFTEN --stats
 
-    # 45 sec.  Deletes and repeated overwrite rounds; the overwrite workload is
-    # the one that never advances the memtable generation, so it exercises the
-    # log-size trigger rather than the generation-count one.
-    run_checkpointed driver_test splinter_test --delete --tree-size-mib 512 --log --checkpoint-log-size-mib 2 --stats
-    run_checkpointed driver_test splinter_test --periodic --tree-size-mib 256 --log --checkpoint-log-size-mib 2 --stats
-
-    # 60 sec.  A realistic cadence rather than a pathological one, so the
+    # 40 sec.  A realistic cadence rather than a pathological one, so the
     # coverage does not depend solely on a tiny threshold.
     run_checkpointed driver_test splinter_test --parallel-perf --max-async-inflight 10 --num-pthreads 8 --tree-size-mib 512 --num-normal-bg-threads 4 --num-memtable-bg-threads 2 --log --checkpoint-log-size-mib 64 --stats
+}
+
+# 2 minutes
+function checkpoint_tests_3() {
+    # Repeated overwrite rounds; this is the workload that never advances the
+    # memtable generation, so it exercises the log-size trigger rather than the
+    # generation-count one.
+    run_checkpointed driver_test splinter_test --periodic --tree-size-mib 128 --log $CHECKPOINT_OFTEN --stats
 }
 
 function parallel_perf_test_1() {
@@ -249,12 +260,78 @@ function misc_tests() {
     run unit/splinter_test --use-shmem --num-inserts 2000000
 }
 
+# The coop_sim_* groups need a build with BUILD_COOP_SIM=1, in which one thread
+# runs at a time and only until it yields. See docs/waiting.md. They are not in
+# all_tests.
+function check_coop_sim_build()
+{
+    if [[ "$BINDIR" != *-coop* ]]; then
+        echo "FAILED: $TESTS_FUNCTION needs a build with BUILD_COOP_SIM=1"
+        exit 1
+    fi
+    # On a busy machine, a long scan of cached pages, which need not yield, can
+    # keep the CPU for longer than the default. So can a slow disk.
+    export COOP_SIM_WATCHDOG_SECS=${COOP_SIM_WATCHDOG_SECS:-120}
+    export COOP_SIM_STUCK_SECS=${COOP_SIM_STUCK_SECS:-300}
+}
+
+# Do "run ..." or "run_checkpointed ..." twice: switching threads in turn, and
+# then at random, with every wait for I/O having to poll for itself.
+function on_both_schedules()
+{
+    "$@"
+    COOP_SIM_SEED=135 COOP_SIM_NO_IO_REAPER=1 "$@"
+}
+
+function coop_sim_unit_tests() {
+    check_coop_sim_build
+    on_both_schedules run unit_test
+}
+
+function coop_sim_module_tests() {
+    check_coop_sim_build
+    on_both_schedules run driver_test cache_test --seed 135
+    on_both_schedules run driver_test cache_test --seed 135 --use-shmem
+    on_both_schedules run driver_test cache_test --async
+    on_both_schedules run driver_test btree_test --seed 135
+    on_both_schedules run driver_test filter_test --seed 135
+    on_both_schedules run driver_test log_test --seed 135
+    on_both_schedules run driver_test log_test --crash
+    on_both_schedules run driver_test io_apis_test
+    on_both_schedules run unit/splinter_test --num-inserts 1000000
+}
+
+function coop_sim_splinter_tests() {
+    check_coop_sim_build
+    on_both_schedules run              driver_test splinter_test --functionality 1000000 100             --seed 135 --num-normal-bg-threads 4 --num-memtable-bg-threads 2
+    on_both_schedules run_checkpointed driver_test splinter_test --functionality 1000000 100             --seed 135 --log $CHECKPOINT_OFTEN --stats
+    on_both_schedules run_checkpointed driver_test splinter_test --functionality  500000 100 --use-shmem --seed 135 --log $CHECKPOINT_OFTEN --stats
+
+    # A small cache, so that threads wait for free pages and for I/O.
+    # The first is too short to count on a checkpoint when threads take turns.
+    on_both_schedules run              driver_test splinter_test --perf          --max-async-inflight  0 --num-insert-threads 4 --num-lookup-threads 4 --num-range-lookup-threads 4 --num-inserts 300000 --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --num-normal-bg-threads 2 --num-memtable-bg-threads 2
+    on_both_schedules run_checkpointed driver_test splinter_test --parallel-perf --max-async-inflight 10 --num-pthreads 8 --tree-size-mib 128                              --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats --num-normal-bg-threads 4 --num-memtable-bg-threads 2
+    on_both_schedules run_checkpointed driver_test splinter_test --parallel-perf --max-async-inflight  0 --num-pthreads 8 --lookup-positive-percent 10 --tree-size-mib 128 --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats
+    on_both_schedules run_checkpointed driver_test splinter_test --delete        --tree-size-mib 128 --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats
+    on_both_schedules run_checkpointed driver_test splinter_test --periodic      --tree-size-mib 32 --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats
+}
+
+function coop_sim_stress_tests() {
+    check_coop_sim_build
+    # This includes tests with several processes. One cannot poll for the I/O of
+    # another, so keep the background I/O thread.
+    run                   unit/large_inserts_stress_test --num-inserts 1000000 --num-normal-bg-threads 4 --num-memtable-bg-threads 3
+    COOP_SIM_SEED=135 run unit/large_inserts_stress_test --num-inserts 1000000 --num-normal-bg-threads 4 --num-memtable-bg-threads 3
+}
+
 function all_tests() {
     cache_tests_1
     cache_tests_2
     cache_tests_3
     functionality_tests
-    checkpoint_tests
+    checkpoint_tests_1
+    checkpoint_tests_2
+    checkpoint_tests_3
     parallel_perf_test_1
     parallel_perf_test_2
     parallel_perf_test_3

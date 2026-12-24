@@ -3,7 +3,7 @@
 
 #include "btree_private.h"
 #include "data_blob_build.h"
-#include "platform_sleep.h"
+#include "wait.h"
 #include "poison.h"
 /*
  * *****************************************************************
@@ -2355,8 +2355,8 @@ btree_split_child_leaf(cache                 *cc,
    platform_status rc;
    btree_node      child_next = {.addr = child->hdr->next_addr};
    if (child_next.addr != 0) {
-      uint64 child_next_wait = 1;
-      for (uint64 retries = 0;; retries++) {
+      yield_waiter waiter = BTREE_CLAIM_WAITER;
+      while (TRUE) {
          rc = btree_node_get(cc, cfg, &child_next, PAGE_TYPE_MEMTABLE);
          if (!SUCCESS(rc)) {
             goto release_claims;
@@ -2365,14 +2365,11 @@ btree_split_child_leaf(cache                 *cc,
             break;
          }
          btree_node_unget(cc, cfg, &child_next);
-         if (retries == BTREE_CLAIM_RETRIES) {
+         if (!yield_wait_bounded(&waiter, BTREE_CLAIM_RETRIES)) {
             *retry_claim = TRUE;
             rc           = STATUS_BUSY;
             goto release_claims;
          }
-         platform_sleep_ns(child_next_wait);
-         child_next_wait =
-            child_next_wait > 2048 ? child_next_wait : 2 * child_next_wait;
       }
    }
 
@@ -2825,7 +2822,8 @@ btree_insert_encoded(cache                *cc,            // IN
    }
 
    btree_node root_node;
-   root_node.addr = root_addr;
+   root_node.addr              = root_addr;
+   yield_waiter restart_waiter = YIELD_WAITER_WITH_BACKOFF(0, 0);
 
    log_trace_key(*tuple_key_ptr, "btree_insert");
 
@@ -2838,7 +2836,6 @@ start_over:
    if (!SUCCESS(rc)) {
       return rc;
    }
-   uint64 leaf_wait = 1;
 
    if (btree_height(root_node.hdr) == 0) {
       rc = btree_create_leaf_incorporate_spec(
@@ -3133,20 +3130,18 @@ start_over:
       destroy_leaf_incorporate_spec(&spec);
       goto retry_claim;
    }
-   bool32 need_to_rebuild_spec = FALSE;
-   for (uint64 retries = 0; !btree_node_claim(cc, cfg, &child_node); retries++)
-   {
+   bool32       need_to_rebuild_spec = FALSE;
+   yield_waiter leaf_waiter          = BTREE_CLAIM_WAITER;
+   while (!btree_node_claim(cc, cfg, &child_node)) {
       btree_node_unget(cc, cfg, &child_node);
-      if (retries == BTREE_CLAIM_RETRIES) {
+      if (!yield_wait_bounded(&leaf_waiter, BTREE_CLAIM_RETRIES)) {
          // Stop blocking splits of our parent's other children.
          btree_node_unclaim(cc, cfg, &parent_node);
          btree_node_unget(cc, cfg, &parent_node);
          destroy_leaf_incorporate_spec(&spec);
          goto retry_claim;
       }
-      platform_sleep_ns(leaf_wait);
-      leaf_wait = leaf_wait > 2048 ? leaf_wait : 2 * leaf_wait;
-      rc        = btree_node_get(cc, cfg, &child_node, PAGE_TYPE_MEMTABLE);
+      rc = btree_node_get(cc, cfg, &child_node, PAGE_TYPE_MEMTABLE);
       if (!SUCCESS(rc)) {
          btree_node_unclaim(cc, cfg, &parent_node);
          btree_node_unget(cc, cfg, &parent_node);
@@ -3193,7 +3188,7 @@ start_over:
 retry_claim:
    // All page references and claims have been released. A cooperative
    // scheduler may need to run the current claimant before we can retry.
-   platform_yield();
+   yield_wait(&restart_waiter);
    goto start_over;
 }
 

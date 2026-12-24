@@ -21,6 +21,7 @@
 #include "notification.h"
 #include "prefetch.h"
 #include "platform_trace.h"
+#include "wait.h"
 #include "poison.h"
 
 typedef VECTOR(routing_filter) routing_filter_vector;
@@ -2628,8 +2629,10 @@ trunk_ondisk_node_gc(trunk_context *context,
 static void
 pending_gcs_lock(trunk_context *context)
 {
+   might_yield();
+   yield_waiter waiter = YIELD_WAITER_WITH_BACKOFF(0, 0);
    while (__sync_lock_test_and_set(&context->pending_gcs_lock, 1)) {
-      platform_yield();
+      yield_wait(&waiter);
    }
 }
 
@@ -4411,13 +4414,13 @@ bundle_compaction_destroy(bundle_compaction *compaction,
    platform_free(context->hid, compaction);
 }
 
-static void
+ENTERS_SPIN_SECTION static void
 trunk_pivot_state_lock(trunk_pivot_state *state)
 {
    platform_spin_lock(&state->lock);
 }
 
-static void
+LEAVES_SPIN_SECTION static void
 trunk_pivot_state_unlock(trunk_pivot_state *state)
 {
    platform_spin_unlock(&state->lock);
@@ -4848,10 +4851,10 @@ trunk_pivot_state_map_aquire_lock(pivot_state_map_lock  *lock,
 {
    *lock =
       trunk_pivot_state_map_hash(context->cfg->data_cfg, pivot_key, height);
-   uint64 wait = 1;
+   might_yield();
+   yield_waiter waiter = YIELD_WAITER;
    while (__sync_lock_test_and_set(&map->locks[*lock], 1)) {
-      platform_sleep_ns(wait);
-      wait = MIN(2 * wait, 2048);
+      yield_wait(&waiter);
    }
 }
 
@@ -5312,7 +5315,8 @@ trunk_pivot_state_commit_maplet_compaction(
    routing_filter                   *new_maplet,
    bool32                           *new_maplet_owned)
 {
-   maplet_compaction_finish_result result = {.rc = STATUS_OK};
+   maplet_compaction_finish_result result     = {.rc = STATUS_OK};
+   routing_filter                  old_maplet = NULL_ROUTING_FILTER;
 
    trunk_pivot_state_lock(state);
    platform_assert(!state->protected.abandoned);
@@ -5321,7 +5325,7 @@ trunk_pivot_state_commit_maplet_compaction(
       routing_filters_equal(&state->protected.maplet, &snapshot->base_maplet));
 
    if (new_maplet->addr != state->protected.maplet.addr) {
-      routing_filter_dec_ref(state->context->cc, &state->protected.maplet);
+      old_maplet              = state->protected.maplet;
       state->protected.maplet = *new_maplet;
       *new_maplet_owned       = FALSE;
    }
@@ -5336,6 +5340,10 @@ trunk_pivot_state_commit_maplet_compaction(
       result.enqueue_followup = TRUE;
    }
    trunk_pivot_state_unlock(state);
+
+   // Dropping the last reference reads the filter's metadata and discards its
+   // pages, so it can wait for I/O. Do not do that under the spin lock.
+   routing_filter_dec_ref(state->context->cc, &old_maplet);
 
    return result;
 }

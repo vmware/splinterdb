@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "batch_rwlock.h"
-#include "platform_sleep.h"
+#include "wait.h"
 #include "poison.h"
 
 /*
@@ -18,6 +18,9 @@
  * be colocated across the batch.
  *-----------------------------------------------------------------------------
  */
+
+/* A holder may be suspended while it holds a lock, so we must yield to it. */
+#define BATCH_RWLOCK_WAITER YIELD_WAITER_WITH_BACKOFF(1, 4096)
 
 void
 batch_rwlock_init(batch_rwlock *lock)
@@ -45,6 +48,7 @@ batch_rwlock_deinit(batch_rwlock *lock)
 void
 batch_rwlock_lock(batch_rwlock *lock, uint64 lock_idx)
 {
+   might_yield();
    platform_assert(
       __atomic_load_n(&lock->write_lock[lock_idx].claim, __ATOMIC_SEQ_CST));
    debug_only uint8 was_locked =
@@ -52,15 +56,13 @@ batch_rwlock_lock(batch_rwlock *lock, uint64 lock_idx)
    debug_assert(!was_locked,
                 "batch_rwlock_lock: Attempt to lock a locked page.\n");
 
-   uint64 wait = 1;
    for (uint64 i = 0; i < MAX_THREADS; i++) {
+      yield_waiter waiter = BATCH_RWLOCK_WAITER;
       while (__atomic_load_n(&lock->read_counter[i][lock_idx], __ATOMIC_SEQ_CST)
              != 0)
       {
-         platform_sleep_ns(wait);
-         wait = wait > 2048 ? wait : 2 * wait;
+         yield_wait(&waiter);
       }
-      wait = 1;
    }
 }
 
@@ -108,11 +110,10 @@ batch_rwlock_try_claim(batch_rwlock *lock, uint64 lock_idx)
 void
 batch_rwlock_claim_loop(batch_rwlock *lock, uint64 lock_idx)
 {
-   uint64 wait = 1;
+   yield_waiter waiter = BATCH_RWLOCK_WAITER;
    while (!batch_rwlock_try_claim(lock, lock_idx)) {
       batch_rwlock_unget(lock, lock_idx);
-      platform_sleep_ns(wait);
-      wait = wait > 2048 ? wait : 2 * wait;
+      yield_wait(&waiter);
       batch_rwlock_get(lock, lock_idx);
    }
 }
@@ -133,17 +134,24 @@ batch_rwlock_unclaim(batch_rwlock *lock, uint64 lock_idx)
  *-----------------------------------------------------------------------------
  */
 
+/* Out of line so that uncontended readers do not pay for setting up a wait. */
+static __attribute__((noinline)) void
+batch_rwlock_wait_for_writer(batch_rwlock *lock, uint64 lock_idx)
+{
+   yield_waiter waiter = BATCH_RWLOCK_WAITER;
+   while (__atomic_load_n(&lock->write_lock[lock_idx].lock, __ATOMIC_SEQ_CST)) {
+      yield_wait(&waiter);
+   }
+}
+
 void
 batch_rwlock_get(batch_rwlock *lock, uint64 lock_idx)
 {
+   might_yield();
    threadid tid = platform_get_tid();
    while (1) {
-      uint64 wait = 1;
-      while (
-         __atomic_load_n(&lock->write_lock[lock_idx].lock, __ATOMIC_SEQ_CST))
-      {
-         platform_sleep_ns(wait);
-         wait = wait > 2048 ? wait : 2 * wait;
+      if (__atomic_load_n(&lock->write_lock[lock_idx].lock, __ATOMIC_SEQ_CST)) {
+         batch_rwlock_wait_for_writer(lock, lock_idx);
       }
       debug_only uint8 old_counter =
          __sync_fetch_and_add(&lock->read_counter[tid][lock_idx], 1);

@@ -4,6 +4,7 @@
 #include "platform_threads.h"
 #include "splinterdb/platform_linux/public_platform.h"
 #include "platform_log.h"
+#include "wait.h"
 #include <sys/mman.h>
 #include <errno.h>
 #include <string.h>
@@ -164,7 +165,7 @@ allocate_threadid()
    uint64   new_bitmask;
 
    while (__sync_lock_test_and_set(&id_alloc->tid_allocator.bitmask_lock, 1)) {
-      // spin
+      spin_wait();
    }
 
    int    i;
@@ -214,7 +215,7 @@ deallocate_threadid(threadid tid)
    uint64 *tid_bitmask = id_alloc->tid_allocator.available_tids;
 
    while (__sync_lock_test_and_set(&id_alloc->tid_allocator.bitmask_lock, 1)) {
-      // spin
+      spin_wait();
    }
 
    uint64 bitmask_val = tid_bitmask[tid / 64];
@@ -244,14 +245,25 @@ deallocate_threadid(threadid tid)
    xxxtid = INVALID_TID;
 }
 
+/*
+ * For the locks that decref_xxxpid() holds while it runs the process
+ * termination callbacks, which join threads and so may yield.
+ */
+static void
+process_lock(volatile uint64 *lock)
+{
+   yield_waiter waiter = YIELD_WAITER;
+   while (__sync_lock_test_and_set(lock, 1)) {
+      yield_wait(&waiter);
+   }
+}
+
 static platform_status
 ensure_xxxpid_is_setup(void)
 {
    pid_t myospid = getpid();
 
-   while (__sync_lock_test_and_set(&id_alloc->pid_allocator.lock, 1)) {
-      // spin
-   }
+   process_lock(&id_alloc->pid_allocator.lock);
 
    if (myospid == ospid) {
       platform_assert(xxxpid < INVALID_TID);
@@ -286,20 +298,14 @@ ensure_xxxpid_is_setup(void)
 static void
 decref_xxxpid(void)
 {
-   while (__sync_lock_test_and_set(&id_alloc->pid_allocator.lock, 1)) {
-      // spin
-   }
+   process_lock(&id_alloc->pid_allocator.lock);
 
    platform_assert(xxxpid < INVALID_TID);
 
    id_alloc->pid_allocator.thread_count[xxxpid]--;
    if (id_alloc->pid_allocator.thread_count[xxxpid] == 0) {
 
-      while (__sync_lock_test_and_set(
-         &id_alloc->process_event_callback_list_lock, 1))
-      {
-         // spin
-      }
+      process_lock(&id_alloc->process_event_callback_list_lock);
       process_event_callback_list_node *current =
          id_alloc->process_event_callback_list;
       while (current != NULL) {
@@ -327,11 +333,7 @@ platform_linux_add_process_event_callback(
       return rc;
    }
 
-   while (
-      __sync_lock_test_and_set(&id_alloc->process_event_callback_list_lock, 1))
-   {
-      // spin
-   }
+   process_lock(&id_alloc->process_event_callback_list_lock);
    node->next = id_alloc->process_event_callback_list;
    id_alloc->process_event_callback_list = node;
    __sync_lock_release(&id_alloc->process_event_callback_list_lock);
@@ -342,11 +344,7 @@ void
 platform_linux_remove_process_event_callback(
    process_event_callback_list_node *node)
 {
-   while (
-      __sync_lock_test_and_set(&id_alloc->process_event_callback_list_lock, 1))
-   {
-      // spin
-   }
+   process_lock(&id_alloc->process_event_callback_list_lock);
 
    process_event_callback_list_node *current =
       id_alloc->process_event_callback_list;

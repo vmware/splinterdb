@@ -31,6 +31,7 @@
 #include <assert.h>
 #include <string.h>
 #include "shmalloc.h"
+#include "wait.h"
 #include "ctest.h"
 
 #define IS_ALIGNED(ptr, alignment)                                             \
@@ -156,6 +157,7 @@ thread_worker(void *arg)
       }
 
       pthread_spin_unlock(&allocs[idx].lock);
+      yield_turn();
    }
 
    /* Free all remaining allocations */

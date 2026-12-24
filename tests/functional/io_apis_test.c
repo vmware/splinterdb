@@ -41,6 +41,7 @@
 #include "config.h"
 #include "platform_io.h"
 #include "task.h"
+#include "wait.h"
 
 /*
  * Structure to package arguments needed by test-case functions. This packaging
@@ -441,6 +442,7 @@ readable_range_reader(void *arg)
        * refresh the cached size. Either answer is valid for this range. */
       platform_assert_status_ok(
          io_range_is_readable(race->io, end, race->page_size, &readable));
+      yield_turn();
    } while (!__atomic_load_n(&race->done, __ATOMIC_ACQUIRE));
 
    uint64 end = __atomic_load_n(&race->completed_end, __ATOMIC_ACQUIRE);

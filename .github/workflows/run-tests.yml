@@ -25,7 +25,7 @@ jobs:
         compiler_mode: [clang-msan, gcc-asan, clang, gcc]
         build_mode: [debug, release]
         target: [run-tests]
-        tests_function: [cache_tests_1, cache_tests_2, cache_tests_3, functionality_tests, parallel_perf_test_1, parallel_perf_test_2, parallel_perf_test_3, parallel_perf_test_4, perf_tests_1, perf_tests_2, splinter_misc_tests_1, splinter_misc_tests_2, large_insert_stress_tests_1, large_insert_stress_tests_2, large_insert_stress_tests_3, misc_tests, filter_tests, unit_tests]
+        tests_function: [cache_tests_1, cache_tests_2, cache_tests_3, checkpoint_tests_1, checkpoint_tests_2, checkpoint_tests_3, functionality_tests, parallel_perf_test_1, parallel_perf_test_2, parallel_perf_test_3, parallel_perf_test_4, perf_tests_1, perf_tests_2, splinter_misc_tests_1, splinter_misc_tests_2, large_insert_stress_tests_1, large_insert_stress_tests_2, large_insert_stress_tests_3, misc_tests, filter_tests, unit_tests]
         exclude:
           - compiler_mode: gcc-asan
             build_mode: debug
@@ -53,6 +53,23 @@ jobs:
           - compiler_mode: clang-msan
             build_mode: debug
             target: all
+          # Tests on the cooperative-scheduler simulation. See docs/waiting.md.
+          - compiler_mode: gcc-coop-sim
+            build_mode: debug
+            target: run-tests
+            tests_function: coop_sim_unit_tests
+          - compiler_mode: gcc-coop-sim
+            build_mode: debug
+            target: run-tests
+            tests_function: coop_sim_module_tests
+          - compiler_mode: gcc-coop-sim
+            build_mode: debug
+            target: run-tests
+            tests_function: coop_sim_splinter_tests
+          - compiler_mode: gcc-coop-sim
+            build_mode: debug
+            target: run-tests
+            tests_function: coop_sim_stress_tests
     name: ${{ matrix.compiler_mode }} ${{ matrix.build_mode }} ${{ matrix.target }} ${{ matrix.tests_function }}
     runs-on: ubuntu-latest
     env:
@@ -61,6 +78,7 @@ jobs:
       BUILD_MODE: ${{ matrix.build_mode }}
       BUILD_ASAN: ${{ endsWith(matrix.compiler_mode, 'asan') && 1 || 0 }}
       BUILD_MSAN: ${{ endsWith(matrix.compiler_mode, 'msan') && 1 || 0 }}
+      BUILD_COOP_SIM: ${{ endsWith(matrix.compiler_mode, 'coop-sim') && 1 || 0 }}
       TESTS_FUNCTION: ${{ matrix.tests_function }}
     steps:
     # - name: Free Runner Space

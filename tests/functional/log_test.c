@@ -1769,13 +1769,8 @@ test_log_malformed_record_bounds(clockcache        *cc,
    platform_assert_status_ok(cache_durable_barrier(cacheh));
 
    page_handle acquired_page =
-      test_cache_get_page(cacheh, sealed.addr, TRUE, PAGE_TYPE_LOG);
+      test_cache_get_claimed_page(cacheh, sealed.addr, PAGE_TYPE_LOG);
    page_handle *page = &acquired_page;
-   while (!cache_try_claim(cacheh, page)) {
-      cache_unget(cacheh, page);
-      platform_yield();
-      *page = test_cache_get_page(cacheh, sealed.addr, TRUE, PAGE_TYPE_LOG);
-   }
    cache_lock(cacheh, page);
    shard_log_hdr *hdr = (shard_log_hdr *)page_handle_data(page);
    platform_assert(hdr->num_entries == 1);
@@ -1846,13 +1841,8 @@ test_log_group_page_cycle(clockcache        *cc,
    platform_assert_status_ok(cache_durable_barrier(cacheh));
 
    page_handle acquired_page =
-      test_cache_get_page(cacheh, sealed.addr, TRUE, PAGE_TYPE_LOG);
+      test_cache_get_claimed_page(cacheh, sealed.addr, PAGE_TYPE_LOG);
    page_handle *page = &acquired_page;
-   while (!cache_try_claim(cacheh, page)) {
-      cache_unget(cacheh, page);
-      platform_yield();
-      *page = test_cache_get_page(cacheh, sealed.addr, TRUE, PAGE_TYPE_LOG);
-   }
    cache_lock(cacheh, page);
    shard_log_hdr *hdr = (shard_log_hdr *)page_handle_data(page);
    platform_assert(hdr->group_id == SHARD_LOG_FIRST_GROUP_ID);
@@ -1964,14 +1954,8 @@ test_log_blob_checksum_prefix(clockcache        *cc,
    log_iterator_deinit(itor);
 
    page_handle acquired_page =
-      test_cache_get_page(cacheh, corrupt_page_addr, TRUE, PAGE_TYPE_BLOB);
+      test_cache_get_claimed_page(cacheh, corrupt_page_addr, PAGE_TYPE_BLOB);
    page_handle *page = &acquired_page;
-   while (!cache_try_claim(cacheh, page)) {
-      cache_unget(cacheh, page);
-      platform_yield();
-      *page =
-         test_cache_get_page(cacheh, corrupt_page_addr, TRUE, PAGE_TYPE_BLOB);
-   }
    cache_lock(cacheh, page);
    page_handle_data(page)[corrupt_page_offset] ^= 0x80;
    cache_unlock(cacheh, page);
@@ -2193,18 +2177,13 @@ test_log_missing_group_preserves_prefix(clockcache             *cc,
 
    uint64      missing_addr = segment.addr + cache_page_size(cacheh);
    page_handle acquired_page =
-      test_cache_get_page(cacheh, missing_addr, TRUE, PAGE_TYPE_LOG);
+      test_cache_get_claimed_page(cacheh, missing_addr, PAGE_TYPE_LOG);
    page_handle   *page = &acquired_page;
    shard_log_hdr *hdr  = (shard_log_hdr *)page_handle_data(page);
    platform_assert(hdr->group_id == SHARD_LOG_FIRST_GROUP_ID + 1);
    platform_assert(hdr->page_no == 0);
    platform_assert((hdr->pages_in_group & SHARD_LOG_PAGES_IN_GROUP_MASK) == 1);
 
-   while (!cache_try_claim(cacheh, page)) {
-      cache_unget(cacheh, page);
-      platform_yield();
-      *page = test_cache_get_page(cacheh, missing_addr, TRUE, PAGE_TYPE_LOG);
-   }
    cache_lock(cacheh, page);
    memset(page_handle_data(page), 0, cache_page_size(cacheh));
    cache_unlock(cacheh, page);
