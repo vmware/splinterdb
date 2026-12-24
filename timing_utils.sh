@@ -43,8 +43,10 @@ function run_with_timing() {
    echo " "
    set -x
    "$@"
-   set +x
+   { local rc=$?; set +x; } 2>/dev/null
    record_elapsed_time $start_seconds "${test_tag}"
+   # For callers which turned off "set -e"
+   return $rc
 }
 
 # ########################################################################

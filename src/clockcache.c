@@ -1431,12 +1431,13 @@ clockcache_batch_start_writeback(clockcache *cc, uint64 batch, bool32 is_urgent)
    allocator_config *allocator_cfg = allocator_get_config(cc->al);
    // Iterate through the entries in the batch and try to write out the extents.
    for (entry_no = start_entry_no; entry_no < end_entry_no; entry_no++) {
-      entry = &cc->entry[entry_no];
-      addr  = clockcache_entry_addr(entry);
       // test and test and set in the if condition
       if (clockcache_try_claim_writeback(cc, entry_no, is_urgent)) {
+         // Until we claimed it, the entry could be freed and reused.
+         entry = &cc->entry[entry_no];
+         addr  = clockcache_entry_addr(entry);
          debug_assert(clockcache_lookup(cc, addr) == entry_no);
-         first_addr = clockcache_entry_addr(entry);
+         first_addr = addr;
          // walk backwards through extent to find first cleanable entry
          do {
             first_addr -= page_size;
