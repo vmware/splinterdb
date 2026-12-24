@@ -259,7 +259,7 @@ allocator_alloc(allocator *al, uint64 *addr, page_type type)
  * optional output remain unchanged. A concurrent owner may still change the
  * count. Returns INVALID_STATE for a free extent, LIMIT_EXCEEDED at UINT64_MAX,
  * or NO_MEMORY if the packed overflow table cannot grow. */
-__attribute__((warn_unused_result)) static inline platform_status
+MAY_WAIT __attribute__((warn_unused_result)) static inline platform_status
 allocator_inc_ref(allocator *al, uint64 addr, refcount *new_count)
 {
    return al->ops->inc_ref(al, addr, new_count);

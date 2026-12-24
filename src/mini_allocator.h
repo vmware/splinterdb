@@ -126,7 +126,7 @@ mini_adopt_blob_ref(mini_allocator *mini,
 uint64
 mini_next_addr(mini_allocator *mini, uint64 batch);
 
-__attribute__((warn_unused_result)) platform_status
+MAY_WAIT __attribute__((warn_unused_result)) platform_status
 mini_inc_ref(cache *cc, uint64 meta_head);
 MAY_WAIT refcount
 mini_dec_ref(cache *cc, uint64 meta_head, page_type type);

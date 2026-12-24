@@ -4678,14 +4678,18 @@ trunk_pivot_state_prepare_maplet_compaction(
 
    result.base_maplet       = state->protected.maplet;
    result.base_num_branches = state->protected.num_branches;
+   trunk_pivot_state_unlock(state);
+
+   // Taking a reference can wait for a mutex. Do not do that under the spin
+   // lock. Until we commit, the state keeps its own reference to this maplet,
+   // because only its maplet compaction task, which is us, replaces it.
    platform_status rc =
-      routing_filter_inc_ref(context->cc, &state->protected.maplet);
+      routing_filter_inc_ref(context->cc, &result.base_maplet);
    if (SUCCESS(rc)) {
-      *new_maplet       = state->protected.maplet;
+      *new_maplet       = result.base_maplet;
       *new_maplet_owned = TRUE;
       *snapshot         = result;
    }
-   trunk_pivot_state_unlock(state);
 
    return rc;
 }

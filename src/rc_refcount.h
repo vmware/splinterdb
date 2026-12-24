@@ -86,7 +86,7 @@ rc_refcount_reset(rc_refcount *map);
 platform_status
 rc_refcount_set(rc_refcount *map, uint64 extent, refcount value);
 
-refcount
+MAY_WAIT refcount
 rc_refcount_get(rc_refcount *map, uint64 extent);
 
 /* Allocation predicate needs only a tag load, including escaped counts. */
@@ -102,11 +102,11 @@ rc_refcount_try_claim(rc_refcount *map, uint64 extent);
  * NO_MEMORY for an overflow-table growth failure, INVALID_STATE for a free
  * extent, and LIMIT_EXCEEDED for UINT64_MAX. Other threads may still update the
  * extent. */
-__attribute__((warn_unused_result)) platform_status
+MAY_WAIT __attribute__((warn_unused_result)) platform_status
 rc_refcount_try_inc(rc_refcount *map, uint64 extent, refcount *new_value);
 
 /* Concurrent, allocation-free decrement. A zero input is a caller error. */
-refcount
+MAY_WAIT refcount
 rc_refcount_dec(rc_refcount *map, uint64 extent);
 
 /* Per-shard coherent accounting; the aggregate may span concurrent updates.
