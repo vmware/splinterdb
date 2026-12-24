@@ -1381,6 +1381,9 @@ test_neighbor_race(struct CTEST_IMPL_DATA_SNAME(writeback_set) * data,
    }
    clock.before_writeback_claim = NULL;
    ASSERT_TRUE(race.done);
+
+   // If anything issued a write of `other`, let it finish, so that it shows.
+   io_wait_all(data->io);
    ASSERT_EQUAL(fate == NEIGHBOR_REMOVED ? 0 : 1, cache_count_dirty(cc));
 
    // A page stuck in writeback would still be dirty after this.
