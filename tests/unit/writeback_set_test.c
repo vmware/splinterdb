@@ -1095,12 +1095,148 @@ CTEST2(writeback_set, test_page_handle_outlives_acquiring_thread)
    cache_assert_free(cc);
 }
 
+/* Hold the first write back until release_write(). */
+static const io_ops             *held_saved_ops;
+static io_ops                    held_io_ops;
+static const io_async_state_ops *held_saved_state_ops;
+static io_async_state_ops        held_state_ops;
+static io_async_state           *held_state;
+static async_callback_fn         held_callback;
+static void                     *held_callback_arg;
+
+static async_status
+held_run(io_async_state *state)
+{
+   return ASYNC_STATUS_RUNNING;
+}
+
+static platform_status
+held_init(io_async_state   *state,
+          uint64            buffer_size,
+          io_handle        *io,
+          io_async_cmd      cmd,
+          uint64            addr,
+          async_callback_fn callback,
+          void             *callback_arg)
+{
+   platform_status rc = held_saved_ops->async_state_init(
+      state, buffer_size, io, cmd, addr, callback, callback_arg);
+   if (SUCCESS(rc) && cmd == io_async_pwritev && held_state == NULL) {
+      held_saved_state_ops = state->ops;
+      held_state_ops       = *state->ops;
+      held_state_ops.run   = held_run;
+      state->ops           = &held_state_ops;
+      held_state           = state;
+      held_callback        = callback;
+      held_callback_arg    = callback_arg;
+   }
+   return rc;
+}
+
+static void
+hold_write(io_handle *io)
+{
+   io_wait_all(io);
+   held_saved_ops               = io->ops;
+   held_io_ops                  = *io->ops;
+   held_io_ops.async_state_init = held_init;
+   held_state                   = NULL;
+   io->ops                      = &held_io_ops;
+}
+
+static void
+release_write(io_handle *io)
+{
+   io->ops         = held_saved_ops;
+   held_state->ops = held_saved_state_ops;
+   held_callback(held_callback_arg);
+}
+
+typedef struct waiting_writer {
+   cache *cc;
+   uint64 addr;
+} waiting_writer;
+
+static void
+lock_and_unlock_page(void *arg)
+{
+   waiting_writer *writer = arg;
+   cache          *cc     = writer->cc;
+   page_handle     page =
+      test_cache_get_page(cc, writer->addr, TRUE, PAGE_TYPE_MISC);
+   platform_assert(cache_try_claim(cc, &page));
+   cache_lock(cc, &page);
+   cache_unlock(cc, &page);
+   cache_unclaim(cc, &page);
+   cache_unget(cc, &page);
+}
+
+/*
+ * A writer locks a page and then waits for its writeback, so a page can be
+ * write-locked with a write in flight. Extent writeback must wait for that
+ * write, and must fail only if the page is locked and nobody is writing it.
+ */
+CTEST2(writeback_set, test_extent_with_write_locked_page)
+{
+   cache      *cc    = (cache *)&data->cc;
+   uint64      addr  = alloc_and_dirty_extent(&data->cc, &data->al);
+   uint32      entry = data->cc.lookup[addr / cache_page_size(cc)];
+   page_handle page  = test_cache_get_page(cc, addr, TRUE, PAGE_TYPE_MISC);
+   cache_writeback_request page_req, extent_req;
+
+   hold_write(data->io);
+   ASSERT_TRUE(
+      SUCCESS(cache_writeback_page(cc, &page, PAGE_TYPE_MISC, &page_req)));
+   cache_unget(cc, &page);
+
+   waiting_writer  writer = {.cc = cc, .addr = addr};
+   platform_thread thread;
+   ASSERT_TRUE(SUCCESS(platform_thread_create(
+      &thread, FALSE, lock_and_unlock_page, &writer, data->hid)));
+   const uint32 write_locked = 1u << 5; // CC_WRITELOCKED in clockcache.c
+   timestamp    start        = platform_get_timestamp();
+   while (!(__atomic_load_n(&data->cc.entry[entry].status, __ATOMIC_SEQ_CST)
+            & write_locked)
+          && platform_timestamp_elapsed(start) < SEC_TO_NSEC(5))
+   {
+      platform_sleep_ns(USEC_TO_NSEC(50));
+   }
+   bool32          locked = (data->cc.entry[entry].status & write_locked) != 0;
+   platform_status rc =
+      cache_writeback_extent(cc, addr, PAGE_TYPE_MISC, &extent_req);
+   cache_writeback_status status = cache_writeback_get_status(cc, &extent_req);
+   release_write(data->io);
+   ASSERT_TRUE(SUCCESS(platform_thread_join(&thread)));
+   ASSERT_TRUE(locked);
+   ASSERT_TRUE(SUCCESS(rc));
+   ASSERT_EQUAL(CACHE_WRITEBACK_PENDING, status);
+   // Locking the page dirtied it again.
+   ASSERT_EQUAL(CACHE_WRITEBACK_REDIRTIED,
+                cache_wait_for_writeback(cc, &extent_req));
+   ASSERT_EQUAL(1, cache_count_dirty(cc));
+
+   page = test_cache_get_page(cc, addr, TRUE, PAGE_TYPE_MISC);
+   ASSERT_TRUE(cache_try_claim(cc, &page));
+   cache_lock(cc, &page);
+   rc = cache_writeback_extent(cc, addr, PAGE_TYPE_MISC, &extent_req);
+   cache_unlock(cc, &page);
+   cache_unclaim(cc, &page);
+   cache_unget(cc, &page);
+   ASSERT_TRUE(STATUS_IS_EQ(rc, STATUS_BUSY));
+   ASSERT_TRUE(
+      SUCCESS(cache_writeback_extent(cc, addr, PAGE_TYPE_MISC, &extent_req)));
+   ASSERT_EQUAL(CACHE_WRITEBACK_COMPLETE,
+                cache_wait_for_writeback(cc, &extent_req));
+   ASSERT_EQUAL(0, cache_count_dirty(cc));
+   cache_assert_free(cc);
+}
+
 #if SPLINTER_DEBUG
 /*
  * Writeback extends a write to the neighbors of a dirty page. It looks up a
  * neighbor's cache entry and then claims that entry, and in between, the
  * neighbor can be evicted and another page can take the entry. These tests
- * force that. No page may be lost, or written to another page's address.
+ * force that. Writeback must skip the neighbor, and leave the other page alone.
  */
 typedef enum neighbor_fate {
    NEIGHBOR_REPLACED, // evicted, and `other` has its entry
@@ -1245,6 +1381,7 @@ test_neighbor_race(struct CTEST_IMPL_DATA_SNAME(writeback_set) * data,
    }
    clock.before_writeback_claim = NULL;
    ASSERT_TRUE(race.done);
+   ASSERT_EQUAL(fate == NEIGHBOR_REMOVED ? 0 : 1, cache_count_dirty(cc));
 
    // A page stuck in writeback would still be dirty after this.
    cache_flush(cc);

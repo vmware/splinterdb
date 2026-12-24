@@ -1251,18 +1251,67 @@ clockcache_try_claim_writeback(clockcache *cc,
           || clockcache_try_retry_writeback(cc, entry_number);
 }
 
-/* Lets a test change what entry_number holds after we looked up addr. */
-static inline void
-clockcache_before_writeback_claim(clockcache *cc,
-                                  uint64      addr,
-                                  uint32      entry_number)
+/*
+ *----------------------------------------------------------------------
+ * clockcache_try_get_read_at
+ *
+ *      Finds the page at addr and tries to take a reference on it, without
+ *      waiting. Fills in *entry_number if the page is resident.
+ *
+ *      After we look up the page's entry, the page can be evicted and another
+ *      page can take the entry. The reference prevents that, so once we have
+ *      it, check that the entry still holds our page.
+ *
+ *      Returns GET_RC_SUCCESS with a reference, GET_RC_CONFLICT if the entry is
+ *      write-locked (it may hold another page by now), or GET_RC_EVICTED.
+ *----------------------------------------------------------------------
+ */
+static get_rc
+clockcache_try_get_read_at(clockcache *cc, uint64 addr, uint32 *entry_number)
 {
+   *entry_number = clockcache_lookup(cc, addr);
+   if (*entry_number == CC_UNMAPPED_ENTRY) {
+      return GET_RC_EVICTED;
+   }
 #if SPLINTER_DEBUG
    if (cc->before_writeback_claim != NULL) {
       cc->before_writeback_claim(
-         cc, addr, entry_number, cc->before_writeback_claim_arg);
+         cc, addr, *entry_number, cc->before_writeback_claim_arg);
    }
 #endif
+   get_rc rc = clockcache_try_get_read(cc, *entry_number, FALSE);
+   if (rc == GET_RC_SUCCESS
+       && clockcache_entry_addr(clockcache_get_entry(cc, *entry_number))
+             != addr)
+   {
+      clockcache_dec_ref(cc, *entry_number, platform_get_tid());
+      return GET_RC_EVICTED;
+   }
+   return rc;
+}
+
+/*
+ *----------------------------------------------------------------------
+ * clockcache_try_claim_neighbor
+ *
+ *      Claims the page at addr for writeback, as clockcache_try_claim_writeback
+ *      does, if that is possible right now. This is opportunistic, so skip the
+ *      page if it has been evicted. In particular, never claim another page
+ *      which has taken its entry: a claim cannot be retracted (see
+ *      clockcache_try_set_writeback), so we would have to write that page.
+ *----------------------------------------------------------------------
+ */
+static bool32
+clockcache_try_claim_neighbor(clockcache *cc, uint64 addr, bool32 with_access)
+{
+   uint32 entry_number;
+   if (clockcache_try_get_read_at(cc, addr, &entry_number) != GET_RC_SUCCESS) {
+      return FALSE;
+   }
+   bool32 claimed =
+      clockcache_try_claim_writeback(cc, entry_number, with_access);
+   clockcache_dec_ref(cc, entry_number, platform_get_tid());
+   return claimed;
 }
 
 struct async_io_state {
@@ -1405,94 +1454,6 @@ clockcache_write_callback(void *wbs)
 
 /*
  *----------------------------------------------------------------------
- * clockcache_issue_page_writeback --
- *
- *      Issues the write of one page whose writeback the caller has claimed,
- *      and returns without waiting for it to complete.
- *----------------------------------------------------------------------
- */
-static void
-clockcache_issue_page_writeback(clockcache *cc, uint32 entry_number)
-{
-   clockcache_entry *entry = clockcache_get_entry(cc, entry_number);
-   uint64            addr  = clockcache_entry_addr(entry);
-   const threadid    tid   = platform_get_tid();
-
-   debug_assert(clockcache_test_flag(cc, entry_number, CC_WRITEBACK));
-
-   if (cc->cfg->use_stats) {
-      cc->stats[tid].page_writes[entry->type]++;
-      cc->stats[tid].syncs_issued++;
-   }
-
-   async_io_state *state = clockcache_io_state_acquire(cc);
-   state->cc             = cc;
-   platform_status rc    = io_async_state_init_extent(state->iostate,
-                                                   cc->io,
-                                                   io_async_pwritev,
-                                                   addr,
-                                                   clockcache_write_callback,
-                                                   state);
-   if (!SUCCESS(rc)) {
-      platform_error_log("clockcache_issue_page_writeback: "
-                         "io_async_state_init failed for addr %lu, entry %u, "
-                         "type %u: %s\n",
-                         addr,
-                         entry_number,
-                         entry->type,
-                         platform_status_to_string(rc));
-   }
-   platform_assert_status_ok(rc);
-   rc = io_async_state_append_page(state->iostate, entry->page.data);
-   if (!SUCCESS(rc)) {
-      platform_error_log("clockcache_issue_page_writeback: "
-                         "io_async_state_append_page failed for addr %lu, "
-                         "entry %u, type %u: %s\n",
-                         addr,
-                         entry_number,
-                         entry->type,
-                         platform_status_to_string(rc));
-   }
-   platform_assert_status_ok(rc);
-   clockcache_write_callback(state);
-}
-
-/*
- *----------------------------------------------------------------------
- * clockcache_try_claim_writeback_at --
- *
- *      As clockcache_try_claim_writeback(), but claims the page at addr.
- *      Returns FALSE if that page is not resident.
- *
- *      Until we claim an entry, its page can be evicted and another page can
- *      take its place, so check which page we claimed. If it is not the one we
- *      looked up, we must still write it, because a claim cannot be retracted
- *      (see clockcache_try_set_writeback). It is no part of the caller's
- *      extent, so write it by itself.
- *----------------------------------------------------------------------
- */
-static bool32
-clockcache_try_claim_writeback_at(clockcache *cc,
-                                  uint64      addr,
-                                  bool32      with_access)
-{
-   uint32 entry_number = clockcache_lookup(cc, addr);
-   if (entry_number == CC_UNMAPPED_ENTRY) {
-      return FALSE;
-   }
-   clockcache_before_writeback_claim(cc, addr, entry_number);
-   if (!clockcache_try_claim_writeback(cc, entry_number, with_access)) {
-      return FALSE;
-   }
-   if (clockcache_entry_addr(clockcache_get_entry(cc, entry_number)) != addr) {
-      clockcache_issue_page_writeback(cc, entry_number);
-      return FALSE;
-   }
-   return TRUE;
-}
-
-/*
- *----------------------------------------------------------------------
  * clockcache_batch_start_writeback --
  *
  *      Iterates through all pages in the batch and issues writeback for any
@@ -1545,7 +1506,7 @@ clockcache_batch_start_writeback(clockcache *cc, uint64 batch, bool32 is_urgent)
             first_addr -= page_size;
          } while (
             allocator_config_pages_share_extent(allocator_cfg, first_addr, addr)
-            && clockcache_try_claim_writeback_at(cc, first_addr, is_urgent));
+            && clockcache_try_claim_neighbor(cc, first_addr, is_urgent));
          first_addr += page_size;
          end_addr = addr;
          // walk forwards through extent to find last cleanable entry
@@ -1553,7 +1514,7 @@ clockcache_batch_start_writeback(clockcache *cc, uint64 batch, bool32 is_urgent)
             end_addr += page_size;
          } while (
             allocator_config_pages_share_extent(allocator_cfg, end_addr, addr)
-            && clockcache_try_claim_writeback_at(cc, end_addr, is_urgent));
+            && clockcache_try_claim_neighbor(cc, end_addr, is_urgent));
 
          async_io_state *state = clockcache_io_state_acquire(cc);
 
@@ -3120,8 +3081,10 @@ clockcache_writeback_claim_page(clockcache *cc,
          return CC_WRITEBACK_INFLIGHT;
       }
       if (status & (CC_WRITELOCKED | CC_CLAIMED | CC_FREE | CC_LOADING)) {
-         // CC_FREE means that the page was evicted. That can happen only if our
-         // caller holds no reference to it, and then the caller must check.
+         debug_assert(!(status & (CC_FREE | CC_LOADING)),
+                      "writeback of a free or loading page: entry=%u status=%u",
+                      entry_number,
+                      status);
          return CC_WRITEBACK_UNAVAILABLE;
       }
 
@@ -3135,6 +3098,56 @@ clockcache_writeback_claim_page(clockcache *cc,
        * status the cascade forgot to handle.)
        */
    }
+}
+
+/*
+ *-----------------------------------------------------------------------------
+ * clockcache_writeback_claim_page_at --
+ *
+ *      As clockcache_writeback_claim_page(), for the page at addr, on which the
+ *      caller need not hold a reference. Fills in *entry_number if it claims
+ *      the page.
+ *
+ *      A page that is not resident needs no write: eviction cannot happen
+ *      before writeback completes (see clockcache_try_evict).
+ *-----------------------------------------------------------------------------
+ */
+static clockcache_writeback_claim
+clockcache_writeback_claim_page_at(clockcache *cc,
+                                   uint64      addr,
+                                   uint32     *entry_number,
+                                   uint64     *gen)
+{
+   *gen      = 0;
+   get_rc rc = clockcache_try_get_read_at(cc, addr, entry_number);
+   if (rc == GET_RC_SUCCESS) {
+      clockcache_writeback_claim claim =
+         clockcache_writeback_claim_page(cc, *entry_number, gen);
+      clockcache_dec_ref(cc, *entry_number, platform_get_tid());
+      return claim;
+   }
+   if (rc == GET_RC_EVICTED) {
+      return CC_WRITEBACK_NOT_NEEDED;
+   }
+
+   /*
+    * Write-locked, so we cannot claim it, but a write may already be in flight:
+    * a writer takes the lock and then waits for that (see
+    * clockcache_get_write). Read the address last. If it still matches, then
+    * the flags and the generation are our page's.
+    */
+   entry_status status = clockcache_get_status(cc, *entry_number);
+   uint64       cur    = clockcache_writeback_get_generation(cc, *entry_number);
+   if (clockcache_entry_addr(clockcache_get_entry(cc, *entry_number)) != addr
+       || (status & CC_CLEAN))
+   {
+      return CC_WRITEBACK_NOT_NEEDED;
+   }
+   if (status & CC_WRITEBACK) {
+      *gen = cur;
+      return CC_WRITEBACK_INFLIGHT;
+   }
+   return CC_WRITEBACK_UNAVAILABLE;
 }
 
 /*
@@ -3153,9 +3166,13 @@ clockcache_writeback_page(clockcache              *cc,
                           page_type                type,
                           cache_writeback_request *req)
 {
-   uint32 entry_number = clockcache_page_to_entry_number(cc, page);
+   uint32          entry_number = clockcache_page_to_entry_number(cc, page);
+   async_io_state *state;
+   uint64          addr = page_handle_addr(page);
+   const threadid  tid  = platform_get_tid();
+   platform_status status;
 
-   req->addr      = page_handle_addr(page);
+   req->addr      = addr;
    req->gen       = 0;
    req->is_extent = FALSE;
 
@@ -3166,16 +3183,45 @@ clockcache_writeback_page(clockcache              *cc,
          // anything.
          return STATUS_OK;
       case CC_WRITEBACK_UNAVAILABLE:
-         debug_assert(!clockcache_test_flag(cc, entry_number, CC_FREE),
-                      "writeback of a free page: entry=%u addr=%lu",
-                      entry_number,
-                      req->addr);
          return STATUS_BUSY;
       case CC_WRITEBACK_CLAIMED:
          break;
    }
 
-   clockcache_issue_page_writeback(cc, entry_number);
+   if (cc->cfg->use_stats) {
+      cc->stats[tid].page_writes[type]++;
+      cc->stats[tid].syncs_issued++;
+   }
+
+   state     = clockcache_io_state_acquire(cc);
+   state->cc = cc;
+   status    = io_async_state_init_extent(state->iostate,
+                                       cc->io,
+                                       io_async_pwritev,
+                                       addr,
+                                       clockcache_write_callback,
+                                       state);
+   if (!SUCCESS(status)) {
+      platform_error_log("clockcache_writeback_page: io_async_state_init "
+                         "failed for addr %lu, entry %u, type %u: %s\n",
+                         addr,
+                         entry_number,
+                         type,
+                         platform_status_to_string(status));
+   }
+   platform_assert_status_ok(status);
+   status = io_async_state_append_page(state->iostate, page_handle_data(page));
+   if (!SUCCESS(status)) {
+      platform_error_log("clockcache_writeback_page: "
+                         "io_async_state_append_page failed for addr %lu, "
+                         "entry %u, type %u: %s\n",
+                         addr,
+                         entry_number,
+                         type,
+                         platform_status_to_string(status));
+   }
+   platform_assert_status_ok(status);
+   clockcache_write_callback(state);
    return STATUS_OK;
 }
 
@@ -3218,29 +3264,11 @@ clockcache_writeback_extent(clockcache              *cc,
    req->is_extent = TRUE;
 
    for (i = 0; i < cc->cfg->pages_per_extent; i++) {
-      page_addr    = addr + clockcache_multiply_by_page_size(cc, i);
-      entry_number = clockcache_lookup(cc, page_addr);
+      page_addr = addr + clockcache_multiply_by_page_size(cc, i);
 
-      /*
-       * A page that is not resident needs no write: eviction cannot happen
-       * before writeback completes (see clockcache_try_evict).
-       */
-      uint64                     gen           = 0;
-      clockcache_writeback_claim claim         = CC_WRITEBACK_NOT_NEEDED;
-      bool32                     claimed_other = FALSE;
-      if (entry_number != CC_UNMAPPED_ENTRY) {
-         clockcache_before_writeback_claim(cc, page_addr, entry_number);
-         claim = clockcache_writeback_claim_page(cc, entry_number, &gen);
-         if (clockcache_entry_addr(clockcache_get_entry(cc, entry_number))
-             != page_addr)
-         {
-            // Our page was evicted after we looked it up, so it needs no write
-            // either. The claim was on whichever page has the entry now.
-            claimed_other = claim == CC_WRITEBACK_CLAIMED;
-            claim         = CC_WRITEBACK_NOT_NEEDED;
-            gen           = 0;
-         }
-      }
+      uint64                     gen;
+      clockcache_writeback_claim claim =
+         clockcache_writeback_claim_page_at(cc, page_addr, &entry_number, &gen);
       max_gen = MAX(max_gen, gen);
       if (claim == CC_WRITEBACK_UNAVAILABLE) {
          // No write will be issued for this page, so the extent will not be
@@ -3294,12 +3322,6 @@ clockcache_writeback_extent(clockcache              *cc,
          if (state != NULL) {
             clockcache_write_callback(state);
             state = NULL;
-         }
-         if (claimed_other) {
-            // A claim cannot be retracted, so write that page by itself. We
-            // issued our own run first, so that we never hold one I/O state
-            // while waiting for another.
-            clockcache_issue_page_writeback(cc, entry_number);
          }
       }
    }
