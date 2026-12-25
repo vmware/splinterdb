@@ -18,7 +18,7 @@
 #include "core.h"
 
 // External APIs provided -ONLY- for use as a testing hook.
-MAY_WAIT void
+MIGHT_WAIT void
 splinterdb_cache_flush(splinterdb *kvs);
 
 platform_heap_id

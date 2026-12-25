@@ -26,10 +26,10 @@ merge_can_prev(iterator *itor);
 bool32
 merge_can_next(iterator *itor);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 merge_next(iterator *itor);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 merge_prev(iterator *itor);
 
 static iterator_ops merge_ops = {
@@ -40,10 +40,10 @@ static iterator_ops merge_ops = {
    .prev     = merge_prev,
 };
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 merge_filtered_next(iterator *itor);
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 merge_filtered_prev(iterator *itor);
 
 static const iterator_ops merge_filtered_ops = {
@@ -181,7 +181,7 @@ bsearch_insert(register const ordered_iterator *key,
    return p - base0;
 }
 
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 set_curr_ordered_iterator(const data_config *cfg, ordered_iterator *itor)
 {
    iterator_curr(itor->itor, &itor->curr_key, &itor->curr_data);
@@ -223,7 +223,7 @@ debug_verify_sorted(debug_only merge_iterator *merge_itor,
 #endif
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 advance_and_resort_min_ritor(merge_iterator *merge_itor)
 {
    platform_status rc;
@@ -306,7 +306,7 @@ out:
  * In the case where the two minimum iterators of the merge iterator have equal
  * keys, resolve_equal_keys will merge the data as necessary
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 merge_resolve_equal_keys(merge_iterator *merge_itor)
 {
    debug_assert(merge_itor->ordered_iterators[0]->next_key_equal);
@@ -382,7 +382,7 @@ merge_resolve_equal_keys(merge_iterator *merge_itor)
  * return True if it discarded a MESSAGE_TYPE_DELETE message
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 merge_finalize_updates_and_discard_deletes(merge_iterator *merge_itor,
                                            bool32         *discarded)
 {
@@ -416,7 +416,7 @@ merge_finalize_updates_and_discard_deletes(merge_iterator *merge_itor,
    return STATUS_OK;
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 advance_one_loop(merge_iterator *merge_itor, bool32 *retry, bool32 filtered)
 {
    *retry = FALSE;
@@ -484,7 +484,7 @@ advance_one_loop(merge_iterator *merge_itor, bool32 *retry, bool32 filtered)
  *    4. Live iterators that have equal keys indicate so.
  *    5. The first key in the sorted order has all its iterators merged.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 setup_ordered_iterators(merge_iterator *merge_itor)
 {
    platform_status   rc = STATUS_OK;
@@ -701,7 +701,7 @@ merge_iterator_destroy(platform_heap_id hid, merge_iterator **merge_itor)
    return STATUS_OK;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 merge_step_in_direction(iterator *itor, bool32 forwards)
 {
    if (forwards && iterator_can_next(itor)) {
@@ -725,7 +725,7 @@ merge_step_in_direction(iterator *itor, bool32 forwards)
  *      0 if successful, error otherwise
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 merge_iterator_set_direction(merge_iterator *merge_itor, bool32 forwards)
 {
    debug_assert(merge_itor->forwards != forwards);
@@ -830,7 +830,7 @@ merge_curr(iterator *itor, key *curr_key, message *data)
    *data                      = merge_itor->curr_data;
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 merge_advance_helper(merge_iterator *merge_itor, bool32 filtered)
 {
    platform_status rc = STATUS_OK;

@@ -146,7 +146,7 @@ core_close_log_stream_if_enabled(core_handle            *spl,
  * Checkpoint record functions
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_checkpoint_capture_cut(core_handle    *spl,
                             trunk_snapshot *snapshot,
                             uint64         *first_unincorporated_generation)
@@ -220,7 +220,7 @@ core_superblock_restore_image(core_handle *spl, const superblock *saved)
  * image?  This recognizes a checkpoint that made all data durable before an
  * unmount's redundant publication encounters an I/O error.
  */
-MAY_WAIT static bool32
+MIGHT_WAIT static bool32
 core_current_root_matches_durable_record(core_handle *spl)
 {
    trunk_snapshot  snapshot;
@@ -278,7 +278,7 @@ core_current_root_matches_durable_record(core_handle *spl)
  * advance on its own (an empty generation retires without changing the root),
  * so the root address alone is not a "nothing to do" test.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_checkpoint_commit_current_root(core_handle *spl)
 {
    platform_status        rc;
@@ -489,7 +489,7 @@ typedef struct core_checkpoint_result {
  * interpreted; the remaining predicates are sampled together under the state
  * lock.
  */
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_checkpoint_fill_result(core_handle            *spl,
                             uint64                  ticket,
                             core_checkpoint_result *result)
@@ -541,7 +541,7 @@ core_saturating_add(uint64 lhs, uint64 rhs)
  * phase transition around this effect; this helper touches only the serialized
  * superblock image.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_checkpoint_publish_log_cut(core_handle *spl, superblock_log_head live)
 {
    platform_status rc = platform_mutex_lock(&spl->superblock_lock);
@@ -569,7 +569,7 @@ core_checkpoint_publish_log_cut(core_handle *spl, superblock_log_head live)
  * a synchronous caller requires one.  Allocation happens outside the state
  * lock and is revalidated before the pending log is installed.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_checkpoint_request(core_handle                 *spl,
                         core_checkpoint_request_mode mode,
                         uint64                       expected_ticket,
@@ -656,7 +656,7 @@ out:
  * Report a memtable rotation while the caller holds insert exclusion.  This is
  * the sole checkpoint function that swaps spl->log and it remains I/O-free.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_checkpoint_rotated_locked(core_handle            *spl,
                                uint64                  finalized_generation,
                                core_checkpoint_result *result)
@@ -691,7 +691,7 @@ core_checkpoint_rotated_locked(core_handle            *spl,
  * and task execution can synchronously re-enter through rotation and
  * incorporation.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_checkpoint_advance(core_handle *spl, core_checkpoint_result *result)
 {
    platform_status rc = STATUS_OK;
@@ -832,7 +832,7 @@ out:
  * this wait -- once the cut is published, either that sealed/live pair or a
  * later completed root is already a complete recovery route.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_checkpoint_wait_for_publication(core_handle *spl, uint64 target)
 {
    help_waiter waiter = CORE_CHECKPOINT_WAITER(spl);
@@ -866,7 +866,7 @@ core_checkpoint_wait_for_publication(core_handle *spl, uint64 target)
 }
 
 /* Cancel the still-pending checkpoint identified by ticket and epoch. */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_checkpoint_cancel_pending(core_handle            *spl,
                                uint64                  ticket,
                                uint64                  pending_epoch,
@@ -899,7 +899,7 @@ core_checkpoint_cancel_pending(core_handle            *spl,
 }
 
 /* Return one atomic semantic view of the requested checkpoint ticket. */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_checkpoint_observe(core_handle            *spl,
                         uint64                  ticket,
                         core_checkpoint_result *result)
@@ -913,7 +913,7 @@ core_checkpoint_observe(core_handle            *spl,
  * are reclaimed only when the caller has first removed their durable
  * reachability.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_checkpoint_cleanup_quiesced(core_handle            *spl,
                                  bool32                  reclaim_extents,
                                  core_checkpoint_result *result)
@@ -1001,7 +1001,7 @@ typedef struct core_automatic_checkpoint_force_context {
    uint64       pending_epoch;
 } core_automatic_checkpoint_force_context;
 
-MAY_WAIT static bool32
+MIGHT_WAIT static bool32
 core_automatic_checkpoint_rotation_due(void *arg)
 {
    core_automatic_checkpoint_force_context *ctxt = arg;
@@ -1023,7 +1023,7 @@ core_automatic_checkpoint_rotation_due(void *arg)
  * limit; sample that state once rather than running the general advance and
  * request machinery on every insert.
  */
-MAY_WAIT static bool32
+MIGHT_WAIT static bool32
 core_automatic_checkpoint_observe_pending(core_handle            *spl,
                                           core_checkpoint_result *result)
 {
@@ -1045,7 +1045,7 @@ core_automatic_checkpoint_observe_pending(core_handle            *spl,
    return TRUE;
 }
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_maybe_cut_oversized_log(core_handle *spl)
 {
    if (!__atomic_load_n(&spl->log_reached_threshold, __ATOMIC_RELAXED)) {
@@ -1112,7 +1112,7 @@ core_maybe_cut_oversized_log(core_handle *spl)
  * writer is using, or can newly enter, the old log -- making the subsequent
  * seal safe.
  */
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_rotate_log(void *arg, uint64 finalized_generation)
 {
    core_handle *spl = arg;
@@ -1190,7 +1190,7 @@ core_memtable_compacted_branch_root(core_handle *spl, uint64 generation)
    return cmt->branch.root_addr;
 }
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_memtable_release_compacted_branch(core_handle *spl, uint64 generation)
 {
    core_compacted_memtable *cmt = core_get_compacted_memtable(spl, generation);
@@ -1203,7 +1203,7 @@ core_memtable_release_compacted_branch(core_handle *spl, uint64 generation)
    cmt->branch.root_addr = 0;
 }
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_memtable_mark_incorporation_failed(core_handle    *spl,
                                         uint64          generation,
                                         platform_status status)
@@ -1222,14 +1222,14 @@ core_memtable_mark_incorporation_failed(core_handle    *spl,
    memtable_unblock_lookups(&spl->mt_ctxt);
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 core_memtable_inc_ref(core_handle *spl, uint64 root_addr)
 {
    return memtable_root_inc_ref(&spl->mt_ctxt, root_addr);
 }
 
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_memtable_dec_ref(core_handle *spl, uint64 root_addr)
 {
    memtable_root_dec_ref(&spl->mt_ctxt, root_addr);
@@ -1237,7 +1237,7 @@ core_memtable_dec_ref(core_handle *spl, uint64 root_addr)
 
 
 /* Wrappers for creating/destroying memtable btree iterators. */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_memtable_iterator_init(core_handle    *spl,
                             btree_iterator *itor,
                             uint64          root_addr)
@@ -1261,7 +1261,7 @@ core_memtable_iterator_deinit(btree_iterator *itor)
  * On success, returns the current memtable with the insert lock held. The
  * caller must release it with memtable_end_insert().
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_begin_memtable_insert(core_handle *spl, uint64 *generation, memtable **mt)
 {
    platform_status rc =
@@ -1287,7 +1287,7 @@ core_begin_memtable_insert(core_handle *spl, uint64 *generation, memtable **mt)
    return STATUS_OK;
 }
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_maybe_make_log_durable(core_handle *spl);
 
 typedef struct core_log_write_context {
@@ -1332,7 +1332,7 @@ core_log_write_reserve(void *arg)
  * so this is the only valid direction in which to combine independently
  * computed portions of a lookup.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_lookup_result_add_older(lookup_result       *result,
                              key                  tuple_key,
                              const lookup_result *older)
@@ -1355,7 +1355,7 @@ core_lookup_result_add_older(lookup_result       *result,
  * already accumulated the active memtable's previous message into old_result;
  * preactive_result contains every older message.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_insert_prepare(void *arg)
 {
    core_insert_callback_context *ctxt      = arg;
@@ -1437,7 +1437,7 @@ core_log_insert(core_handle            *spl,
  * On failure, leaves the original memtable available for reads and publishes
  * the error through the terminal incorporation-failure state.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_memtable_compact(core_handle *spl, uint64 generation, const threadid tid)
 {
    timestamp comp_start = platform_get_timestamp();
@@ -1533,7 +1533,7 @@ failed:
  * 2. memtable set to COMP after try_continue tries to set it to incorp
  *       should_wait will be set to generation, so try_start will incorp
  */
-MAY_WAIT static inline bool32
+MIGHT_WAIT static inline bool32
 core_try_start_incorporate(core_handle *spl, uint64 generation)
 {
    bool32 should_start = FALSE;
@@ -1554,7 +1554,7 @@ unlock_incorp_lock:
    return should_start;
 }
 
-MAY_WAIT static inline bool32
+MIGHT_WAIT static inline bool32
 core_try_continue_incorporate(core_handle *spl, uint64 next_generation)
 {
    bool32 should_continue = FALSE;
@@ -1575,7 +1575,7 @@ unlock_incorp_lock:
    return should_continue;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_memtable_incorporate(core_handle   *spl,
                           uint64         generation,
                           const threadid tid)
@@ -1695,7 +1695,7 @@ core_memtable_incorporate(core_handle   *spl,
  * context of the foreground thread.  If background threads are enabled, this
  * function is called in the context of the memtable worker thread.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_memtable_flush_internal(core_handle *spl, uint64 generation)
 {
    const threadid tid = platform_get_tid();
@@ -1723,7 +1723,7 @@ out:
    return STATUS_OK;
 }
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_memtable_flush_internal_virtual(task *arg)
 {
    core_memtable_args *mt_args = container_of(arg, core_memtable_args, tsk);
@@ -1739,7 +1739,7 @@ core_memtable_flush_internal_virtual(task *arg)
  * Function to trigger a memtable incorporation. Called in the context of
  * the foreground doing insertions.
  */
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_memtable_flush(core_handle *spl, uint64 generation)
 {
    core_compacted_memtable *cmt = core_get_compacted_memtable(spl, generation);
@@ -1752,7 +1752,7 @@ core_memtable_flush(core_handle *spl, uint64 generation)
                 FALSE);
 }
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_memtable_flush_virtual(void *arg, uint64 generation)
 {
    core_handle *spl = arg;
@@ -1802,7 +1802,7 @@ core_memtable_root_addr_for_lookup(core_handle *spl,
  * Post-conditions:
  *    if *found, the data can be found in `data`.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_memtable_lookup(core_handle   *spl,
                      uint64         generation,
                      key            target,
@@ -1832,7 +1832,7 @@ core_memtable_lookup(core_handle   *spl,
                                  NULL);
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_lookup_memtables_locked(core_handle   *spl,
                              uint64         mt_gen_start,
                              key            target,
@@ -1857,7 +1857,7 @@ core_lookup_memtables_locked(core_handle   *spl,
    return STATUS_OK;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_lookup_from_memtable_generation_locked(core_handle   *spl,
                                             uint64         mt_gen_start,
                                             key            target,
@@ -1910,7 +1910,7 @@ core_btree_iterator_init_async_callback(void *arg)
    __atomic_store_n(&ctxt->ready, TRUE, __ATOMIC_RELEASE);
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_start_btree_iterator_init_async(
    core_handle                            *spl,
    core_btree_iterator_init_async_context *ctxt,
@@ -1956,7 +1956,7 @@ core_start_btree_iterator_init_async(
    return STATUS_OK;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_drain_btree_iterator_init_async(
    cache                                  *cc,
    core_btree_iterator_init_async_context *ctxt,
@@ -2012,15 +2012,15 @@ core_drain_btree_iterator_init_async(
  *      core_iterator
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_range_iterator_curr(iterator *itor, key *curr_key, message *data);
 static bool32
 core_range_iterator_can_prev(iterator *itor);
 static bool32
 core_range_iterator_can_next(iterator *itor);
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_range_iterator_next(iterator *itor);
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_range_iterator_prev(iterator *itor);
 void
 core_range_iterator_deinit(core_range_iterator *range_itor);
@@ -2033,7 +2033,7 @@ const static iterator_ops core_range_iterator_ops = {
    .prev     = core_range_iterator_prev,
 };
 
-MAY_WAIT static inline bool32
+MIGHT_WAIT static inline bool32
 core_range_iterator_has_next_leaf(core_range_iterator *range_itor)
 {
    key    local_max_key = key_buffer_key(&range_itor->local_max_key);
@@ -2053,7 +2053,7 @@ struct core_range_filter {
    routing_filter_query     query;
 };
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_range_iterator_span_deinit(core_range_iterator *range_itor);
 
 /* A span owns branch references and positioning buffers. The filter belongs to
@@ -2089,7 +2089,7 @@ core_range_iterator_key_matches(void *context, key tuple_key)
    return filter->predicate(filter->context, key_slice(tuple_key));
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_range_iterator_init_span(core_handle         *spl,
                               core_range_iterator *range_itor,
                               comparison           min_key_comparison,
@@ -2698,7 +2698,7 @@ core_range_iterator_deinit(core_range_iterator *range_itor)
  * protected by the lookup lock until its root or the trunk root has been
  * incref'd.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_fetch_and_update_first_pass(core_handle   *spl,
                                  key            tuple_key,
                                  lookup_result *base_result,
@@ -2723,7 +2723,7 @@ typedef struct core_catch_up_ref {
    page_type type;
 } core_catch_up_ref;
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_catch_up_dec_ref(core_handle *spl, const core_catch_up_ref *ref)
 {
    if (ref->type == PAGE_TYPE_BRANCH) {
@@ -2749,7 +2749,7 @@ core_catch_up_dec_ref(core_handle *spl, const core_catch_up_ref *ref)
  * Precondition: the caller holds the insert lock.
  * Postcondition: this function has released the insert lock on every return.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_fetch_and_update_catch_up(core_handle         *spl,
                                key                  tuple_key,
                                uint64               catch_up_boundary,
@@ -3315,7 +3315,7 @@ core_destroy_stats(core_handle *spl)
  */
 
 /* Defined below.  Recovery uses it to fold replayed records into the tree. */
-MAY_WAIT static bool32
+MIGHT_WAIT static bool32
 core_quiesce(core_handle *spl);
 
 /*
@@ -3323,7 +3323,7 @@ core_quiesce(core_handle *spl);
  * normal mount and by recovery, which drops them and brings them back up over
  * the root it publishes.  On failure nothing is left initialized.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_open_contexts(core_handle *spl, uint64 root_addr, uint64 resume_generation)
 {
    platform_status rc =
@@ -3369,7 +3369,7 @@ core_open_contexts(core_handle *spl, uint64 root_addr, uint64 resume_generation)
    return STATUS_OK;
 }
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_close_contexts(core_handle *spl)
 {
    platform_status trunk_rc = trunk_context_deinit(&spl->trunk_context);
@@ -3387,7 +3387,7 @@ core_close_contexts(core_handle *spl)
  * streams the record names are counted too, along with the blobs their
  * replayable records point at.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_rebuild_allocations(core_handle                  *spl,
                          const superblock_tree_record *rec,
                          bool32                        include_logs,
@@ -3450,7 +3450,7 @@ core_rebuild_allocations(core_handle                  *spl,
  * the records of a truncated stream are a valid prefix on their own, but
  * anything written after it would be applied on top of a gap.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_replay_log(core_handle *spl,
                 log_head     head,
                 uint64       first_unincorporated_generation,
@@ -3527,7 +3527,7 @@ core_replay_log(core_handle *spl,
  * session's live log has NOT been cut yet: replay must not write the records it
  * is reading back out, and the new log must be allocated from the second map.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_recover_replay(core_handle                  *spl,
                     const superblock_tree_record *rec,
                     const uint64                  first_invalid_group[2])
@@ -3984,7 +3984,7 @@ core_have_unincorporated_memtables(core_handle *spl)
  * reference is gone.  Use core_have_unincorporated_memtables() to look without
  * touching anything.
  */
-MAY_WAIT static bool32
+MIGHT_WAIT static bool32
 core_report_unincorporated_memtables(core_handle *spl)
 {
    bool32 found_unincorporated = FALSE;
@@ -4120,7 +4120,7 @@ typedef struct core_checkpoint_rotation_context {
 } core_checkpoint_rotation_context;
 
 /* Called with memtable inserts excluded by memtable_force_rotation_if(). */
-MAY_WAIT static bool32
+MIGHT_WAIT static bool32
 core_checkpoint_rotation_still_needed(void *arg)
 {
    core_checkpoint_rotation_context *ctxt = arg;
@@ -4143,7 +4143,7 @@ core_checkpoint_rotation_still_needed(void *arg)
  * every slot at or above that frontier is still unretired and therefore
  * cannot be recycled.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_checkpoint_target_status(core_handle *spl,
                               uint64       target,
                               bool32      *incorporated)
@@ -4174,7 +4174,7 @@ core_checkpoint_target_status(core_handle *spl,
    return rc;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_checkpoint_from_generation(core_handle *spl,
                                 uint64       target,
                                 uint64       rotation_timeout_ns)
@@ -4313,7 +4313,7 @@ typedef struct core_durable_barrier_state {
 
 /* Capture the cut while the caller still owns the core's operation lifetime.
  * No page graduation, device I/O, or task dispatch happens on this path. */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_durable_barrier_begin(core_durable_barrier_state *state)
 {
    core_handle *spl = state->spl;
@@ -4363,7 +4363,7 @@ end_insert_epoch:
    return rc;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_durable_barrier_finish(core_durable_barrier_state *state)
 {
    core_handle *spl = state->spl;
@@ -4396,7 +4396,7 @@ core_durable_barrier(core_handle *spl)
 /* A checkpoint/publication wait may pump the normal queue. Defer another
  * barrier reached by that pump instead of building a chain of blocking waits
  * on this thread's stack. Independent workers may still finish concurrently. */
-MAY_WAIT static void
+MIGHT_WAIT static void
 core_durable_barrier_task(task *work)
 {
    core_durable_barrier_state *state = (core_durable_barrier_state *)work;
@@ -4421,7 +4421,7 @@ core_durable_barrier_task(task *work)
    platform_free(state->spl->heap_id, state);
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 core_durable_barrier_async_internal(core_handle             *spl,
                                     splinterdb_notification *notification,
                                     bool32                   automatic)

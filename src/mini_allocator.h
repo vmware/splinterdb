@@ -65,7 +65,7 @@ typedef struct mini_allocator {
  * the caller still owns that allocation and must discard/free it. Finalizing
  * with mini_release() drops unused reserves, not this external reference;
  * mini_dec_ref() consumes it once the owner is finished. */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 mini_init(mini_allocator *mini,
           cache          *cc,
           uint64          meta_head,
@@ -74,7 +74,7 @@ mini_init(mini_allocator *mini,
           page_type       type,
           uint64         *next_addr);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 mini_init_with_types(mini_allocator  *mini,
                      cache           *cc,
                      uint64           meta_head,
@@ -83,10 +83,10 @@ mini_init_with_types(mini_allocator  *mini,
                      page_type        meta_type,
                      const page_type *types,
                      uint64          *next_addr);
-MAY_WAIT void
+MIGHT_WAIT void
 mini_release(mini_allocator *mini);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 mini_alloc_bytes(mini_allocator *mini,
                  uint64          batch,
                  uint64          num_bytes,
@@ -98,26 +98,26 @@ mini_alloc_bytes(mini_allocator *mini,
 void
 mini_alloc_bytes_finish(mini_allocator *mini, uint64 batch);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 mini_alloc_page(mini_allocator *mini,
                 uint64          batch,
                 uint64         *addr,
                 uint64         *next_extent);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 mini_alloc_extent(mini_allocator *mini,
                   uint64          batch,
                   uint64         *addr,
                   uint64         *next_extent);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 mini_attach_extent(mini_allocator *mini, uint64 batch, uint64 addr);
 
 /* Transfer one already-owned blob subtree reference to this container.
  * Failure leaves ownership with the caller. Charges all referenced extents,
  * including shared descendants, without walking the subtree. The caller
  * supplies the charge from the descriptor via blob_root_num_extents(). */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 mini_adopt_blob_ref(mini_allocator *mini,
                     uint64          batch,
                     blob_ref        ref,
@@ -126,9 +126,9 @@ mini_adopt_blob_ref(mini_allocator *mini,
 uint64
 mini_next_addr(mini_allocator *mini, uint64 batch);
 
-MAY_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
 mini_inc_ref(cache *cc, uint64 meta_head);
-MAY_WAIT refcount
+MIGHT_WAIT refcount
 mini_dec_ref(cache *cc, uint64 meta_head, page_type type);
 
 void
@@ -137,7 +137,7 @@ mini_block_dec_ref(cache *cc, uint64 meta_head);
 void
 mini_unblock_dec_ref(cache *cc, uint64 meta_head);
 
-MAY_WAIT void
+MIGHT_WAIT void
 mini_prefetch(cache *cc, page_type type, uint64 meta_head);
 
 /*
@@ -162,7 +162,7 @@ mini_prefetch(cache *cc, page_type type, uint64 meta_head);
  *     mini_init() adopts the caller's fresh allocation. Later holders add one
  *     reference each without enumerating the interior again.
  */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 mini_recover_references(cache *cc, uint64 meta_head, page_type type);
 
 /*
@@ -201,7 +201,7 @@ typedef enum mini_meta_cursor_status {
 // Non-blocking: returns MINI_META_CURSOR_WOULD_BLOCK (and issues a prefetch for
 // it) if meta_addr is not yet resident. On MINI_META_CURSOR_ENTRY, curr is
 // valid. Asserts if target_extent_addr is not listed on meta_addr.
-MAY_WAIT mini_meta_cursor_status
+MIGHT_WAIT mini_meta_cursor_status
 mini_meta_cursor_init(mini_meta_cursor *cursor,
                       cache            *cc,
                       page_type         meta_type,
@@ -224,24 +224,24 @@ mini_meta_cursor_curr(mini_meta_cursor *cursor,
 // Move to the next extent entry in allocation order. Non-blocking: returns
 // MINI_META_CURSOR_WOULD_BLOCK (and issues a prefetch for it) if the next meta
 // page is not yet resident. END and WOULD_BLOCK leave curr unchanged.
-MAY_WAIT mini_meta_cursor_status
+MIGHT_WAIT mini_meta_cursor_status
 mini_meta_cursor_next(mini_meta_cursor *cursor);
 
 // Move to the previous extent entry in allocation order. Non-blocking: returns
 // MINI_META_CURSOR_WOULD_BLOCK (and issues a prefetch for it) if the previous
 // meta page is not yet resident. END and WOULD_BLOCK leave curr unchanged.
-MAY_WAIT mini_meta_cursor_status
+MIGHT_WAIT mini_meta_cursor_status
 mini_meta_cursor_prev(mini_meta_cursor *cursor);
 
 /* Return total bytes allocated by the mini_allocator, including space used by
  * the mini_allocator itself.*/
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 mini_space_use_bytes(cache    *cc,
                      uint64    meta_head,
                      page_type type,
                      uint64   *bytes);
 
-MAY_WAIT void
+MIGHT_WAIT void
 mini_print(cache *cc, uint64 meta_head, page_type type);
 
 static inline uint64

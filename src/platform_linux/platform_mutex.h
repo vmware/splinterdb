@@ -23,7 +23,7 @@ platform_mutex_init(platform_mutex    *mu,
 platform_status
 platform_mutex_destroy(platform_mutex *mu);
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 platform_mutex_lock(platform_mutex *lock)
 {
    might_yield();

@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "may_wait.h"
+#include "might_wait.h"
 #include "platform_assert.h"
 #include "platform_status.h"
 #include <pthread.h>
@@ -16,7 +16,7 @@ typedef struct platform_condvar {
 platform_status
 platform_condvar_init(platform_condvar *cv, bool32 process_shared);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 platform_condvar_wait(platform_condvar *cv);
 
 // After initialization, locking and notification must succeed. A caller
@@ -27,7 +27,7 @@ platform_condvar_signal(platform_condvar *cv);
 void
 platform_condvar_broadcast(platform_condvar *cv);
 
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 platform_condvar_lock(platform_condvar *cv)
 {
    int rc = pthread_mutex_lock(&cv->lock);

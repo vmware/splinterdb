@@ -37,10 +37,10 @@ if [ "${1:-""}" = "fixall" ]; then
 fi
 
 # Clang does not warn if
-# - only a function's definition is marked MAY_WAIT, and not the declaration
+# - only a function's definition is marked MIGHT_WAIT, and not the declaration
 #   that its callers see;
 # - a marked function is stored in a member of an _ops struct which is not
-#   marked CALL_MAY_WAIT.
+#   marked CALL_MIGHT_WAIT.
 # Either way, the callers compile without the mark. See docs/waiting.md.
 check_wait_marks() {
    awk '
@@ -50,19 +50,19 @@ check_wait_marks() {
          if (previous ~ /(^| )static /) {
             name = FILENAME ":" name
          }
-         marked = previous ~ /^MAY_WAIT /
+         marked = previous ~ /^MIGHT_WAIT /
          if (!(name in first)) {
             first[name] = FILENAME ":" FNR
             first_marked[name] = marked
          } else if (marked && !first_marked[name]) {
-            print first[name] ": needs MAY_WAIT, like " FILENAME ":" FNR
+            print first[name] ": needs MIGHT_WAIT, like " FILENAME ":" FNR
             missing = 1
          }
       }
       /^typedef struct [a-z_0-9]*_ops [{]$/ { ops = $3 }
       /^[a-z].*_ops [a-z_0-9]* = [{]$/ { ops = $(NF - 3) }
       /^}/ { ops = "" }
-      ops != "" && $1 == "CALL_MAY_WAIT" {
+      ops != "" && $1 == "CALL_MIGHT_WAIT" {
          member_marked[ops "." substr($3, 1, length($3) - 1)] = 1
       }
       ops != "" && $1 ~ /^[.]/ && $2 == "=" {
@@ -71,8 +71,8 @@ check_wait_marks() {
          sub(/,$/, "", name)
          if ((first_marked[name] || first_marked[FILENAME ":" name]) &&
              !member_marked[member]) {
-            print FILENAME ":" FNR ": " name " may wait, so " member \
-                  " needs CALL_MAY_WAIT"
+            print FILENAME ":" FNR ": " name " might wait, so " member \
+                  " needs CALL_MIGHT_WAIT"
             missing = 1
          }
       }
@@ -82,7 +82,7 @@ check_wait_marks() {
 }
 
 if ! check_wait_marks; then
-   echo "Mark each function which may wait. See docs/waiting.md."
+   echo "Mark each function which might wait. See docs/waiting.md."
    exit 1
 fi
 

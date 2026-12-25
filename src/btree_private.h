@@ -187,7 +187,7 @@ typedef struct leaf_incorporate_spec {
 } leaf_incorporate_spec;
 
 /* Borrowed inputs must remain valid through this call and not alias spec. */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_create_leaf_incorporate_spec(const btree_config    *cfg,
                                    cache                 *cc,
                                    mini_allocator        *mini,
@@ -255,7 +255,7 @@ btree_defragment_index(const btree_config *cfg, // IN
 uint64
 btree_defragmented_index_bytes(const btree_config *cfg, const btree_hdr *hdr);
 
-MAY_WAIT int64
+MIGHT_WAIT int64
 btree_find_pivot(const btree_config *cfg,
                  const btree_hdr    *hdr,
                  key                 target,
@@ -594,7 +594,7 @@ btree_compare_prefix(const btree_config *cfg, const btree_hdr *hdr, key target)
    return key_length(target) < hdr->prefix_length ? -1 : 0;
 }
 
-MAY_WAIT static inline int
+MIGHT_WAIT static inline int
 btree_compare_leaf_key(const btree_config *cfg,
                        const btree_hdr    *hdr,
                        key                 target,

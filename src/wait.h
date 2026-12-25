@@ -51,7 +51,7 @@
 
 #pragma once
 
-#include "may_wait.h"
+#include "might_wait.h"
 #include "platform_assert.h"
 #include "platform_coop_sim.h"
 #include "platform_sleep.h"
@@ -101,7 +101,7 @@ wait_note_acquired(wait_resource resource);
 void
 wait_note_released(wait_resource resource);
 
-MAY_WAIT void
+MIGHT_WAIT void
 wait_assert_allowed(wait_level level, const char *func, int line);
 
 #else
@@ -116,7 +116,7 @@ wait_note_released(wait_resource UNUSED_PARAM(resource))
 {
 }
 
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 wait_assert_allowed(wait_level  UNUSED_PARAM(level),
                     const char *UNUSED_PARAM(func),
                     int         UNUSED_PARAM(line))
@@ -216,7 +216,7 @@ spin_wait(void)
 }
 END_RAW_WAITS
 
-MAY_WAIT void
+MIGHT_WAIT void
 yield_wait(yield_waiter *waiter);
 
 /*
@@ -224,18 +224,18 @@ yield_wait(yield_waiter *waiter);
  * Returns FALSE, without waiting, once the waiter has waited max_waits times.
  * The caller must then release what it holds and start over.
  */
-MAY_WAIT __attribute__((warn_unused_result)) bool32
+MIGHT_WAIT __attribute__((warn_unused_result)) bool32
 yield_wait_bounded(yield_waiter *waiter, uint64 max_waits);
 
-MAY_WAIT void
+MIGHT_WAIT void
 io_wait(io_waiter *waiter);
 
 /* Defined in task.c. Runs a queued task if there is one. */
-MAY_WAIT void
+MIGHT_WAIT void
 help_wait(help_waiter *waiter);
 
 /* For implementing waits: the backoff which ends each of them. */
-MAY_WAIT void
+MIGHT_WAIT void
 wait_backoff(wait_state *state, wait_level level);
 
 /* For implementing waits: a wait which made progress is not stuck. */
@@ -251,5 +251,5 @@ wait_note_progress(wait_state *UNUSED_PARAM(state))
  * Give other threads a turn between steps of a long job. This is not a wait:
  * the caller has work to do, and is only being fair.
  */
-MAY_WAIT void
+MIGHT_WAIT void
 yield_turn(void);

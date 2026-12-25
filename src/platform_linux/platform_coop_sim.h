@@ -11,7 +11,7 @@
 #pragma once
 
 #include "splinterdb/platform_linux/public_platform.h"
-#include "may_wait.h"
+#include "might_wait.h"
 
 #ifndef PLATFORM_COOP_SIM
 #   define PLATFORM_COOP_SIM 0
@@ -20,11 +20,11 @@
 #if PLATFORM_COOP_SIM
 
 /* Let the other threads which are ready to run take a turn. */
-MAY_WAIT void
+MIGHT_WAIT void
 platform_coop_yield(void);
 
 /* When COOP_SIM_SEED is set, yields at random. */
-MAY_WAIT void
+MIGHT_WAIT void
 platform_coop_maybe_yield(void);
 
 /* TRUE if only waiting threads may reap I/O completions. */

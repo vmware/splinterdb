@@ -109,7 +109,7 @@ task_tracker_notify_all(task_tracker_list *completed)
  * Background task management
  ****************************************/
 
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 task_group_lock(task_group *group)
 {
    platform_condvar_lock(&group->cv);
@@ -156,7 +156,7 @@ task_group_get_next_task(task_group *group)
  * Do not need to hold lock on the group. (And advisably should not
  * hold lock on group for performance reasons.)
  */
-MAY_WAIT static void
+MIGHT_WAIT static void
 task_group_run_task(task_group *group, task *assigned_task, bool32 foreground)
 {
    const threadid tid = platform_get_tid();
@@ -201,7 +201,7 @@ task_group_run_task(task_group *group, task *assigned_task, bool32 foreground)
  * We sit in an endless-loop looking for work to do and execute the tasks
  * enqueued.
  */
-MAY_WAIT static void
+MIGHT_WAIT static void
 task_worker_thread(void *arg)
 {
    task_group *group = (task_group *)arg;
@@ -233,7 +233,7 @@ task_worker_thread(void *arg)
 /*
  * Function to terminate all background threads and clean up.
  */
-MAY_WAIT static void
+MIGHT_WAIT static void
 task_group_stop_and_wait_for_threads(task_group *group)
 {
    task_group_lock(group);
@@ -258,14 +258,14 @@ task_group_stop_and_wait_for_threads(task_group *group)
    }
 }
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 task_group_deinit(task_group *group)
 {
    task_group_stop_and_wait_for_threads(group);
    platform_condvar_destroy(&group->cv);
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 task_group_init(task_group  *group,
                 task_system *ts,
                 bool32       use_stats,
@@ -355,7 +355,7 @@ task_enqueue(task_system *ts,
  * queue_scale_percent of the number of background threads for that
  * group.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 task_group_perform_one(task_group *group, uint64 queue_scale_percent)
 {
    /* We do the queue size comparison in this round-about way to avoid

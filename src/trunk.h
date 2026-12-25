@@ -239,7 +239,7 @@ trunk_config_init(trunk_config         *config,
  * snapshot again. A null snapshot (root_addr == 0) starts an empty trunk with
  * no root, as for a freshly formatted table.
  */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 trunk_context_init(trunk_context      *context,
                    const trunk_config *cfg,
                    platform_heap_id    hid,
@@ -252,12 +252,12 @@ trunk_context_init(trunk_context      *context,
  * Release the context and report any incomplete allocator-reference cleanup
  * observed either here or by earlier deferred tree GC.
  */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 trunk_context_deinit(trunk_context *context);
 
 /* Capture an owned reference to the current COW root without reading it.
  * Failure leaves snapshot empty and does not change the root's ownership. */
-MAY_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
 trunk_snapshot_create(trunk_context *context, trunk_snapshot *snapshot);
 
 /*
@@ -268,7 +268,7 @@ trunk_snapshot_create(trunk_context *context, trunk_snapshot *snapshot);
  * null root_addr (0) produces a null snapshot without touching the allocator.
  * Failure leaves snapshot empty and does not change the caller's ownership.
  */
-MAY_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
 trunk_snapshot_create_from_addr(allocator      *al,
                                 uint64          root_addr,
                                 trunk_snapshot *snapshot);
@@ -279,7 +279,7 @@ trunk_snapshot_create_from_addr(allocator      *al,
  * accounting may conservatively retain references and must be rebuilt before
  * it is persisted.
  */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 trunk_snapshot_release(trunk_context *context, trunk_snapshot *snapshot);
 
 /*
@@ -295,7 +295,7 @@ trunk_snapshot_release(trunk_context *context, trunk_snapshot *snapshot);
  * (trunk_snapshot_create_from_addr) ends up exactly where a clean mount's
  * loaded map would have put it.
  */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 trunk_recover_allocations(const trunk_config *cfg,
                           cache              *cc,
                           platform_heap_id    hid,
@@ -307,23 +307,23 @@ trunk_recover_allocations(const trunk_config *cfg,
 
 // Build a new trunk with the branch incorporated.  The new trunk is not yet
 // visible to queriers.
-MAY_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
 trunk_incorporate_prepare(trunk_context *context, uint64 branch);
 
 // Must be called iff trunk_incorporate_prepare returned SUCCESS
 // This switches to the new trunk with the new branch incorporated.
 // This is the only step that must be done atomically with removing the
 // incorporated branch from the queue of memtables.
-MAY_WAIT void
+MIGHT_WAIT void
 trunk_incorporate_commit(trunk_context *context);
 
 // This must be called iff trunk_incorporate_prepare returned SUCCESS
 // This must be called after trunk_incorporate_commit.
 // This cleans up the old trunk and enqueues background rebalancing jobs.
-MAY_WAIT void
+MIGHT_WAIT void
 trunk_incorporate_cleanup(trunk_context *context);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 trunk_optimize(trunk_context                  *context,
                key                             minkey,
                key                             maxkey,
@@ -335,17 +335,17 @@ trunk_optimize(trunk_context                  *context,
  * Queries
  ********************************/
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 trunk_init_root_handle(trunk_context            *context,
                        trunk_ondisk_node_handle *handle);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 trunk_get_height(trunk_context *context, uint64 *height);
 
 void
 trunk_ondisk_node_handle_deinit(trunk_ondisk_node_handle *handle);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 trunk_merge_lookup(trunk_context            *context,
                    trunk_ondisk_node_handle *handle,
                    key                       tgt,
@@ -360,7 +360,7 @@ typedef struct trunk_branch_info {
 
 // On failure, releases every reference acquired by this call and restores
 // *num_branches. Entries in the caller's original prefix are never modified.
-MAY_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
 trunk_collect_branches(const trunk_context            *context,
                        const trunk_ondisk_node_handle *handle,
                        key                             tgt,
@@ -424,18 +424,18 @@ DEFINE_ASYNC_STATE(trunk_merge_lookup_async_state, 4,
  )
 // clang-format on
 
-MAY_WAIT async_status
+MIGHT_WAIT async_status
 trunk_merge_lookup_async(trunk_merge_lookup_async_state *state);
 
 /**********************************
  * Statistics
  **********************************/
 
-MAY_WAIT void
+MIGHT_WAIT void
 trunk_print_insertion_stats(platform_log_handle *log_handle,
                             trunk_context       *context);
 
-MAY_WAIT void
+MIGHT_WAIT void
 trunk_print_space_use(platform_log_handle *log_handle, trunk_context *context);
 
 void

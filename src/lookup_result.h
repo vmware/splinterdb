@@ -77,7 +77,7 @@ lookup_result_set_data_config(lookup_result     *result,
    result->data_cfg = data_cfg;
 }
 
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 lookup_result_deinit(lookup_result *result)
 {
    ondisk_ref_deinit(&result->blob_ref);
@@ -90,7 +90,7 @@ lookup_result_is_existence(const lookup_result *result)
    return (result->flags & SPLINTERDB_LOOKUP_MIGHT_EXIST) != 0;
 }
 
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 lookup_result_reset(lookup_result *result)
 {
    ondisk_ref_deinit(&result->blob_ref);
@@ -119,7 +119,7 @@ lookup_result_found(const lookup_result *result)
    return type != MESSAGE_TYPE_INVALID;
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 lookup_result_update(lookup_result    *result,
                      key               found_key,
                      message           msg,
@@ -159,7 +159,7 @@ lookup_result_update(lookup_result    *result,
    return rc == 0 ? STATUS_OK : STATUS_NO_MEMORY;
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 lookup_result_ensure_materialized(lookup_result *result)
 {
    platform_status rc = merge_accumulator_ensure_materialized(&result->value);
@@ -179,7 +179,7 @@ lookup_result_should_continue(const lookup_result *result)
    return !merge_accumulator_is_definitive(&result->value);
 }
 
-MAY_WAIT static inline bool32
+MIGHT_WAIT static inline bool32
 lookup_result_note_filter_hit(lookup_result *result)
 {
    if (lookup_result_is_existence(result)) {
@@ -191,7 +191,7 @@ lookup_result_note_filter_hit(lookup_result *result)
    return lookup_result_should_continue(result);
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 lookup_result_finalize(lookup_result *result, key query_key)
 {
    if (!lookup_result_is_existence(result)

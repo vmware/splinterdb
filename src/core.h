@@ -333,20 +333,20 @@ typedef struct core_range_iterator {
  *----------------------------------------------------------------------
  */
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 core_insert(core_handle   *spl,
             key            tuple_key,
             message        data,
             lookup_result *old_result);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 core_optimize(core_handle                    *spl,
               key                             minkey,
               key                             maxkey,
               bool32                          full_leaf_compactions,
               struct splinterdb_notification *notification);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 core_lookup(core_handle *spl, key target, lookup_result *result);
 
 static inline bool32
@@ -367,7 +367,7 @@ DEFINE_ASYNC_STATE(core_lookup_async_state, 1,
    local, trunk_merge_lookup_async_state, trunk_node_state)
 // clang-format on
 
-MAY_WAIT async_status
+MIGHT_WAIT async_status
 core_lookup_async(core_lookup_async_state *state);
 
 typedef struct core_range_iterator_init_options {
@@ -384,15 +384,15 @@ typedef struct core_range_iterator_init_options {
    key                      routing_filter_key; // default: NULL_KEY
 } core_range_iterator_init_options;
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 core_range_iterator_init(core_handle                            *spl,
                          core_range_iterator                    *range_itor,
                          const core_range_iterator_init_options *options);
-MAY_WAIT void
+MIGHT_WAIT void
 core_range_iterator_deinit(core_range_iterator *range_itor);
 
 typedef void (*tuple_function)(key tuple_key, message value, void *arg);
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 core_apply_to_range(core_handle   *spl,
                     key            start_key,
                     uint64         num_tuples,
@@ -400,7 +400,7 @@ core_apply_to_range(core_handle   *spl,
                     void          *arg);
 
 /* Format the disk and mount the database */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 core_mkfs(core_handle      *spl,
           core_config      *cfg,
           allocator        *al,
@@ -410,7 +410,7 @@ core_mkfs(core_handle      *spl,
           allocator_root_id id,
           platform_heap_id  hid);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 core_mount(core_handle      *spl,
            core_config      *cfg,
            allocator        *al,
@@ -434,7 +434,7 @@ core_mount(core_handle      *spl,
  * force it immediately.  Beware that polling a quiescent database forces a
  * rotation per call.  See core.c for the full contract.
  */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 core_checkpoint(core_handle *spl, uint64 rotation_timeout_ns);
 
 /*
@@ -442,12 +442,12 @@ core_checkpoint(core_handle *spl, uint64 rotation_timeout_ns);
  * loss.  Writers run concurrently with the in-memory log-group cut, page
  * graduation, writeback, and the device barrier.
  */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 core_durable_barrier(core_handle *spl);
 
 /* Take the durability cut now and enqueue the slow wait. Close drains the
  * task before releasing the core. A failed launch leaves notification idle. */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 core_durable_barrier_async(core_handle                    *spl,
                            struct splinterdb_notification *notification);
 
@@ -476,20 +476,20 @@ core_durable_barrier_async(core_handle                    *spl,
  * not be guaranteed.  Whether the next mount needs log replay or an allocator
  * rebuild is deliberately not part of this return value.
  */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 core_unmount(core_handle *spl, bool32 force);
 
 /* Unmount the database and erase it from the disk */
-MAY_WAIT void
+MIGHT_WAIT void
 core_destroy(core_handle *spl);
 
-MAY_WAIT void
+MIGHT_WAIT void
 core_perform_tasks(core_handle *spl);
 
-MAY_WAIT void
+MIGHT_WAIT void
 core_print_insertion_stats(platform_log_handle *log_handle, core_handle *spl);
 
-MAY_WAIT void
+MIGHT_WAIT void
 core_print_lookup_stats(platform_log_handle *log_handle, core_handle *spl);
 
 void
@@ -498,17 +498,17 @@ core_reset_stats(core_handle *spl);
 void
 core_print_super_block(platform_log_handle *log_handle, core_handle *spl);
 
-MAY_WAIT void
+MIGHT_WAIT void
 core_print_lookup(core_handle         *spl,
                   key                  target,
                   platform_log_handle *log_handle);
 void
 core_print_extent_counts(platform_log_handle *log_handle, core_handle *spl);
 
-MAY_WAIT void
+MIGHT_WAIT void
 core_print_space_use(platform_log_handle *log_handle, core_handle *spl);
 
-MAY_WAIT static inline int
+MIGHT_WAIT static inline int
 core_key_compare(core_handle *spl, key key1, key key2)
 {
    return btree_key_compare(spl->cfg.btree_cfg, key1, key2);
@@ -520,7 +520,7 @@ core_key_to_string(core_handle *spl, key key_to_print, char str[static 128])
    btree_key_to_string(spl->cfg.btree_cfg, key_to_print, str);
 }
 
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 core_message_to_string(core_handle *spl, message msg, char str[static 128])
 {
    btree_message_to_string(spl->cfg.btree_cfg, msg, str);

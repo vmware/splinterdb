@@ -94,7 +94,7 @@ static const btree_pivot_stats BTREE_PIVOT_STATS_UNKNOWN = {
    BTREE_UNKNOWN_COUNTER};
 
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_blob_ref_init(ondisk_ref         *ref,
                     cache              *cc,
                     const btree_config *cfg,
@@ -521,7 +521,7 @@ btree_find_pivot(const btree_config *cfg,
 /*
  * The C code below is a translation of the same Dafny implementation as above.
  */
-MAY_WAIT static inline int64
+MIGHT_WAIT static inline int64
 btree_find_tuple(const btree_config *cfg,
                  const btree_hdr    *hdr,
                  key                 target,
@@ -569,7 +569,7 @@ btree_find_tuple(const btree_config *cfg,
  * - incorporate_tuple() is a convenience wrapper.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_find_pivot_checked(const btree_config *,
                          const btree_hdr *,
                          const key *,
@@ -577,14 +577,14 @@ btree_find_pivot_checked(const btree_config *,
                          int64 *,
                          const index_entry **);
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_find_pivot_mutable(const btree_config *,
                          const btree_hdr *,
                          const key *,
                          bool32 *,
                          int64 *,
                          const index_entry **);
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_find_tuple_checked(const btree_config *,
                          const btree_hdr *,
                          key,
@@ -592,7 +592,7 @@ btree_find_tuple_checked(const btree_config *,
                          int64 *,
                          const leaf_entry **);
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_find_tuple_mutable(const btree_config *,
                          const btree_hdr *,
                          key,
@@ -600,7 +600,7 @@ btree_find_tuple_mutable(const btree_config *,
                          int64 *,
                          const leaf_entry **);
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_merge_tuples(const btree_config *cfg,
                    key                 tuple_key,
                    message             old_data,
@@ -632,7 +632,7 @@ spec_message(const leaf_incorporate_spec *spec)
    }
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_record_old_result(const btree_config          *cfg,
                         cache                       *cc,
                         uint64                       root_addr,
@@ -669,7 +669,7 @@ btree_record_old_result(const btree_config          *cfg,
    return rc;
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_insert_invoke_callback(btree_insert_results *results)
 {
    /*
@@ -1251,7 +1251,7 @@ btree_truncate_index(const btree_config *cfg, // IN
  *      more nodes available for the given height.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_alloc(cache          *cc,
             mini_allocator *mini,
             uint64          height,
@@ -1283,7 +1283,7 @@ btree_alloc(cache          *cc,
  *      Gets the node with appropriate lock or releases the lock.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_node_get(cache              *cc,
                const btree_config *cfg,
                btree_node         *node,
@@ -1601,7 +1601,7 @@ btree_read_leaf_entry(cache              *cc,
    return STATUS_OK;
 }
 
-MAY_WAIT static __attribute__((noinline)) platform_status
+MIGHT_WAIT static __attribute__((noinline)) platform_status
 btree_compare_blob_leaf_key(const btree_config *cfg,
                             const btree_hdr    *hdr,
                             key                 target,
@@ -1617,7 +1617,7 @@ btree_compare_blob_leaf_key(const btree_config *cfg,
    return btree_key_compare_checked(cfg, target, stored, cmp);
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_compare_leaf_key_checked(const btree_config *cfg,
                                const btree_hdr    *hdr,
                                key                 target,
@@ -1631,7 +1631,7 @@ btree_compare_leaf_key_checked(const btree_config *cfg,
    return STATUS_OK;
 }
 
-MAY_WAIT static inline __attribute__((always_inline)) platform_status
+MIGHT_WAIT static inline __attribute__((always_inline)) platform_status
 btree_find_pivot_impl(const btree_config *cfg,
                       const btree_hdr    *hdr,
                       key                 target,
@@ -1711,7 +1711,7 @@ btree_find_pivot_impl(const btree_config *cfg,
 
 /* The caller initializes *found and selects callback semantics once for the
  * leaf. Persisted entries are validated before invoking the user comparator. */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_find_tuple_callback_checked(const btree_config *cfg,
                                   const btree_hdr    *hdr,
                                   key                 target,
@@ -1775,7 +1775,7 @@ btree_find_tuple_callback_checked(const btree_config *cfg,
    return STATUS_OK;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_find_tuple_impl(const btree_config *cfg,
                       const btree_hdr    *hdr,
                       key                 target,
@@ -1860,7 +1860,7 @@ btree_find_tuple_impl(const btree_config *cfg,
 
 /* Compile separate lexical/callback and checked/mutable search loops.
  * Mixing their temporaries penalizes the ordinary callback path. */
-MAY_WAIT static __attribute__((noinline)) platform_status
+MIGHT_WAIT static __attribute__((noinline)) platform_status
 btree_find_pivot_lexical_checked(const btree_config *cfg,
                                  const btree_hdr    *hdr,
                                  const key          *target,
@@ -1872,7 +1872,7 @@ btree_find_pivot_lexical_checked(const btree_config *cfg,
       cfg, hdr, *target, found, idx_out, entry_out, TRUE, TRUE);
 }
 
-MAY_WAIT static __attribute__((noinline)) platform_status
+MIGHT_WAIT static __attribute__((noinline)) platform_status
 btree_find_pivot_callback_checked(const btree_config *cfg,
                                   const btree_hdr    *hdr,
                                   const key          *target,
@@ -1884,7 +1884,7 @@ btree_find_pivot_callback_checked(const btree_config *cfg,
       cfg, hdr, *target, found, idx_out, entry_out, TRUE, FALSE);
 }
 
-MAY_WAIT static __attribute__((noinline)) platform_status
+MIGHT_WAIT static __attribute__((noinline)) platform_status
 btree_find_pivot_lexical_mutable(const btree_config *cfg,
                                  const btree_hdr    *hdr,
                                  const key          *target_ptr,
@@ -1896,7 +1896,7 @@ btree_find_pivot_lexical_mutable(const btree_config *cfg,
       cfg, hdr, *target_ptr, found, idx_out, entry_out, FALSE, TRUE);
 }
 
-MAY_WAIT static __attribute__((noinline)) platform_status
+MIGHT_WAIT static __attribute__((noinline)) platform_status
 btree_find_pivot_callback_mutable(const btree_config *cfg,
                                   const btree_hdr    *hdr,
                                   const key          *target_ptr,
@@ -1977,7 +1977,7 @@ btree_find_tuple_mutable(const btree_config *cfg,
 }
 
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_node_get_checked(cache              *cc,
                        const btree_config *cfg,
                        btree_node         *node,
@@ -2021,7 +2021,7 @@ btree_node_claim(cache              *cc,  // IN
    return cache_try_claim(cc, &node->page);
 }
 
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 btree_node_lock(cache              *cc,  // IN
                 const btree_config *cfg, // IN
                 btree_node         *node)        // IN
@@ -2251,13 +2251,13 @@ btree_get_root_height(cache              *cc,
    return STATUS_OK;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_blob_ref_inc(const ondisk_ref *ref)
 {
    return mini_inc_ref(ref->cc, ref->addr);
 }
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 btree_blob_ref_dec(const ondisk_ref *ref)
 {
    mini_dec_ref(ref->cc, ref->addr, ref->type);
@@ -2321,7 +2321,7 @@ btree_blob_ref_init(ondisk_ref         *ref,
  *
  * This function violates our locking rules. See comment at top of file.
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_split_child_leaf(cache                 *cc,
                        const btree_config    *cfg,
                        mini_allocator        *mini,
@@ -2475,7 +2475,7 @@ release_claims:
  * - all nodes fully unlocked
  * - retry_claim distinguishes a lost sibling claim from a callback error
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_defragment_or_split_child_leaf(cache              *cc,
                                      const btree_config *cfg,
                                      mini_allocator     *mini,
@@ -2546,7 +2546,7 @@ btree_defragment_or_split_child_leaf(cache              *cc,
  * - all other nodes unlocked
  * ----------------------------------------------------------------------------
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_split_child_index(cache              *cc,
                         const btree_config *cfg,
                         mini_allocator     *mini,
@@ -2639,7 +2639,7 @@ btree_split_child_index(cache              *cc,
  * - all other nodes unlocked
  * ----------------------------------------------------------------------------
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_defragment_or_split_child_index(cache              *cc,
                                       const btree_config *cfg,
                                       mini_allocator     *mini,
@@ -2758,7 +2758,7 @@ accumulate_node_ranks(cache              *cc,
  * - root is locked
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_grow_root(cache              *cc,   // IN
                 const btree_config *cfg,  // IN
                 mini_allocator     *mini, // IN/OUT
@@ -2803,7 +2803,7 @@ btree_grow_root(cache              *cc,   // IN
 /* Borrow the wrapper's key/message objects through mutation search and leaf
  * incorporation. The wrapper owns them (and any encoded-key buffer) until this
  * call returns; intermediate aggregate copies are unnecessary. */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_insert_encoded(cache                *cc,            // IN
                      const btree_config   *cfg,           // IN
                      platform_heap_id      heap_id,       // IN
@@ -3248,7 +3248,7 @@ btree_insert(cache                *cc,        // IN
  *      btree_lookup_async_with_ref too.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_lookup_node_internal(cache              *cc,             // IN
                            const btree_config *cfg,            // IN
                            uint64              root_addr,      // IN
@@ -3353,7 +3353,7 @@ btree_lookup_node_internal(cache              *cc,             // IN
    return STATUS_OK;
 }
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_lookup_node(cache              *cc,             // IN
                   const btree_config *cfg,            // IN
                   uint64              root_addr,      // IN
@@ -3395,7 +3395,7 @@ btree_lookup_node(cache              *cc,             // IN
  * - state->h: the height of the current node
  * - state->child_node: the child node
  */
-MAY_WAIT static inline async_status
+MIGHT_WAIT static inline async_status
 btree_lookup_node_async(btree_lookup_async_state *state, uint64 depth)
 {
    async_begin(state, depth);
@@ -3564,7 +3564,7 @@ btree_lookup_node_async(btree_lookup_async_state *state, uint64 depth)
  * - state->h: the height of the current node
  * - state->child_node: the child node
  */
-MAY_WAIT static inline async_status
+MIGHT_WAIT static inline async_status
 btree_lookup_with_ref_async(btree_lookup_async_state *state, uint64 depth)
 {
    async_begin(state, depth);
@@ -3616,7 +3616,7 @@ btree_lookup_with_ref_async(btree_lookup_async_state *state, uint64 depth)
 }
 
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_lookup_with_ref(cache              *cc,        // IN
                       const btree_config *cfg,       // IN
                       uint64              root_addr, // IN
@@ -3860,7 +3860,7 @@ btree_iterator_curr_is_copy(btree_iterator *itor)
 
 // helper function to find a key within a btree node
 // at a height specified by the iterator
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 find_key_in_node(btree_iterator *itor,
                  btree_hdr      *hdr,
                  key             target,
@@ -3974,7 +3974,7 @@ btree_iterator_prepare_decode(btree_iterator *itor, uint64 key_length)
 
 /* Compare target with a node key without reconstructing compressed keys.
  * Branch entries retain the same validation as reads of full keys. */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_iterator_compare_node_key(btree_iterator *itor,
                                 btree_hdr      *hdr,
                                 uint64          idx,
@@ -4014,7 +4014,7 @@ btree_iterator_compare_node_key(btree_iterator *itor,
  * endpoint lookup is needed. A split after copying may move max_key to a new
  * leaf that the copy's old next pointer deliberately skips.
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_iterator_set_copy_bounds(btree_iterator *itor)
 {
    itor->end_addr      = itor->curr.addr;
@@ -4049,7 +4049,7 @@ btree_iterator_set_copy_bounds(btree_iterator *itor)
    return rc;
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_iterator_copy_curr_if_needed(btree_iterator *itor)
 {
    if (!itor->copy_nodes || page_handle_is_null(&itor->curr.page)) {
@@ -4073,7 +4073,7 @@ btree_iterator_release_curr(btree_iterator *itor)
    }
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_iterator_get_curr_addr(btree_iterator *itor, uint64 addr)
 {
    itor->curr.addr = addr;
@@ -4106,7 +4106,7 @@ btree_iterator_check_branch_page_no(btree_iterator *itor,
    return STATUS_OK;
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_iterator_curr_live_prev_addr(btree_iterator *itor, uint64 *prev_addr)
 {
    if (!btree_iterator_curr_is_copy(itor)) {
@@ -4135,7 +4135,7 @@ btree_iterator_curr_live_prev_addr(btree_iterator *itor, uint64 *prev_addr)
    return STATUS_OK;
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_iterator_end_key_beyond_curr(btree_iterator *itor, bool32 *result)
 {
    debug_assert(itor->curr.addr == itor->end_addr);
@@ -4199,7 +4199,7 @@ btree_iterator_set_end_addr(btree_iterator *itor, uint64 addr)
    return STATUS_OK;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_iterator_find_end_addr(btree_iterator *itor)
 {
    if (btree_iterator_defer_unbounded_branch_end(itor)) {
@@ -4229,7 +4229,7 @@ btree_iterator_find_end_addr(btree_iterator *itor)
    return btree_iterator_set_end_addr(itor, end.addr);
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_iterator_set_end_idx(btree_iterator *itor)
 {
    debug_assert(itor->curr.addr == itor->end_addr);
@@ -4261,7 +4261,7 @@ btree_iterator_set_end_idx(btree_iterator *itor)
  * that can change the current page or range position calls this before
  * returning success.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_iterator_prepare_end_idx(btree_iterator *itor)
 {
    if (btree_iterator_defer_unbounded_branch_end(itor)) {
@@ -4354,7 +4354,7 @@ btree_iterator_decode_current(btree_iterator *itor, const leaf_entry *entry)
    return rc;
 }
 
-MAY_WAIT static __attribute__((noinline)) platform_status
+MIGHT_WAIT static __attribute__((noinline)) platform_status
 btree_iterator_materialize_key(btree_iterator *itor, const leaf_entry *entry)
 {
    platform_status rc = btree_iterator_ensure_prefix_state(itor);
@@ -4372,7 +4372,7 @@ btree_iterator_materialize_key(btree_iterator *itor, const leaf_entry *entry)
       itor->cfg, stored, &itor->prefix_state->materialized_key);
 }
 
-MAY_WAIT static __attribute__((noinline)) platform_status
+MIGHT_WAIT static __attribute__((noinline)) platform_status
 btree_iterator_check_index_current(btree_iterator *itor)
 {
    const index_entry *entry;
@@ -4400,7 +4400,7 @@ btree_iterator_check_index_current(btree_iterator *itor)
  * GCC can move the entire check out of next()/prev(), adding a call per tuple
  * on uncompressed leaves as well.
  */
-MAY_WAIT static inline __attribute__((always_inline)) platform_status
+MIGHT_WAIT static inline __attribute__((always_inline)) platform_status
 btree_iterator_check_current(btree_iterator *itor)
 {
    itor->validated_entry = NULL;
@@ -4466,7 +4466,7 @@ btree_iterator_curr_index(btree_iterator *itor, key *curr_key, message *data)
       slice_create(sizeof(itor->pivot_data), &itor->pivot_data));
 }
 
-MAY_WAIT void
+MIGHT_WAIT void
 btree_iterator_curr(iterator *base_itor, key *curr_key, message *data)
 {
    debug_assert(base_itor != NULL);
@@ -4518,7 +4518,7 @@ btree_iterator_curr(iterator *base_itor, key *curr_key, message *data)
    }
 }
 
-MAY_WAIT static async_status
+MIGHT_WAIT static async_status
 btree_iterator_find_end_addr_async(btree_iterator_async_state *state,
                                    uint64                      depth)
 {
@@ -4561,7 +4561,7 @@ btree_iterator_find_end_addr_async(btree_iterator_async_state *state,
       btree_iterator_set_end_addr(state->itor, state->lookup_state.node.addr));
 }
 
-MAY_WAIT static async_status
+MIGHT_WAIT static async_status
 btree_iterator_prepare_end_idx_async(btree_iterator_async_state *state,
                                      uint64                      depth)
 {
@@ -4632,7 +4632,7 @@ btree_extent_base_addr(cache *cc, uint64 addr)
    return allocator_config_extent_base_addr(allocator_get_config(al), addr);
 }
 
-MAY_WAIT static inline mini_meta_cursor_status
+MIGHT_WAIT static inline mini_meta_cursor_status
 btree_prefetch_cursor_step(btree_prefetch_cursor *pf,
                            uint64                *extent_addr,
                            uint64                *batch,
@@ -4656,7 +4656,7 @@ btree_prefetch_cursor_step(btree_prefetch_cursor *pf,
  * resident yet, fill stops early (a single-page prefetch was issued) and
  * resumes later.
  */
-MAY_WAIT static void
+MIGHT_WAIT static void
 btree_prefetch_cursor_fill(btree_iterator *itor)
 {
    btree_prefetch_cursor *pf = &itor->prefetch;
@@ -4701,7 +4701,7 @@ btree_prefetch_cursor_fill(btree_iterator *itor)
  * starts by moving in the scan direction, so the current extent is not
  * prefetched. Returns TRUE iff the cursor just became ACTIVE.
  */
-MAY_WAIT static bool32
+MIGHT_WAIT static bool32
 btree_prefetch_cursor_pump(btree_iterator *itor)
 {
    btree_prefetch_cursor *pf = &itor->prefetch;
@@ -4739,7 +4739,7 @@ btree_prefetch_cursor_pump(btree_iterator *itor)
  * ACTIVE: account for the consumed extent, ramp the depth toward the configured
  * cap, and refill the lookahead window.
  */
-MAY_WAIT static void
+MIGHT_WAIT static void
 btree_prefetch_cursor_on_boundary(btree_iterator *itor)
 {
    btree_prefetch_cursor *pf = &itor->prefetch;
@@ -4767,7 +4767,7 @@ btree_iterator_prefetch_enabled(btree_iterator *itor)
  * already resident. Leaves the deep cursor DISABLED when deep prefetch does not
  * apply; the header extent links may still prefetch one extent.
  */
-MAY_WAIT static void
+MIGHT_WAIT static void
 btree_prefetch_cursor_start(btree_iterator *itor, bool32 going_forward)
 {
    btree_prefetch_cursor *pf = &itor->prefetch;
@@ -4813,7 +4813,7 @@ btree_prefetch_cursor_deinit(btree_iterator *itor)
  * after a crossing or direction restart, when the adjacent extent link is
  * useful and not just a duplicate prefetch for the current extent.
  */
-MAY_WAIT static void
+MIGHT_WAIT static void
 btree_iterator_prefetch_on_advance(btree_iterator *itor,
                                    uint64          last_addr,
                                    bool32          going_forward)
@@ -4874,7 +4874,7 @@ btree_iterator_prefetch_on_advance(btree_iterator *itor,
  * boundary page in the new direction, it is immediately restarted there;
  * otherwise it remains dormant until that boundary is reached.
  */
-MAY_WAIT static void
+MIGHT_WAIT static void
 btree_iterator_maybe_start_prefetch(btree_iterator *itor, bool32 going_forward)
 {
    btree_prefetch_cursor *pf = &itor->prefetch;
@@ -4930,7 +4930,7 @@ btree_iterator_maybe_start_prefetch(btree_iterator *itor, bool32 going_forward)
  * haven't reached the end of the iterator.
  * ----------------------------------------------------------------------------
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_iterator_next_leaf(btree_iterator *itor)
 {
    uint64 last_addr        = itor->curr.addr;
@@ -4964,7 +4964,7 @@ btree_iterator_next_leaf(btree_iterator *itor)
    return STATUS_OK;
 }
 
-MAY_WAIT static async_status
+MIGHT_WAIT static async_status
 btree_iterator_next_leaf_async(btree_iterator_async_state *state, uint64 depth)
 {
    async_begin(state, depth);
@@ -5043,7 +5043,7 @@ btree_iterator_next_leaf_async(btree_iterator_async_state *state, uint64 depth)
  * Move to the previous leaf when we've reached the beginning of one leaf.
  * ----------------------------------------------------------------------------
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_iterator_prev_leaf(btree_iterator *itor)
 {
    const btree_config *cfg = itor->cfg;
@@ -5142,7 +5142,7 @@ btree_iterator_prev_leaf(btree_iterator *itor)
    return STATUS_OK;
 }
 
-MAY_WAIT static async_status
+MIGHT_WAIT static async_status
 btree_iterator_prev_leaf_async(btree_iterator_async_state *state, uint64 depth)
 {
    async_begin(state, depth);
@@ -5349,7 +5349,7 @@ btree_iterator_prev_leaf_async(btree_iterator_async_state *state, uint64 depth)
    async_return(state);
 }
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_iterator_next(iterator *base_itor)
 {
    debug_assert(base_itor != NULL);
@@ -5381,7 +5381,7 @@ btree_iterator_next(iterator *base_itor)
    return btree_iterator_check_current(itor);
 }
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_iterator_prev(iterator *base_itor)
 {
    debug_assert(base_itor != NULL);
@@ -5425,7 +5425,7 @@ btree_iterator_bound_idx(btree_iterator *itor, comparison position_rule)
    }
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_iterator_move_leaf_if_needed(btree_iterator *itor)
 {
    if (itor->idx == btree_num_entries(itor->curr.hdr)
@@ -5446,7 +5446,7 @@ btree_iterator_move_leaf_if_needed(btree_iterator *itor)
    return STATUS_OK;
 }
 
-MAY_WAIT static inline async_status
+MIGHT_WAIT static inline async_status
 btree_iterator_move_leaf_if_needed_async(btree_iterator_async_state *state,
                                          uint64                      depth)
 {
@@ -5471,7 +5471,7 @@ btree_iterator_move_leaf_if_needed_async(btree_iterator_async_state *state,
    async_return(state);
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 find_btree_node_and_get_idx_bounds(btree_iterator *itor,
                                    key             target,
                                    comparison      position_rule)
@@ -5552,7 +5552,7 @@ find_btree_node_and_get_idx_bounds(btree_iterator *itor,
    return btree_iterator_check_current(itor);
 }
 
-MAY_WAIT static inline async_status
+MIGHT_WAIT static inline async_status
 find_btree_node_and_get_idx_bounds_async(btree_iterator_async_state *state,
                                          uint64                      depth)
 {
@@ -5648,7 +5648,7 @@ find_btree_node_and_get_idx_bounds_async(btree_iterator_async_state *state,
  * seek_type defines where the iterator is positioned relative to the target
  * key.
  */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_iterator_seek(iterator *base_itor, comparison seek_type, key seek_key)
 {
    debug_assert(base_itor != NULL);
@@ -5722,7 +5722,7 @@ btree_iterator_seek(iterator *base_itor, comparison seek_type, key seek_key)
    return STATUS_OK;
 }
 
-MAY_WAIT void
+MIGHT_WAIT void
 btree_iterator_print(iterator *itor)
 {
    debug_assert(itor != NULL);
@@ -5761,7 +5761,7 @@ const static iterator_ops btree_iterator_ops = {
  *    min_key and max_key need to be valid until iterator deinitialized
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_iterator_init_common(cache              *cc,
                            const btree_config *cfg,
                            btree_iterator     *itor,
@@ -5958,7 +5958,7 @@ btree_pack_node_init_hdr(const btree_config *cfg, btree_hdr *hdr, uint8 height)
    hdr->height = height;
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_pack_setup_start(btree_pack_req *req)
 {
    req->height = 0;
@@ -6005,7 +6005,7 @@ btree_pack_get_current_node_stats(btree_pack_req *req, uint64 height)
    return &req->edge_stats[height][req->num_edges[height] - 1];
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_pack_create_next_node(btree_pack_req *req,
                             uint64          height,
                             key             pivot,
@@ -6014,7 +6014,7 @@ btree_pack_create_next_node(btree_pack_req *req,
 /*
  * Add the specified node to its parent. Creates a parent if necessary.
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_pack_link_node(btree_pack_req *req, uint64 height, uint64 offset)
 {
    if (height >= BTREE_MAX_HEIGHT - 1) {
@@ -6075,7 +6075,7 @@ btree_pack_link_node(btree_pack_req *req, uint64 height, uint64 offset)
    return STATUS_OK;
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_pack_link_extent(btree_pack_req *req,
                        uint64          height,
                        bool32          last_extent_in_level,
@@ -6256,7 +6256,7 @@ btree_pack_append_leaf(btree_pack_req *req,
    return btree_set_leaf_entry(req->cfg, hdr, hdr->num_entries, suffix, *msg);
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_pack_loop(btree_pack_req *req,       // IN/OUT
                 key             tuple_key, // IN
                 message         msg)               // IN
@@ -6365,7 +6365,7 @@ btree_pack_loop(btree_pack_req *req,       // IN/OUT
 }
 
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_pack_post_loop(btree_pack_req *req, key last_key)
 {
    cache              *cc  = req->cc;
@@ -6423,7 +6423,7 @@ btree_pack_can_fit_tuple(btree_pack_req *req, key tuple_key, message data)
    return req->max_tuples == 0 || req->num_tuples < req->max_tuples;
 }
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 btree_pack_abort(btree_pack_req *req)
 {
    platform_assert(req->height < BTREE_MAX_HEIGHT);
@@ -6511,7 +6511,7 @@ btree_pack(btree_pack_req *req)
  * Returns the number of kv pairs (k,v ) w/ k < key.  Also returns
  * the total size of all such keys and messages.
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_get_rank(cache              *cc,
                const btree_config *cfg,
                uint64              root_addr,
@@ -6774,7 +6774,7 @@ btree_print_index_node(platform_log_handle *log_handle,
    return STATUS_OK;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_print_leaf_entry(platform_log_handle *log_handle,
                        const btree_config  *cfg,
                        cache               *cc,
@@ -6798,7 +6798,7 @@ btree_print_leaf_entry(platform_log_handle *log_handle,
    return STATUS_OK;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_print_leaf_node(platform_log_handle *log_handle,
                       const btree_config  *cfg,
                       cache               *cc,
@@ -6869,7 +6869,7 @@ btree_print_leaf_node(platform_log_handle *log_handle,
  *      Prints out the contents of the node/tree.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 btree_diagnostic_node_get(cache              *cc,
                           const btree_config *cfg,
                           btree_node         *node,
@@ -6956,7 +6956,7 @@ btree_read_index_entry_for_type(cache              *cc,
    return STATUS_OK;
 }
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 btree_print_subtree_at_height(platform_log_handle *log_handle,
                               cache               *cc,
                               btree_config        *cfg,
@@ -7024,7 +7024,7 @@ btree_print_subtree_at_height(platform_log_handle *log_handle,
    btree_node_unget(cc, cfg, &node);
 }
 
-MAY_WAIT void
+MIGHT_WAIT void
 btree_print_subtree(platform_log_handle *log_handle,
                     cache               *cc,
                     btree_config        *cfg,
@@ -7099,7 +7099,7 @@ btree_space_use_bytes(cache              *cc,
    return mini_space_use_bytes(cc, meta_head, type, bytes);
 }
 
-MAY_WAIT bool32
+MIGHT_WAIT bool32
 btree_verify_node(cache        *cc,
                   btree_config *cfg,
                   uint64        addr,

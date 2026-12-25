@@ -144,21 +144,21 @@ all_zero(const uint8 *bytes, uint64 length)
 }
 
 typedef struct disk_reader {
-   const disk_geometry                    *geometry;
-   rc_allocator_disk_layout                layout;
-   rc_allocator_disk_summary               summary;
-   CALL_MAY_WAIT rc_allocator_disk_read_fn read_fn;
-   rc_allocator_disk_chain_fn              chain_fn;
-   void                                   *context;
-   uint8                                  *node;
-   uint8                                  *page;
-   XXH3_state_t                            chain_hash;
-   uint64                                  next_node;
-   uint64                                  nodes_read;
-   uint64                                  node_records;
-   uint64                                  record_index;
-   uint64                                  records_read;
-   uint64                                  previous_extent;
+   const disk_geometry                      *geometry;
+   rc_allocator_disk_layout                  layout;
+   rc_allocator_disk_summary                 summary;
+   CALL_MIGHT_WAIT rc_allocator_disk_read_fn read_fn;
+   rc_allocator_disk_chain_fn                chain_fn;
+   void                                     *context;
+   uint8                                    *node;
+   uint8                                    *page;
+   XXH3_state_t                              chain_hash;
+   uint64                                    next_node;
+   uint64                                    nodes_read;
+   uint64                                    node_records;
+   uint64                                    record_index;
+   uint64                                    records_read;
+   uint64                                    previous_extent;
 } disk_reader;
 
 static bool32
@@ -171,7 +171,7 @@ valid_node_addr(const disk_reader *reader, uint64 addr)
 
 /* Read just the containing tag page; the stream checksum is checked separately
  * when the main ordered tag scan reaches this page. */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 check_node_tag(disk_reader *reader, uint64 addr)
 {
    const disk_geometry *geometry = reader->geometry;
@@ -190,7 +190,7 @@ check_node_tag(disk_reader *reader, uint64 addr)
    return tag == AL_ONE_REF ? STATUS_OK : STATUS_INVALID_STATE;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 read_node(disk_reader *reader)
 {
    const disk_geometry *geometry = reader->geometry;
@@ -246,7 +246,7 @@ read_node(disk_reader *reader)
    return STATUS_OK;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 next_record(disk_reader *reader, uint64 expected_extent, refcount *value)
 {
    if (reader->records_read == reader->summary.overflow_records) {

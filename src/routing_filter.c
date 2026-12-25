@@ -265,7 +265,7 @@ routing_filter_max_fingerprints_for_filter(cache_config         *cache_cfg,
    return routing_filter_max_fingerprints(cache_cfg, &cfg);
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 routing_get_header(cache                *cc,
                    const routing_config *cfg,
                    uint64                filter_addr,
@@ -1075,7 +1075,7 @@ cleanup:
    return rc;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 routing_filter_prefetch(cache                *cc,
                         const routing_config *cfg,
                         routing_filter       *filter,
@@ -1382,7 +1382,7 @@ out:
    return rc;
 }
 
-MAY_WAIT static inline async_status
+MIGHT_WAIT static inline async_status
 routing_get_header_async(routing_filter_lookup_async_state *state, uint64 depth)
 {
    // Recompute these locals on every invocation, before the resume jump.
@@ -1516,7 +1516,7 @@ routing_filter_lookup_async(routing_filter_lookup_async_state *state)
  */
 /* The descriptor is validated before this helper is called or any target key
  * is hashed. Encoding geometry and the hash seed belong to the saved filter. */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 routing_filter_lookup_validated_hash(cache                       *cc,
                                      const routing_config        *cfg,
                                      routing_filter              *filter,
@@ -1804,7 +1804,7 @@ routing_filter_print_encoding(routing_config *cfg, routing_hdr *hdr)
    platform_default_log("\n");
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 routing_filter_print_index(cache          *cc,
                            routing_config *cfg,
                            uint64          filter_addr,

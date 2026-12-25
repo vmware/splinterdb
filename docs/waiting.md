@@ -60,9 +60,9 @@ Clang builds use `-Wthread-safety` to prevent one kind of bug: waiting with a
 spin lock held, or inside an I/O completion callback, no matter how many calls
 away the wait is.
 
-Every function in the library which may wait is marked `MAY_WAIT`, from
-[may_wait.h](../src/may_wait.h), on its first declaration. The following do not
-compile:
+Every function in the library which might wait is marked `MIGHT_WAIT`, from
+[might_wait.h](../src/might_wait.h), on its first declaration. The following do
+not compile:
 
 - calling a marked function from one which is not marked;
 - calling a marked function with a spin lock held;
@@ -74,9 +74,9 @@ the header, if there is one: if only the definition is marked, clang does not
 check the callers in other files.
 
 Clang does not check calls through function pointers, and does not accept a mark
-on their type. Instead, mark a function pointer in a struct `CALL_MAY_WAIT` if a
-function stored there may wait. `cache_ops.page_get` is an example. Then only
-marked functions can read the pointer, and not with a spin lock held.
+on their type. Instead, mark a function pointer in a struct `CALL_MIGHT_WAIT` if
+a function stored there might wait. `cache_ops.page_get` is an example. Then
+only marked functions can read the pointer, and not with a spin lock held.
 
 [format-check.sh](../format-check.sh) looks for two mistakes which clang does
 not report: marking only the definition of a function, and storing a marked
@@ -85,14 +85,14 @@ function in an unmarked member of a struct whose name ends in `_ops`.
 There are three special cases:
 
 - Clang cannot tell that a system call blocks, or what an unmarked function
-  pointer may call. Parameters are always unmarked, and so are pointers which
+  pointer might call. Parameters are always unmarked, and so are pointers which
   functions that never wait also read, such as `task_tracker.callback`. If a
   function waits only through one of these, mark it by hand.
 - I/O completion callbacks may not wait, so never mark them. They continue their
   I/O with `io_async_resume()`.
-- Public headers cannot use `MAY_WAIT`. Mark the definition instead. If another
-  file in the library calls the function, declare it again in a private header,
-  with the mark.
+- Public headers cannot use `MIGHT_WAIT`. Mark the definition instead. If
+  another file in the library calls the function, declare it again in a private
+  header, with the mark.
 
 Clang can be wrong in two ways:
 
@@ -168,5 +168,5 @@ The platform must provide:
 The library does not yield while it holds a platform spin lock, or inside an I/O
 completion callback.
 
-If any other platform function may yield, mark it `MAY_WAIT`. Clang then reports
-every caller which is not prepared for that.
+If any other platform function might yield, mark it `MIGHT_WAIT`. Clang then
+reports every caller which is not prepared for that.

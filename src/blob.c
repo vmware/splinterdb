@@ -64,7 +64,7 @@ blob_extent_is_valid(cache *cc, uint64 addr)
 
 /* Validate allocation state before reading pointer pages. Recovery also checks
  * disk readability so missing pages become ordinary log truncation. */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 blob_get_pointer_page(cache       *cc,
                       uint64       addr,
                       bool32       disk_only,
@@ -253,7 +253,7 @@ flat_fragment_for_offset(uint64             extent_size,
    fragment->length = MIN(entry_remainder, page_size - fragment->offset);
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 blob_fragment_for_offset(blob_page_iterator *iter)
 {
    if (iter->pblob.height == 1) {
@@ -317,7 +317,7 @@ blob_fragment_for_offset(blob_page_iterator *iter)
    return STATUS_OK;
 }
 
-MAY_WAIT static void
+MIGHT_WAIT static void
 maybe_do_prefetch(blob_page_iterator *iter)
 {
    if (iter->mode != BLOB_PAGE_ITERATOR_MODE_PREFETCH) {
@@ -650,7 +650,7 @@ blob_materialize_full(cache *cc, slice sblob, writable_buffer *result)
    return blob_materialize(cc, sblob, 0, blobby->length, result);
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 blob_walk_extent(cache               *cc,
                  uint64               addr,
                  uint64               height,
@@ -801,7 +801,7 @@ blob_root_num_extents(cache *cc, const parsed_blob *parsed, uint64 index)
 /* Each pointer extent owns its outgoing edges once, irrespective of the number
  * of references to that extent. Its zero terminator defines its child set;
  * blob edits must rebuild any pointer extent whose child set changes. */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 blob_ref_children(cache *cc, blob_ref ref, bool32 recovery)
 {
    uint64 height = ref.height;
@@ -906,7 +906,7 @@ blob_release_refs(cache *cc, slice descriptor)
  * Record one reference for the extent containing addr, unless something already
  * has.  See blob_recover_allocations().
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 blob_recover_extent(cache *cc, uint64 addr, void *unused)
 {
    (void)unused;
@@ -955,7 +955,7 @@ blob_recover_allocations(cache *cc, slice sblob)
    return STATUS_OK;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 blob_writeback_extent(cache *cc, uint64 addr, void *arg)
 {
    writeback_set *set = arg;

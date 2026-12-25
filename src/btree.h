@@ -320,7 +320,7 @@ btree_insert_results_deinit(btree_insert_results *results)
    results->callback_arg      = NULL;
 }
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_insert(cache                *cc,        // IN
              const btree_config   *cfg,       // IN
              platform_heap_id      heap_id,   // IN
@@ -331,7 +331,7 @@ btree_insert(cache                *cc,        // IN
              message               data,      // IN
              btree_insert_results *results);  // IN/OUT
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_create(cache              *cc,
              const btree_config *cfg,
              mini_allocator     *mini,
@@ -344,16 +344,16 @@ btree_create(cache              *cc,
 platform_status
 btree_validate_root(uint64 root_addr, btree_format format, page_type type);
 
-MAY_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
 btree_inc_ref(cache *cc, const btree_config *cfg, uint64 root_addr);
 
-MAY_WAIT bool32
+MIGHT_WAIT bool32
 btree_dec_ref(cache              *cc,
               const btree_config *cfg,
               uint64              root_addr,
               page_type           type);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_get_root_height(cache              *cc,
                       const btree_config *cfg,
                       uint64              root_addr,
@@ -365,7 +365,7 @@ btree_get_root_height(cache              *cc,
  * Rebuild the allocator references this branch holds after a crash.  The
  * recovery counterpart of btree_inc_ref(); see mini_recover_references().
  */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_recover_allocations(cache              *cc,
                           const btree_config *cfg,
                           uint64              root_addr,
@@ -375,7 +375,7 @@ btree_recover_allocations(cache              *cc,
 void
 btree_node_unget(cache *cc, const btree_config *cfg, btree_node *node);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_lookup(cache         *cc,
              btree_config  *cfg,
              uint64         root_addr,
@@ -390,7 +390,7 @@ btree_found(const lookup_result *result)
    return lookup_result_found(result);
 }
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_lookup_and_merge(cache              *cc,
                        const btree_config *cfg,
                        uint64              root_addr,
@@ -456,10 +456,10 @@ btree_lookup_and_merge_async_state_init(btree_lookup_async_state *state,
                                  callback_arg);
 }
 
-MAY_WAIT async_status
+MIGHT_WAIT async_status
 btree_lookup_and_merge_async(btree_lookup_async_state *state);
 
-MAY_WAIT async_status
+MIGHT_WAIT async_status
 btree_lookup_async(btree_lookup_async_state *state);
 
 /*
@@ -477,7 +477,7 @@ typedef struct btree_iterator_init_options {
    uint32             prefetch_lookahead; // default: 0 (disabled)
 } btree_iterator_init_options;
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_iterator_init(cache                             *cc,
                     const btree_config                *cfg,
                     btree_iterator                    *itor,
@@ -522,7 +522,7 @@ DEFINE_ASYNC_STATE(btree_iterator_async_state, 6,
    local, key,                          last_key)
 // clang-format on
 
-MAY_WAIT async_status
+MIGHT_WAIT async_status
 btree_iterator_init_async(btree_iterator_async_state *state);
 
 platform_status
@@ -601,10 +601,10 @@ btree_pack_req_deinit(btree_pack_req *req, platform_heap_id hid)
    }
 }
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_pack(btree_pack_req *req);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_count_in_range(cache              *cc,
                      const btree_config *cfg,
                      uint64              root_addr,
@@ -613,7 +613,7 @@ btree_count_in_range(cache              *cc,
                      key                 max_key,
                      btree_pivot_stats  *stats);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_count_in_range_by_iterator(cache             *cc,
                                  btree_config      *cfg,
                                  uint64             root_addr,
@@ -622,20 +622,20 @@ btree_count_in_range_by_iterator(cache             *cc,
                                  key                max_key,
                                  btree_pivot_stats *stats);
 
-MAY_WAIT void
+MIGHT_WAIT void
 btree_print_memtable_tree(platform_log_handle *log_handle,
                           cache               *cc,
                           btree_config        *cfg,
                           uint64               addr);
 
-MAY_WAIT void
+MIGHT_WAIT void
 btree_print_tree(platform_log_handle *log_handle,
                  cache               *cc,
                  btree_config        *cfg,
                  uint64               addr,
                  page_type            type);
 
-MAY_WAIT void
+MIGHT_WAIT void
 btree_print_locked_node(platform_log_handle *log_handle,
                         const btree_config  *cfg,
                         cache               *cc,
@@ -643,34 +643,34 @@ btree_print_locked_node(platform_log_handle *log_handle,
                         btree_hdr           *hdr,
                         page_type            type);
 
-MAY_WAIT void
+MIGHT_WAIT void
 btree_print_node(platform_log_handle *log_handle,
                  cache               *cc,
                  const btree_config  *cfg,
                  btree_node          *node,
                  page_type            type);
 
-MAY_WAIT void
+MIGHT_WAIT void
 btree_print_tree_stats(platform_log_handle *log_handle,
                        cache               *cc,
                        btree_config        *cfg,
                        uint64               addr,
                        page_type            type);
 
-MAY_WAIT void
+MIGHT_WAIT void
 btree_print_lookup(cache        *cc,
                    btree_config *cfg,
                    uint64        root_addr,
                    page_type     type,
                    key           target);
 
-MAY_WAIT bool32
+MIGHT_WAIT bool32
 btree_verify_tree(cache *cc, btree_config *cfg, uint64 addr, page_type type);
 
 uint64
 btree_extent_count(cache *cc, btree_config *cfg, uint64 root_addr);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_space_use_bytes(cache              *cc,
                       const btree_config *cfg,
                       uint64              root_addr,
@@ -685,20 +685,20 @@ btree_config_init(btree_config *btree_cfg,
 platform_status
 btree_key_validate(const btree_config *cfg, key k);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_key_materialize(const btree_config *cfg, key k, key_buffer *result);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_key_encode(const btree_config *cfg,
                  mini_allocator     *mini,
                  key                 logical,
                  key_buffer         *result);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 btree_blob_key_compare(const btree_config *cfg, key a, key b, int *cmp);
 
 /* Keep ordinary comparisons in the caller; only blob keys need fallible I/O. */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 btree_key_compare_checked(const btree_config *cfg, key a, key b, int *cmp)
 {
    if (!a.is_blob && !b.is_blob) {
@@ -711,7 +711,7 @@ btree_key_compare_checked(const btree_config *cfg, key a, key b, int *cmp)
 // robj: I propose making all the following functions private to
 // btree.c
 
-MAY_WAIT static inline int
+MIGHT_WAIT static inline int
 btree_key_compare(const btree_config *cfg, key key1, key key2)
 {
    int             cmp;
@@ -726,7 +726,7 @@ btree_key_to_string(btree_config *cfg, key k, char str[static 128])
    return data_key_to_string(cfg->data_cfg, k, str, 128);
 }
 
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 btree_message_to_string(btree_config *cfg, message data, char str[static 128])
 {
    return data_message_to_string(cfg->data_cfg, data, str, 128);

@@ -415,17 +415,17 @@ message_materialized_length(message msg)
 }
 
 /* Inline messages are covered by their containing page or log record. */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 message_validate(message msg)
 {
    return message_is_blob(msg) ? blob_validate(msg.cc, message_slice(msg))
                                : STATUS_OK;
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 message_materialize(message msg, merge_accumulator *tmp);
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 message_materialize_if_needed(platform_heap_id heap_id,
                               message          msg,
                               writable_buffer *tmp,
@@ -665,7 +665,7 @@ message_materialize(message msg, merge_accumulator *tmp)
    return blob_materialize_full(msg.cc, message_slice(msg), &tmp->data);
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 merge_accumulator_ensure_materialized(merge_accumulator *ma)
 {
    if (!merge_accumulator_is_blob(ma)) {
@@ -722,12 +722,12 @@ data_key_hash(const data_config *cfg, key k, uint32 seed)
    }
 }
 
-MAY_WAIT static inline int
+MIGHT_WAIT static inline int
 data_merge_tuples_final(const data_config *cfg,
                         key                tuple_key,
                         merge_accumulator *oldest_message);
 
-MAY_WAIT static inline int
+MIGHT_WAIT static inline int
 data_merge_tuples(const data_config *cfg,
                   key                tuple_key,
                   message            old_raw_message,
@@ -822,7 +822,7 @@ data_key_to_string(const data_config *cfg, key k, char *str, size_t size)
    }
 }
 
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 data_message_to_string(const data_config *cfg,
                        message            msg,
                        char              *str,
@@ -844,7 +844,7 @@ data_message_to_string(const data_config *cfg,
 
 /* Define an arbitrary ordering on messages. In practice, all we care
  * about is equality, but this follows the same interface as ordered types. */
-MAY_WAIT static inline int
+MIGHT_WAIT static inline int
 message_lex_cmp(message a, message b)
 {
    if (a.type < b.type) {

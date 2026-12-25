@@ -105,19 +105,19 @@ typedef void *(*io_get_context_fn)(io_handle *io);
  * An abstract IO interface, holding different IO Ops function pointers.
  */
 typedef struct io_ops {
-   CALL_MAY_WAIT io_read_fn            read;
-   CALL_MAY_WAIT io_write_fn           write;
-   io_range_is_readable_fn             range_is_readable;
-   io_async_state_init_fn              async_state_init;
-   CALL_MAY_WAIT io_cleanup_fn         cleanup;
-   CALL_MAY_WAIT io_wait_all_fn        wait_all;
-   CALL_MAY_WAIT io_durable_barrier_fn durable_barrier;
-   io_register_thread_fn               register_thread;
-   io_deregister_thread_fn             deregister_thread;
-   io_max_latency_elapsed_fn           max_latency_elapsed;
-   io_print_stats_fn                   print_stats;
-   io_reset_stats_fn                   reset_stats;
-   io_get_context_fn                   get_context;
+   CALL_MIGHT_WAIT io_read_fn            read;
+   CALL_MIGHT_WAIT io_write_fn           write;
+   io_range_is_readable_fn               range_is_readable;
+   io_async_state_init_fn                async_state_init;
+   CALL_MIGHT_WAIT io_cleanup_fn         cleanup;
+   CALL_MIGHT_WAIT io_wait_all_fn        wait_all;
+   CALL_MIGHT_WAIT io_durable_barrier_fn durable_barrier;
+   io_register_thread_fn                 register_thread;
+   io_deregister_thread_fn               deregister_thread;
+   io_max_latency_elapsed_fn             max_latency_elapsed;
+   io_print_stats_fn                     print_stats;
+   io_reset_stats_fn                     reset_stats;
+   io_get_context_fn                     get_context;
 } io_ops;
 
 /*
@@ -137,18 +137,18 @@ typedef async_status (*io_async_io_fn)(io_async_state *state);
 typedef platform_status (*io_async_state_get_result_fn)(io_async_state *state);
 
 typedef struct io_async_state_ops {
-   io_async_state_append_page_fn append_page;
-   CALL_MAY_WAIT io_async_io_fn  run;
-   io_async_state_get_result_fn  get_result;
-   io_async_state_get_iovec_fn   get_iovec;
-   io_async_state_deinit_fn      deinit;
+   io_async_state_append_page_fn  append_page;
+   CALL_MIGHT_WAIT io_async_io_fn run;
+   io_async_state_get_result_fn   get_result;
+   io_async_state_get_iovec_fn    get_iovec;
+   io_async_state_deinit_fn       deinit;
 } io_async_state_ops;
 
 struct io_async_state {
    const io_async_state_ops *ops;
 };
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 io_read(io_handle *io, void *buf, uint64 bytes, uint64 addr)
 {
    return io->ops->read(io, buf, bytes, addr);
@@ -177,7 +177,7 @@ io_range_is_readable(io_handle *io, uint64 addr, uint64 bytes, bool32 *readable)
    return io->ops->range_is_readable(io, addr, bytes, readable);
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 io_write(io_handle *io, void *buf, uint64 bytes, uint64 addr)
 {
    return io->ops->write(io, buf, bytes, addr);
@@ -242,7 +242,7 @@ io_async_state_get_iovec(void *buffer, uint64 *iovlen)
 }
 
 /* Starts the I/O. May wait to set up this process's I/O context. */
-MAY_WAIT static inline async_status
+MIGHT_WAIT static inline async_status
 io_async_run(void *buffer)
 {
    io_async_state *state = (io_async_state *)buffer;
@@ -272,7 +272,7 @@ io_async_state_get_result(void *buffer)
  * for them if necessary, so it must yield on a cooperative scheduler. Returns
  * early once no I/O is outstanding.
  */
-MAY_WAIT RAW_WAIT static inline void
+MIGHT_WAIT RAW_WAIT static inline void
 io_cleanup(io_handle *io, uint64 count)
 {
    return io->ops->cleanup(io, count);
@@ -285,7 +285,7 @@ io_cleanup(io_handle *io, uint64 count)
 //
 // But I/Os that are issued after this call starts may not be complete when
 // this call returns.
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 io_wait_all(io_handle *io)
 {
    might_wait_for_io();
@@ -301,7 +301,7 @@ io_wait_all(io_handle *io)
  * asynchronous I/O completion.
  *--------------------------------------------------------------------------
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 io_durable_barrier(io_handle *io)
 {
    return io->ops->durable_barrier(io);
@@ -384,12 +384,12 @@ io_config_init(io_config  *io_cfg,
 platform_status
 io_config_valid(io_config *cfg);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 io_read_bootstrap(const char *filename, void *buf, uint64 bytes, uint64 addr);
 
 
-MAY_WAIT io_handle *
+MIGHT_WAIT io_handle *
 io_handle_create(io_config *cfg, platform_heap_id hid);
 
-MAY_WAIT void
+MIGHT_WAIT void
 io_handle_destroy(io_handle *ioh);

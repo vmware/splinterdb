@@ -179,38 +179,38 @@ typedef void (*generic_void_allocator_fn)(allocator *al);
 typedef struct allocator_ops {
    allocator_get_config_fn get_config;
 
-   alloc_fn                     alloc;
-   CALL_MAY_WAIT inc_ref_fn     inc_ref;
-   CALL_MAY_WAIT dec_ref_fn     dec_ref;
-   CALL_MAY_WAIT generic_ref_fn get_ref;
+   alloc_fn                       alloc;
+   CALL_MIGHT_WAIT inc_ref_fn     inc_ref;
+   CALL_MIGHT_WAIT dec_ref_fn     dec_ref;
+   CALL_MIGHT_WAIT generic_ref_fn get_ref;
    /* Packed maps can answer allocation-state checks without a hash lookup. */
    bool32 (*is_allocated)(allocator *al, uint64 addr);
 
    // After a mount, you must do either a recovery or a load
 
-   generic_status_allocator_fn                recovery_begin;
-   CALL_MAY_WAIT recovery_record_reference_fn recovery_record_reference;
-   generic_void_allocator_fn                  recovery_finish;
+   generic_status_allocator_fn                  recovery_begin;
+   CALL_MIGHT_WAIT recovery_record_reference_fn recovery_record_reference;
+   generic_void_allocator_fn                    recovery_finish;
 
-   CALL_MAY_WAIT generic_status_allocator_fn load_refcounts;
+   CALL_MIGHT_WAIT generic_status_allocator_fn load_refcounts;
 
-   CALL_MAY_WAIT persist_refcounts_fn persist;
+   CALL_MIGHT_WAIT persist_refcounts_fn persist;
 
    /* Optional: reclaim storage retained for a loaded or persisted allocation
     * snapshot. The caller must first durably invalidate the snapshot's
     * publication and keep the allocator quiescent throughout this call.
     * Loading a snapshot alone does not authorize releasing its storage. */
-   CALL_MAY_WAIT generic_status_allocator_fn release_snapshot;
+   CALL_MIGHT_WAIT generic_status_allocator_fn release_snapshot;
 
    get_size_fn in_use;
 
    get_size_fn  get_capacity;
    base_addr_fn extent_base_addr;
 
-   CALL_MAY_WAIT generic_void_allocator_fn assert_noleaks;
+   CALL_MIGHT_WAIT generic_void_allocator_fn assert_noleaks;
 
-   CALL_MAY_WAIT generic_void_allocator_fn print_stats;
-   CALL_MAY_WAIT generic_void_allocator_fn print_allocated;
+   CALL_MIGHT_WAIT generic_void_allocator_fn print_stats;
+   CALL_MIGHT_WAIT generic_void_allocator_fn print_allocated;
 } allocator_ops;
 
 // To sub-class allocator, make an allocator your first field;
@@ -259,25 +259,25 @@ allocator_alloc(allocator *al, uint64 *addr, page_type type)
  * optional output remain unchanged. A concurrent owner may still change the
  * count. Returns INVALID_STATE for a free extent, LIMIT_EXCEEDED at UINT64_MAX,
  * or NO_MEMORY if the packed overflow table cannot grow. */
-MAY_WAIT __attribute__((warn_unused_result)) static inline platform_status
+MIGHT_WAIT __attribute__((warn_unused_result)) static inline platform_status
 allocator_inc_ref(allocator *al, uint64 addr, refcount *new_count)
 {
    return al->ops->inc_ref(al, addr, new_count);
 }
 
-MAY_WAIT static inline refcount
+MIGHT_WAIT static inline refcount
 allocator_dec_ref(allocator *al, uint64 addr, page_type type)
 {
    return al->ops->dec_ref(al, addr, type);
 }
 
-MAY_WAIT static inline refcount
+MIGHT_WAIT static inline refcount
 allocator_get_refcount(allocator *al, uint64 addr)
 {
    return al->ops->get_ref(al, addr);
 }
 
-MAY_WAIT static inline bool32
+MIGHT_WAIT static inline bool32
 allocator_is_allocated(allocator *al, uint64 addr)
 {
    if (al->ops->is_allocated != NULL) {
@@ -305,7 +305,7 @@ allocator_recovery_begin(allocator *al)
    return al->ops->recovery_begin(al);
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 allocator_recovery_record_reference(allocator *al, uint64 addr, page_type type)
 {
    return al->ops->recovery_record_reference(al, addr, type);
@@ -319,13 +319,13 @@ allocator_recovery_finish(allocator *al)
 }
 
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 allocator_load_refcounts(allocator *al)
 {
    return al->ops->load_refcounts(al);
 }
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 allocator_persist(allocator *al, uint64 *state_addr)
 {
    platform_status rc = allocator_reclamation_status(al);
@@ -340,7 +340,7 @@ allocator_persist(allocator *al, uint64 *state_addr)
 
 /* Only after durable invalidation of the allocation snapshot, with no
  * concurrent allocator users. Backends without snapshot storage need no op. */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 allocator_release_snapshot(allocator *al)
 {
    return al->ops->release_snapshot == NULL ? STATUS_OK
@@ -360,25 +360,25 @@ allocator_get_capacity(allocator *al)
    return al->ops->get_capacity(al);
 }
 
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 allocator_assert_noleaks(allocator *al)
 {
    return al->ops->assert_noleaks(al);
 }
 
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 allocator_print_stats(allocator *al)
 {
    return al->ops->print_stats(al);
 }
 
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 allocator_print_allocated(allocator *al)
 {
    return al->ops->print_allocated(al);
 }
 
-MAY_WAIT static inline bool32
+MIGHT_WAIT static inline bool32
 allocator_page_valid(allocator *al, uint64 addr)
 {
    allocator_config *allocator_cfg = allocator_get_config(al);

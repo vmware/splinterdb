@@ -98,7 +98,7 @@ typedef struct ONDISK routing_hdr routing_hdr;
 
 /* Extending a filter retains its encoding configuration. Incoming hashes must
  * use old_filter->hash_seed (or cfg->seed for a new filter). */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 routing_filter_add(cache                *cc,
                    const routing_config *cfg,
                    routing_filter       *old_filter,
@@ -107,7 +107,7 @@ routing_filter_add(cache                *cc,
                    uint64                num_new_fingerprints,
                    uint16                value);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 routing_filter_lookup(cache                *cc,
                       const routing_config *cfg,
                       routing_filter       *filter,
@@ -138,7 +138,7 @@ routing_filter_query_init(routing_filter_query *query, key target)
 
 /* The routing-filter module selects the seed, so callers do not depend on
  * where a filter's hash configuration is stored. */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 routing_filter_lookup_with_query(cache                *cc,
                                  const routing_config *cfg,
                                  routing_filter       *filter,
@@ -146,7 +146,7 @@ routing_filter_lookup_with_query(cache                *cc,
                                  uint64               *found_values);
 
 /* Lookup a full-width hash produced with filter->hash_seed. */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 routing_filter_lookup_hash(cache                *cc,
                            const routing_config *cfg,
                            routing_filter       *filter,
@@ -247,10 +247,10 @@ DEFINE_ASYNC_STATE(routing_filter_lookup_async_state, 2,
    local, page_get_async_state_buffer, cache_get_state)
 // clang-format on
 
-MAY_WAIT async_status
+MIGHT_WAIT async_status
 routing_filter_lookup_async(routing_filter_lookup_async_state *state);
 
-MAY_WAIT void
+MIGHT_WAIT void
 routing_filter_dec_ref(cache *cc, routing_filter *filter);
 
 /*
@@ -258,10 +258,10 @@ routing_filter_dec_ref(cache *cc, routing_filter *filter);
  * recovery counterpart of routing_filter_inc_ref(); see
  * mini_recover_references().
  */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 routing_filter_recover_allocations(cache *cc, routing_filter *filter);
 
-MAY_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
 routing_filter_inc_ref(cache *cc, const routing_filter *filter);
 
 uint32
@@ -271,7 +271,7 @@ routing_filter_estimate_unique_keys_from_count(uint32 fingerprint_size,
 uint32
 routing_filter_estimate_unique_keys(const routing_filter *filter);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 routing_filter_estimate_unique_fp(cache                *cc,
                                   const routing_config *cfg,
                                   platform_heap_id      hid,
@@ -280,19 +280,19 @@ routing_filter_estimate_unique_fp(cache                *cc,
                                   uint32               *num_unique_fp,
                                   uint32               *fingerprint_size);
 
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 routing_filter_space_use_bytes(cache                *cc,
                                const routing_filter *filter,
                                uint64               *bytes);
 
 // Debug functions
 
-MAY_WAIT void
+MIGHT_WAIT void
 routing_filter_verify(cache          *cc,
                       routing_config *cfg,
                       routing_filter *filter,
                       uint16          value,
                       iterator       *itor);
 
-MAY_WAIT void
+MIGHT_WAIT void
 routing_filter_print(cache *cc, routing_config *cfg, routing_filter *filter);

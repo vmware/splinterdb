@@ -159,18 +159,18 @@ typedef bool32 (*log_is_empty_fn)(log_handle *log);
 typedef uint64 (*log_size_fn)(log_handle *log);
 
 typedef struct log_ops {
-   CALL_MAY_WAIT log_write_prepare_fn      write_prepare;
-   log_write_prepared_message_fn           write_prepared_message;
-   log_write_abort_fn                      write_abort;
-   log_write_reserve_fn                    write_reserve;
-   log_write_finish_fn                     write_finish;
-   CALL_MAY_WAIT log_make_durable_begin_fn make_durable_begin;
-   CALL_MAY_WAIT log_make_durable_wait_fn  make_durable_wait;
-   CALL_MAY_WAIT log_seal_fn               seal;
-   CALL_MAY_WAIT log_deinit_fn             deinit;
-   log_head_fn                             head;
-   log_is_empty_fn                         is_empty;
-   log_size_fn                             size;
+   CALL_MIGHT_WAIT log_write_prepare_fn      write_prepare;
+   log_write_prepared_message_fn             write_prepared_message;
+   log_write_abort_fn                        write_abort;
+   log_write_reserve_fn                      write_reserve;
+   log_write_finish_fn                       write_finish;
+   CALL_MIGHT_WAIT log_make_durable_begin_fn make_durable_begin;
+   CALL_MIGHT_WAIT log_make_durable_wait_fn  make_durable_wait;
+   CALL_MIGHT_WAIT log_seal_fn               seal;
+   CALL_MIGHT_WAIT log_deinit_fn             deinit;
+   log_head_fn                               head;
+   log_is_empty_fn                           is_empty;
+   log_size_fn                               size;
    bool32 (*group_size_reached)(log_handle *log);
 } log_ops;
 
@@ -179,7 +179,7 @@ struct log_handle {
    const log_ops *ops;
 };
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 log_write_prepare(log_handle         *log,
                   key                 tuple_key,
                   message             data,
@@ -242,7 +242,7 @@ log_group_size_reached(log_handle *log)
 }
 
 /* Convenience for callers whose three phases are adjacent. */
-MAY_WAIT static inline int
+MIGHT_WAIT static inline int
 log_write(log_handle *log,
           key         tuple_key,
           message     data,
@@ -277,7 +277,7 @@ log_write(log_handle *log,
  * operation as required by log_deinit_fn, the owner may also deinit the stream
  * before this wait.
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 log_make_durable_begin(log_handle *log, log_durable_ticket *ticket_out)
 {
    platform_assert(log != NULL);
@@ -286,14 +286,14 @@ log_make_durable_begin(log_handle *log, log_durable_ticket *ticket_out)
 }
 
 /* Wait for the cut and consume the handle pin acquired by begin. */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 log_make_durable_wait(log_handle *log, log_durable_ticket ticket)
 {
    return log->ops->make_durable_wait(log, ticket);
 }
 
 /* Convenience wrapper for callers that do not need to release a lock early. */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 log_make_durable(log_handle *log)
 {
    log_durable_ticket ticket;
@@ -309,7 +309,7 @@ log_make_durable(log_handle *log)
  * handle stays valid; release it with log_deinit().  Capture the head via
  * log_get_head() beforehand (it is fixed at creation).
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 log_seal(log_handle *log)
 {
    return log->ops->seal(log);
@@ -319,7 +319,7 @@ log_seal(log_handle *log)
  * Release the quiesced owner; only already-issued ticket waits remain legal
  * afterward. See log_deinit_fn for the required exclusion.
  */
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 log_deinit(log_handle *log)
 {
    log->ops->deinit(log);
@@ -392,7 +392,7 @@ log_iterator_can_next(log_iterator *itor)
 }
 
 /* The current record's key and message.  Requires a current record. */
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 log_iterator_curr(log_iterator *itor, key *curr_key, message *msg)
 {
    iterator_curr(&itor->super, curr_key, msg);
@@ -408,7 +408,7 @@ log_iterator_curr_generations(log_iterator *itor,
 }
 
 /* Advance to the next record. */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 log_iterator_next(log_iterator *itor)
 {
    return iterator_next(&itor->super);

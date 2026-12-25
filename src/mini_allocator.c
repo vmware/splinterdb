@@ -151,7 +151,7 @@ next_entry(meta_entry *entry)
    return entry + 1;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 mini_validate_metadata_stream(cache *cc, uint64 meta_head, page_type type);
 
 static platform_status
@@ -217,7 +217,7 @@ mini_init_meta_page(mini_allocator *mini,
  *      Disk allocation, standard cache side effects.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 mini_full_lock_meta_tail(mini_allocator *mini, page_handle *meta_page)
 {
    platform_assert(mini != NULL);
@@ -486,7 +486,7 @@ mini_append_entry_to_page(mini_allocator *mini,
  *      None.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static uint64
+MIGHT_WAIT static uint64
 mini_lock_batch_get_next_addr(mini_allocator *mini, uint64 batch)
 {
    // The holder allocates extents and metadata pages, so it can be suspended.
@@ -556,7 +556,7 @@ mini_set_prev_meta_addr(mini_allocator *mini,
    hdr->prev_meta_addr = prev_meta_addr;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 mini_append_entry(mini_allocator *mini,
                   uint64          batch,
                   uint64          next_addr,
@@ -864,7 +864,7 @@ mini_release(mini_allocator *mini)
  *-----------------------------------------------------------------------------
  */
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 mini_deinit(cache *cc, uint64 meta_head, page_type type)
 {
    /* Metadata is immutable once its mini allocator is finalized. Validate the
@@ -946,7 +946,7 @@ typedef platform_status (*mini_for_each_meta_page_fn)(cache       *cc,
                                                       page_handle *meta_page,
                                                       void        *arg);
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 mini_for_each_meta_page(cache                     *cc,
                         uint64                     meta_head,
                         page_type                  type,
@@ -1043,11 +1043,11 @@ typedef platform_status (*mini_for_each_fn)(cache    *cc,
                                             void     *arg);
 
 typedef struct for_each_func {
-   CALL_MAY_WAIT mini_for_each_fn func;
-   void                          *arg;
+   CALL_MIGHT_WAIT mini_for_each_fn func;
+   void                            *arg;
 } for_each_func;
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 mini_for_each_meta_page_func(cache       *cc,
                              page_type    type,
                              page_handle *meta_page,
@@ -1069,7 +1069,7 @@ mini_for_each_meta_page_func(cache       *cc,
    return STATUS_OK;
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 mini_for_each(cache           *cc,
               uint64           meta_head,
               page_type        type,
@@ -1104,7 +1104,7 @@ mini_inc_ref(cache *cc, uint64 meta_head)
       cache_get_allocator(cc), base_addr(cc, meta_head), NULL);
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 mini_dealloc_extent(cache    *cc,
                     page_type type,
                     uint64    base_addr,
@@ -1174,7 +1174,7 @@ mini_dec_ref(cache *cc, uint64 meta_head, page_type type)
  *      Standard cache side effects.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 mini_prefetch_extent(cache    *cc,
                      page_type type,
                      uint64    base_addr,
@@ -1468,7 +1468,7 @@ typedef struct mini_recover_state {
  * (which does not yet consider this extent allocated) satisfy cache_get()'s
  * debug allocation check.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 mini_recover_visit_meta_extent(cache    *cc,
                                page_type type,
                                uint64    extent_addr,
@@ -1484,7 +1484,7 @@ mini_recover_visit_meta_extent(cache    *cc,
    return allocator_recovery_record_reference(state->al, extent_addr, type);
 }
 
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 mini_recover_extent(cache    *cc,
                     page_type type,
                     uint64    extent_addr,
@@ -1521,7 +1521,7 @@ mini_recover_extent(cache    *cc,
  *     allocator roots, remains the responsibility of the higher-level
  *     trunk/log recovery walker.
  */
-MAY_WAIT static platform_status
+MIGHT_WAIT static platform_status
 mini_recover_allocations(cache *cc, uint64 meta_head, page_type meta_type)
 {
    if (cc == NULL || meta_type < PAGE_TYPE_FIRST || meta_type >= NUM_PAGE_TYPES)
@@ -1693,7 +1693,7 @@ mini_meta_cursor_curr(mini_meta_cursor *cursor,
    }
 }
 
-MAY_WAIT static mini_meta_cursor_status
+MIGHT_WAIT static mini_meta_cursor_status
 mini_meta_cursor_next_internal(mini_meta_cursor *cursor)
 {
    if (cursor == NULL || cursor->cc == NULL
@@ -1770,7 +1770,7 @@ next_page:;
    return MINI_META_CURSOR_ENTRY;
 }
 
-MAY_WAIT static mini_meta_cursor_status
+MIGHT_WAIT static mini_meta_cursor_status
 mini_meta_cursor_prev_internal(mini_meta_cursor *cursor)
 {
    if (cursor == NULL || cursor->cc == NULL
@@ -1851,7 +1851,7 @@ prev_page:;
 
 /* Cross-page movement uses a temporary cursor so skipped blob-only pages do
  * not change curr() on END, WOULD_BLOCK, or corruption. */
-MAY_WAIT static mini_meta_cursor_status
+MIGHT_WAIT static mini_meta_cursor_status
 mini_meta_cursor_move(mini_meta_cursor *cursor, bool32 forward)
 {
    if (cursor == NULL || cursor->cc == NULL
