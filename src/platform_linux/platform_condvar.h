@@ -27,7 +27,7 @@ platform_condvar_signal(platform_condvar *cv);
 void
 platform_condvar_broadcast(platform_condvar *cv);
 
-MIGHT_WAIT static inline void
+MIGHT_WAIT ENTERS_LOCK_SECTION static inline void
 platform_condvar_lock(platform_condvar *cv)
 {
    might_yield();
@@ -36,7 +36,7 @@ platform_condvar_lock(platform_condvar *cv)
    wait_note_acquired(WAIT_RESOURCE_MUTEX);
 }
 
-static inline void
+LEAVES_LOCK_SECTION static inline void
 platform_condvar_unlock(platform_condvar *cv)
 {
    wait_note_released(WAIT_RESOURCE_MUTEX);

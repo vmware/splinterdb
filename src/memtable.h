@@ -192,10 +192,10 @@ memtable_maybe_rotate_and_begin_insert(memtable_context *ctxt,
  * but do not themselves select or mutate a memtable.  Pair with
  * memtable_end_insert().
  */
-MIGHT_WAIT void
+MIGHT_WAIT ENTERS_LOCK_SECTION void
 memtable_begin_insert(memtable_context *ctxt);
 
-void
+LEAVES_LOCK_SECTION void
 memtable_end_insert(memtable_context *ctxt);
 
 MIGHT_WAIT void
@@ -373,13 +373,13 @@ memtable_increment_to_generation_retired(memtable_context *ctxt,
    ctxt->generation_retired++;
 }
 
-MIGHT_WAIT static inline void
+MIGHT_WAIT ENTERS_LOCK_SECTION static inline void
 memtable_lock_incorporation_lock(memtable_context *ctxt)
 {
    platform_mutex_lock(&ctxt->incorporation_mutex);
 }
 
-static inline void
+LEAVES_LOCK_SECTION static inline void
 memtable_unlock_incorporation_lock(memtable_context *ctxt)
 {
    platform_mutex_unlock(&ctxt->incorporation_mutex);

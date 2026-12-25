@@ -267,38 +267,38 @@ typedef struct cache_ops {
    CALL_MIGHT_WAIT page_get_async_fn page_get_async;
    page_get_async_state_result_fn    page_get_async_result;
 
-   page_generic_fn                         page_unget;
-   page_try_claim_fn                       page_try_claim;
-   page_generic_fn                         page_unclaim;
-   CALL_MIGHT_WAIT page_generic_fn         page_lock;
-   page_generic_fn                         page_unlock;
-   CALL_MIGHT_WAIT page_prefetch_fn        page_prefetch;
-   CALL_MIGHT_WAIT page_prefetch_fn        page_prefetch_page;
-   page_generic_fn                         page_pin;
-   page_generic_fn                         page_unpin;
-   CALL_MIGHT_WAIT page_writeback_fn       page_writeback;
-   CALL_MIGHT_WAIT extent_writeback_fn     extent_writeback;
-   writeback_get_status_fn                 writeback_get_status;
-   CALL_MIGHT_WAIT cache_generic_void_fn   flush;
-   CALL_MIGHT_WAIT cache_generic_status_fn writeback_dirty;
-   CALL_MIGHT_WAIT cache_generic_status_fn durable_barrier;
-   CALL_MIGHT_WAIT evict_fn                evict;
-   page_addr_pred_fn                       in_use;
-   page_addr_fn                            assert_ungot;
-   cache_generic_void_fn                   assert_free;
-   CALL_MIGHT_WAIT validate_page_fn        validate_page;
-   cache_present_fn                        cache_present;
-   cache_print_fn                          print;
-   CALL_MIGHT_WAIT cache_print_fn          print_stats;
-   io_stats_fn                             io_stats;
-   cache_generic_void_fn                   reset_stats;
-   count_dirty_fn                          count_dirty;
-   page_get_read_ref_fn                    page_get_read_ref;
-   enable_sync_get_fn                      enable_sync_get;
-   cache_range_is_readable_fn              range_is_readable;
-   get_allocator_fn                        get_allocator;
-   get_io_handle_fn                        get_io_handle;
-   cache_config_fn                         get_config;
+   page_generic_fn                            page_unget;
+   page_try_claim_fn                          page_try_claim;
+   page_generic_fn                            page_unclaim;
+   CALL_MIGHT_WAIT page_generic_fn            page_lock;
+   page_generic_fn                            page_unlock;
+   CALL_MIGHT_WAIT page_prefetch_fn           page_prefetch;
+   CALL_MIGHT_WAIT page_prefetch_fn           page_prefetch_page;
+   page_generic_fn                            page_pin;
+   page_generic_fn                            page_unpin;
+   CALL_MIGHT_WAIT page_writeback_fn          page_writeback;
+   CALL_MIGHT_WAIT extent_writeback_fn        extent_writeback;
+   writeback_get_status_fn                    writeback_get_status;
+   CALL_MIGHT_WAIT cache_generic_void_fn      flush;
+   CALL_MIGHT_WAIT cache_generic_status_fn    writeback_dirty;
+   CALL_MIGHT_WAIT cache_generic_status_fn    durable_barrier;
+   CALL_MIGHT_WAIT evict_fn                   evict;
+   page_addr_pred_fn                          in_use;
+   page_addr_fn                               assert_ungot;
+   cache_generic_void_fn                      assert_free;
+   CALL_MIGHT_WAIT validate_page_fn           validate_page;
+   cache_present_fn                           cache_present;
+   cache_print_fn                             print;
+   CALL_MIGHT_WAIT cache_print_fn             print_stats;
+   io_stats_fn                                io_stats;
+   cache_generic_void_fn                      reset_stats;
+   count_dirty_fn                             count_dirty;
+   page_get_read_ref_fn                       page_get_read_ref;
+   enable_sync_get_fn                         enable_sync_get;
+   CALL_MIGHT_SPIN cache_range_is_readable_fn range_is_readable;
+   get_allocator_fn                           get_allocator;
+   get_io_handle_fn                           get_io_handle;
+   cache_config_fn                            get_config;
 } cache_ops;
 
 // To sub-class cache, make a cache your first field;
@@ -331,7 +331,7 @@ struct cache {
  * wait_note_released() and wait_note_acquired().
  *----------------------------------------------------------------------
  */
-MIGHT_WAIT static inline page_handle *
+MIGHT_WAIT ENTERS_LOCK_SECTION static inline page_handle *
 cache_alloc(cache *cc, uint64 addr, page_type type, page_handle *page)
 {
    page_handle *result = cc->ops->page_alloc(cc, addr, type, page);
@@ -472,7 +472,7 @@ cache_unget(cache *cc, page_handle *page)
  * Does not block.
  *----------------------------------------------------------------------
  */
-static inline bool32
+ENTERS_LOCK_SECTION static inline bool32
 cache_try_claim(cache *cc, page_handle *page)
 {
    bool32 claimed = cc->ops->page_try_claim(cc, page);
@@ -493,7 +493,7 @@ cache_try_claim(cache *cc, page_handle *page)
  * Does not block.
  *----------------------------------------------------------------------
  */
-static inline void
+LEAVES_LOCK_SECTION static inline void
 cache_unclaim(cache *cc, page_handle *page)
 {
    cc->ops->page_unclaim(cc, page);
@@ -510,7 +510,7 @@ cache_unclaim(cache *cc, page_handle *page)
  * Returns what cache_get() returns. On failure the caller owns nothing.
  *----------------------------------------------------------------------
  */
-MIGHT_WAIT static inline platform_status
+MIGHT_WAIT ENTERS_LOCK_SECTION static inline platform_status
 cache_get_claimed(cache *cc, uint64 addr, page_type type, page_handle *page)
 {
    // A claimant can do I/O while it holds the claim, so it can be suspended.
@@ -936,7 +936,7 @@ cache_io_stats(cache *cc, uint64 *read_bytes, uint64 *write_bytes)
  * This says only whether a strict read may be issued; callers must still
  * validate the page format and contents.
  */
-static inline platform_status
+MIGHT_SPIN static inline platform_status
 cache_range_is_readable(cache *cc, uint64 addr, uint64 bytes, bool32 *readable)
 {
    return cc->ops->range_is_readable(cc, addr, bytes, readable);

@@ -217,7 +217,7 @@ mini_init_meta_page(mini_allocator *mini,
  *      Disk allocation, standard cache side effects.
  *-----------------------------------------------------------------------------
  */
-MIGHT_WAIT static platform_status
+MIGHT_WAIT ENTERS_LOCK_SECTION static platform_status
 mini_full_lock_meta_tail(mini_allocator *mini, page_handle *meta_page)
 {
    platform_assert(mini != NULL);
@@ -251,7 +251,7 @@ mini_full_lock_meta_tail(mini_allocator *mini, page_handle *meta_page)
    return STATUS_OK;
 }
 
-static void
+LEAVES_LOCK_SECTION static void
 mini_full_unlock_meta_page(mini_allocator *mini, page_handle *meta_page)
 {
    cache_unlock(mini->cc, meta_page);

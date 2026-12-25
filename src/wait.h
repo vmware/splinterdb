@@ -12,10 +12,10 @@
  *
  *     Level  Use when the condition is made true by     The waiter must not
  *     -----  -----------------------------------------  -------------------
- *     SPIN   a thread in a short section which never    (no restriction)
+ *     SPIN   a thread in a short section which never    hold a spin lock
  *            yields
- *     YIELD  a thread which may be suspended            hold a spin lock, or be
- *                                                       in an I/O callback
+ *     YIELD  a thread which may be suspended            (same, or) be in an I/O
+ *                                                       callback
  *     IO     an I/O completion, which some thread must  (same as YIELD)
  *            process
  *     HELP   a queued task, which some thread must run  (same, and) hold a page
@@ -76,7 +76,10 @@ typedef struct task_system task_system;
  *-----------------------------------------------------------------------------
  */
 
-/* Things which restrict how the thread holding them may wait. */
+/*
+ * Things which restrict how the thread holding them may wait, from the most
+ * restrictive to the least.
+ */
 typedef enum wait_resource {
    WAIT_RESOURCE_SPIN_LOCK,
    WAIT_RESOURCE_IO_CALLBACK, // the thread is running a completion callback
@@ -87,6 +90,7 @@ typedef enum wait_resource {
 } wait_resource;
 
 typedef enum wait_level {
+   WAIT_LEVEL_SPIN,
    WAIT_LEVEL_YIELD,
    WAIT_LEVEL_IO,
    WAIT_LEVEL_HELP,
@@ -95,28 +99,29 @@ typedef enum wait_level {
 #if WAIT_CHECKS
 
 /* The calling thread acquired or released one of these. */
-void
+ENTERS_LOCK_SECTION void
 wait_note_acquired(wait_resource resource);
 
-void
+LEAVES_LOCK_SECTION void
 wait_note_released(wait_resource resource);
 
-MIGHT_WAIT void
+/* Asserts that the calling thread may wait at this level. */
+void
 wait_assert_allowed(wait_level level, const char *func, int line);
 
 #else
 
-static inline void
+ENTERS_LOCK_SECTION static inline void
 wait_note_acquired(wait_resource UNUSED_PARAM(resource))
 {
 }
 
-static inline void
+LEAVES_LOCK_SECTION IMPLEMENTS_LOCK static inline void
 wait_note_released(wait_resource UNUSED_PARAM(resource))
 {
 }
 
-MIGHT_WAIT static inline void
+static inline void
 wait_assert_allowed(wait_level  UNUSED_PARAM(level),
                     const char *UNUSED_PARAM(func),
                     int         UNUSED_PARAM(line))
@@ -130,10 +135,31 @@ wait_assert_allowed(wait_level  UNUSED_PARAM(level),
  * that calling it with something forbidden held fails every time and not only
  * when it happens to wait. Like might_sleep() in the Linux kernel.
  */
-#define might_yield() wait_assert_allowed(WAIT_LEVEL_YIELD, __func__, __LINE__)
-#define might_wait_for_io()                                                    \
-   wait_assert_allowed(WAIT_LEVEL_IO, __func__, __LINE__)
-#define might_help() wait_assert_allowed(WAIT_LEVEL_HELP, __func__, __LINE__)
+#define might_spin()        wait_might_spin(__func__, __LINE__)
+#define might_yield()       wait_might_wait(WAIT_LEVEL_YIELD, __func__, __LINE__)
+#define might_wait_for_io() wait_might_wait(WAIT_LEVEL_IO, __func__, __LINE__)
+#define might_help()        wait_might_help(__func__, __LINE__)
+
+MIGHT_SPIN static inline void
+wait_might_spin(const char *func, int line)
+{
+   wait_assert_allowed(WAIT_LEVEL_SPIN, func, line);
+}
+
+MIGHT_WAIT static inline void
+wait_might_wait(wait_level level, const char *func, int line)
+{
+   wait_assert_allowed(level, func, line);
+#if PLATFORM_COOP_SIM
+   platform_coop_maybe_yield();
+#endif
+}
+
+MIGHT_HELP static inline void
+wait_might_help(const char *func, int line)
+{
+   wait_might_wait(WAIT_LEVEL_HELP, func, line);
+}
 
 /*
  *-----------------------------------------------------------------------------
@@ -209,7 +235,7 @@ typedef struct help_waiter {
 
 /* The holder must never yield or block, on any path, while we could be here. */
 BEGIN_RAW_WAITS
-static inline void
+MIGHT_SPIN static inline void
 spin_wait(void)
 {
    platform_pause();
@@ -231,7 +257,7 @@ MIGHT_WAIT void
 io_wait(io_waiter *waiter);
 
 /* Defined in task.c. Runs a queued task if there is one. */
-MIGHT_WAIT void
+MIGHT_HELP void
 help_wait(help_waiter *waiter);
 
 /* For implementing waits: the backoff which ends each of them. */

@@ -1396,7 +1396,7 @@ clockcache_io_state_release(clockcache *cc, async_io_state *state)
    }
 }
 
-static void
+MIGHT_SPIN static void
 clockcache_write_callback(void *wbs)
 {
    async_io_state *state = (async_io_state *)wbs;
@@ -2396,7 +2396,7 @@ clockcache_acquire_entry_for_load(clockcache *cc, // IN
    return entry_number;
 }
 
-static void
+MIGHT_SPIN static void
 clockcache_finish_load(clockcache     *cc,   // IN
                        uint64          addr, // IN
                        uint32          entry_number,
@@ -2684,7 +2684,7 @@ clockcache_get_in_cache_async(clockcache_get_async_state *state, uint64 depth)
    async_return(state);
 }
 
-void
+MIGHT_SPIN void
 clockcache_get_from_disk_async_callback(void *arg)
 {
    clockcache_get_async_state *state = (clockcache_get_async_state *)arg;
@@ -3476,7 +3476,7 @@ clockcache_writeback_get_status(clockcache                    *cc,
  *      of pages from the device.
  *----------------------------------------------------------------------
  */
-static void
+MIGHT_SPIN static void
 clockcache_prefetch_callback(void *pfs)
 {
    async_io_state *state = (async_io_state *)pfs;
@@ -3529,7 +3529,7 @@ clockcache_prefetch_callback(void *pfs)
    platform_free(PROCESS_PRIVATE_HEAP_ID, state);
 }
 
-static void
+MIGHT_SPIN static void
 clockcache_prefetch_issue(clockcache      *cc,
                           async_io_state **state,
                           uint64          *state_num_pages,
@@ -4078,7 +4078,7 @@ clockcache_enable_sync_get(clockcache *cc, bool32 enabled)
    cc->per_thread[platform_get_tid()].enable_sync_get = enabled;
 }
 
-static platform_status
+MIGHT_SPIN static platform_status
 clockcache_range_is_readable(clockcache *cc,
                              uint64      addr,
                              uint64      bytes,
@@ -4394,7 +4394,7 @@ clockcache_enable_sync_get_virtual(cache *c, bool32 enabled)
    clockcache_enable_sync_get(cc, enabled);
 }
 
-static platform_status
+MIGHT_SPIN static platform_status
 clockcache_range_is_readable_virtual(cache  *c,
                                      uint64  addr,
                                      uint64  bytes,

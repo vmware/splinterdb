@@ -97,7 +97,7 @@ memtable_end_insert(memtable_context *ctxt)
  * insert lock via memtable_try_begin_insert_rotation().  Pair with
  * memtable_unblock_inserts().
  */
-MIGHT_WAIT static void
+MIGHT_WAIT ENTERS_LOCK_SECTION static void
 memtable_block_inserts(memtable_context *ctxt)
 {
    batch_rwlock_get(&ctxt->rwlock, MEMTABLE_INSERT_LOCK_IDX);
@@ -106,7 +106,7 @@ memtable_block_inserts(memtable_context *ctxt)
    wait_note_acquired(WAIT_RESOURCE_INSERT_LOCK);
 }
 
-static void
+LEAVES_LOCK_SECTION static void
 memtable_unblock_inserts(memtable_context *ctxt)
 {
    batch_rwlock_full_unlock(&ctxt->rwlock, MEMTABLE_INSERT_LOCK_IDX);

@@ -37,42 +37,51 @@ if [ "${1:-""}" = "fixall" ]; then
 fi
 
 # Clang does not warn if
-# - only a function's definition is marked MIGHT_WAIT, and not the declaration
-#   that its callers see;
-# - a marked function is stored in a member of an _ops struct which is not
-#   marked CALL_MIGHT_WAIT.
+# - a function's definition has a stronger mark than the declaration that its
+#   callers see;
+# - a function is stored in a member of an _ops struct whose mark is weaker.
 # Either way, the callers compile without the mark. See docs/waiting.md.
 check_wait_marks() {
    awk '
+      BEGIN { num_marks = split("MIGHT_SPIN MIGHT_WAIT MIGHT_HELP", mark) }
+      function level(text,   i) {
+         for (i = num_marks; i > 0; i--) {
+            if (text ~ "(^| |CALL_)" mark[i] " ") {
+               return i
+            }
+         }
+         return 0
+      }
       FNR == 1 { previous = "" }
       previous ~ /^[A-Za-z_]/ && match($0, /^[a-z_][a-z_0-9]*\(/) {
          name = substr($0, 1, RLENGTH - 1)
          if (previous ~ /(^| )static /) {
             name = FILENAME ":" name
          }
-         marked = previous ~ /^MIGHT_WAIT /
          if (!(name in first)) {
             first[name] = FILENAME ":" FNR
-            first_marked[name] = marked
-         } else if (marked && !first_marked[name]) {
-            print first[name] ": needs MIGHT_WAIT, like " FILENAME ":" FNR
+            first_level[name] = level(previous)
+         } else if (level(previous) > first_level[name]) {
+            print first[name] ": needs " mark[level(previous)] ", like " \
+                  FILENAME ":" FNR
             missing = 1
          }
       }
       /^typedef struct [a-z_0-9]*_ops [{]$/ { ops = $3 }
       /^[a-z].*_ops [a-z_0-9]* = [{]$/ { ops = $(NF - 3) }
       /^}/ { ops = "" }
-      ops != "" && $1 == "CALL_MIGHT_WAIT" {
-         member_marked[ops "." substr($3, 1, length($3) - 1)] = 1
+      ops != "" && level($0) > 0 {
+         member_level[ops "." substr($3, 1, length($3) - 1)] = level($0)
       }
       ops != "" && $1 ~ /^[.]/ && $2 == "=" {
          member = ops $1
          name = $3
          sub(/,$/, "", name)
-         if ((first_marked[name] || first_marked[FILENAME ":" name]) &&
-             !member_marked[member]) {
-            print FILENAME ":" FNR ": " name " might wait, so " member \
-                  " needs CALL_MIGHT_WAIT"
+         static_name = FILENAME ":" name
+         needed = first_level[(static_name in first) ? static_name : name]
+         if (needed > member_level[member]) {
+            print FILENAME ":" FNR ": " name " is " mark[needed] ", so " \
+                  member " needs CALL_" mark[needed]
             missing = 1
          }
       }

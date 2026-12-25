@@ -370,7 +370,7 @@ routing_header_view_init(const routing_config *cfg,
    return STATUS_OK;
 }
 
-static inline void
+LEAVES_LOCK_SECTION static inline void
 routing_unlock_and_unget_page(cache *cc, page_handle *page)
 {
    cache_unlock(cc, page);

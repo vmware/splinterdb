@@ -156,7 +156,7 @@ id_allocator_init_if_needed(void)
 /*
  * Allocate a threadid.  Returns INVALID_TID when no tid is available.
  */
-static threadid
+MIGHT_SPIN static threadid
 allocate_threadid()
 {
    threadid tid         = INVALID_TID;
@@ -209,7 +209,7 @@ allocate_threadid()
  * De-registering a task frees up the thread's index so that it can be
  * re-used.
  */
-static void
+MIGHT_SPIN static void
 deallocate_threadid(threadid tid)
 {
    uint64 *tid_bitmask = id_alloc->tid_allocator.available_tids;

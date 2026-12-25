@@ -261,7 +261,7 @@ laio_get_logical_size(laio_handle *io, uint64 *size)
    return STATUS_NOTSUP;
 }
 
-static platform_status
+MIGHT_SPIN static platform_status
 laio_range_is_readable(io_handle *ioh,
                        uint64     addr,
                        uint64     bytes,

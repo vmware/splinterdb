@@ -1251,7 +1251,7 @@ btree_truncate_index(const btree_config *cfg, // IN
  *      more nodes available for the given height.
  *-----------------------------------------------------------------------------
  */
-MIGHT_WAIT static platform_status
+MIGHT_WAIT ENTERS_LOCK_SECTION static platform_status
 btree_alloc(cache          *cc,
             mini_allocator *mini,
             uint64          height,
@@ -2013,7 +2013,7 @@ btree_node_check_expected_height(const btree_node *node,
    return STATUS_OK;
 }
 
-static inline bool32
+ENTERS_LOCK_SECTION static inline bool32
 btree_node_claim(cache              *cc,  // IN
                  const btree_config *cfg, // IN
                  btree_node         *node)        // IN
@@ -2037,7 +2037,7 @@ btree_node_unlock(cache              *cc,  // IN
    cache_unlock(cc, &node->page);
 }
 
-static inline void
+LEAVES_LOCK_SECTION static inline void
 btree_node_unclaim(cache              *cc,  // IN
                    const btree_config *cfg, // IN
                    btree_node         *node)        // IN

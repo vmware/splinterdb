@@ -10,12 +10,12 @@ how the choice is checked.
 
 Ask who makes the condition true, and use the first level that covers them.
 
-| Level | The condition is made true by | Wait with |
-|-------|-------------------------------|-----------|
-| SPIN  | a thread in a short section which never yields | `spin_wait()` |
-| YIELD | a thread which may be suspended | `yield_wait()` |
-| IO    | an I/O completion | `io_wait()` |
-| HELP  | a queued task | `help_wait()` |
+| Level | The condition is made true by | Wait with | Mark the function |
+|-------|-------------------------------|-----------|-------------------|
+| SPIN  | a thread in a short section which never yields | `spin_wait()` | `MIGHT_SPIN` |
+| YIELD | a thread which may be suspended | `yield_wait()` | `MIGHT_WAIT` |
+| IO    | an I/O completion | `io_wait()` | `MIGHT_WAIT` |
+| HELP  | a queued task | `help_wait()` | `MIGHT_HELP` |
 
 IO also yields and polls for completions. HELP also yields and runs one queued
 task. A level which is too low hangs, because nobody makes the condition true.
@@ -24,9 +24,13 @@ something that the waiter holds:
 
 | While holding | A thread may use |
 |---------------|------------------|
-| a spin lock, or inside an I/O completion callback | SPIN |
+| a spin lock | no level |
+| nothing, but inside an I/O completion callback | SPIN |
 | a page claim or write lock, a mutex, or the memtable insert lock | SPIN, YIELD, IO |
 | none of these | any level |
+
+So spin locks are leaf locks: a thread which holds one never waits for another
+lock, not even for another spin lock.
 
 If the right level is not allowed, release everything and start over.
 `yield_wait_bounded()` helps when the waiter holds something that the thread it
@@ -56,70 +60,84 @@ would otherwise keep the CPU.
 
 ### By clang
 
-Clang builds use `-Wthread-safety` to prevent one kind of bug: waiting with a
-spin lock held, or inside an I/O completion callback, no matter how many calls
-away the wait is.
+Clang builds use `-Wthread-safety` to check the second table when they compile,
+no matter how many calls away the wait is.
 
-Every function in the library which might wait is marked `MIGHT_WAIT`, from
-[might_wait.h](../src/might_wait.h), on its first declaration. The following do
-not compile:
+Every function in the library which might wait has a mark from
+[might_wait.h](../src/might_wait.h), on its first declaration. The first table
+says which one. If a function waits at several levels, use the mark of the
+highest. The following do not compile:
 
-- calling a marked function from one which is not marked;
-- calling a marked function with a spin lock held;
+- calling a function which has a stronger mark than the caller. `MIGHT_SPIN` is
+  the weakest, and `MIGHT_HELP` the strongest;
+- calling any marked function with a spin lock held. This includes taking
+  another spin lock;
+- calling a `MIGHT_HELP` function with one of the other locks held;
 - returning without releasing a spin lock.
 
-So a function which is not marked does not wait. If you add a wait to one, mark
+So a function which is not marked does not wait, and only the few which are
+marked `MIGHT_HELP` can run a queued task. If you add a wait to a function, mark
 it, and then mark the callers that the compiler reports. Mark the declaration in
 the header, if there is one: if only the definition is marked, clang does not
 check the callers in other files.
 
 Clang does not check calls through function pointers, and does not accept a mark
-on their type. Instead, mark a function pointer in a struct `CALL_MIGHT_WAIT` if
-a function stored there might wait. `cache_ops.page_get` is an example. Then
-only marked functions can read the pointer, and not with a spin lock held.
+on their type. Instead, if a function which is stored in a struct has a mark,
+put `CALL_` and the same mark on the member. For example, `cache_ops.page_get`
+is `CALL_MIGHT_WAIT`. Then only functions with that mark can read the pointer,
+and not with a lock held which the mark forbids.
 
 [format-check.sh](../format-check.sh) looks for two mistakes which clang does
-not report: marking only the definition of a function, and storing a marked
-function in an unmarked member of a struct whose name ends in `_ops`.
+not report: a definition with a stronger mark than the first declaration, and a
+function stored in a member with a weaker mark than its own, if the name of the
+struct ends in `_ops`.
 
-There are three special cases:
+There are four special cases:
 
 - Clang cannot tell that a system call blocks, or what an unmarked function
   pointer might call. Parameters are always unmarked, and so are pointers which
   functions that never wait also read, such as `task_tracker.callback`. If a
   function waits only through one of these, mark it by hand.
-- I/O completion callbacks may not wait, so never mark them. They continue their
-  I/O with `io_async_resume()`.
-- Public headers cannot use `MIGHT_WAIT`. Mark the definition instead. If
-  another file in the library calls the function, declare it again in a private
-  header, with the mark.
+- I/O completion callbacks may only spin, so never mark them `MIGHT_WAIT`. They
+  continue their I/O with `io_async_resume()`.
+- Clang does not notice that a function returns with a page claim, a mutex or
+  the insert lock held, or releases its caller's. Mark such a function
+  `ENTERS_LOCK_SECTION` or `LEAVES_LOCK_SECTION`, in addition to the mark of its
+  level.
+- Public headers cannot use these marks. Mark the definition instead. If another
+  file in the library calls the function, declare it again in a private header,
+  with the mark.
 
-Clang can be wrong in two ways:
+Clang can be wrong in three ways:
 
 - A mark covers every call of a function, whatever the arguments, and every
   function stored in a pointer. If a call cannot wait, move it to a function of
   its own, marked `DOES_NOT_WAIT`, as `io_async_resume()` is. Clang does not
   check that function, but debug builds still do.
-- Clang does not tell spin locks apart, and does not compare conditions. So it
-  rejects holding two of them, and taking and releasing one under two separate
-  but equal conditions. Restructure the code.
+- Clang does not compare conditions. So it rejects taking and releasing a spin
+  lock under two separate but equal conditions. Restructure the code.
+- Clang does not see that `cache_try_claim()` failed. So it rejects running a
+  task after that. Restructure the code.
 
 Clang does not check
 
-- page claims, mutexes and the memtable insert lock. Debug builds do;
+- running a task with two locks held, if one of them was released first. It then
+  believes that both were. Debug builds do;
 - whether the level of a wait is high enough. The simulation does;
+- allocating or freeing memory with a spin lock held, although the heap has a
+  lock of its own. Nothing does;
 - the order in which locks are taken. Nothing does.
 
 Tests, tools and benchmarks need no marks, because the Makefile compiles them
-with `SPLINTERDB_UNMARKED_WAITS_ALLOWED`. In them, the compiler checks only the
-spin locks.
+with `SPLINTERDB_UNMARKED_WAITS_ALLOWED`. In them, the compiler checks only what
+they do with a lock held.
 
 ### By debug builds
 
 Debug builds count what each thread holds, and assert that it may wait at the
 level that it asks for. A function which only sometimes waits should begin with
-`might_yield()`, `might_wait_for_io()`, or `might_help()`, so that the assertion
-fails on every bad call and not only when the wait happens.
+`might_spin()`, `might_yield()`, `might_wait_for_io()`, or `might_help()`, so
+that the assertion fails on every bad call and not only when the wait happens.
 
 The counts belong to threads. A thread which hands a claimed page to another
 must call `wait_note_released(WAIT_RESOURCE_PAGE_CLAIM)`, and the receiver must

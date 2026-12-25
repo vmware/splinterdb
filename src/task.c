@@ -109,13 +109,13 @@ task_tracker_notify_all(task_tracker_list *completed)
  * Background task management
  ****************************************/
 
-MIGHT_WAIT static inline void
+MIGHT_WAIT ENTERS_LOCK_SECTION static inline void
 task_group_lock(task_group *group)
 {
    platform_condvar_lock(&group->cv);
 }
 
-static inline void
+LEAVES_LOCK_SECTION static inline void
 task_group_unlock(task_group *group)
 {
    platform_condvar_unlock(&group->cv);
@@ -153,10 +153,10 @@ task_group_get_next_task(task_group *group)
 }
 
 /*
- * Do not need to hold lock on the group. (And advisably should not
- * hold lock on group for performance reasons.)
+ * The caller must not hold the lock on the group. Clang does not ask for the
+ * mark, because it cannot tell what the task might call.
  */
-MIGHT_WAIT static void
+MIGHT_HELP static void
 task_group_run_task(task_group *group, task *assigned_task, bool32 foreground)
 {
    const threadid tid = platform_get_tid();
@@ -201,7 +201,7 @@ task_group_run_task(task_group *group, task *assigned_task, bool32 foreground)
  * We sit in an endless-loop looking for work to do and execute the tasks
  * enqueued.
  */
-MIGHT_WAIT static void
+MIGHT_HELP static void
 task_worker_thread(void *arg)
 {
    task_group *group = (task_group *)arg;
@@ -355,7 +355,7 @@ task_enqueue(task_system *ts,
  * queue_scale_percent of the number of background threads for that
  * group.
  */
-MIGHT_WAIT static platform_status
+MIGHT_HELP static platform_status
 task_group_perform_one(task_group *group, uint64 queue_scale_percent)
 {
    /* We do the queue size comparison in this round-about way to avoid

@@ -105,19 +105,19 @@ typedef void *(*io_get_context_fn)(io_handle *io);
  * An abstract IO interface, holding different IO Ops function pointers.
  */
 typedef struct io_ops {
-   CALL_MIGHT_WAIT io_read_fn            read;
-   CALL_MIGHT_WAIT io_write_fn           write;
-   io_range_is_readable_fn               range_is_readable;
-   io_async_state_init_fn                async_state_init;
-   CALL_MIGHT_WAIT io_cleanup_fn         cleanup;
-   CALL_MIGHT_WAIT io_wait_all_fn        wait_all;
-   CALL_MIGHT_WAIT io_durable_barrier_fn durable_barrier;
-   io_register_thread_fn                 register_thread;
-   io_deregister_thread_fn               deregister_thread;
-   io_max_latency_elapsed_fn             max_latency_elapsed;
-   io_print_stats_fn                     print_stats;
-   io_reset_stats_fn                     reset_stats;
-   io_get_context_fn                     get_context;
+   CALL_MIGHT_WAIT io_read_fn              read;
+   CALL_MIGHT_WAIT io_write_fn             write;
+   CALL_MIGHT_SPIN io_range_is_readable_fn range_is_readable;
+   io_async_state_init_fn                  async_state_init;
+   CALL_MIGHT_WAIT io_cleanup_fn           cleanup;
+   CALL_MIGHT_WAIT io_wait_all_fn          wait_all;
+   CALL_MIGHT_WAIT io_durable_barrier_fn   durable_barrier;
+   io_register_thread_fn                   register_thread;
+   io_deregister_thread_fn                 deregister_thread;
+   io_max_latency_elapsed_fn               max_latency_elapsed;
+   io_print_stats_fn                       print_stats;
+   io_reset_stats_fn                       reset_stats;
+   io_get_context_fn                       get_context;
 } io_ops;
 
 /*
@@ -171,7 +171,7 @@ io_read(io_handle *io, void *buf, uint64 bytes, uint64 addr)
  * rest of the IO interface, modifying the backing object independently is not
  * supported.
  */
-static inline platform_status
+MIGHT_SPIN static inline platform_status
 io_range_is_readable(io_handle *io, uint64 addr, uint64 bytes, bool32 *readable)
 {
    return io->ops->range_is_readable(io, addr, bytes, readable);
@@ -251,9 +251,10 @@ io_async_run(void *buffer)
 
 /*
  * For completion callbacks, which may not wait. Continues an I/O which
- * io_async_run() started, so the I/O context is already set up.
+ * io_async_run() started, so the I/O context is already set up. Might spin if
+ * it has to submit the I/O again.
  */
-DOES_NOT_WAIT static inline async_status
+MIGHT_SPIN DOES_NOT_WAIT static inline async_status
 io_async_resume(void *buffer)
 {
    io_async_state *state = (io_async_state *)buffer;

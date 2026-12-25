@@ -333,7 +333,7 @@ typedef struct core_range_iterator {
  *----------------------------------------------------------------------
  */
 
-MIGHT_WAIT platform_status
+MIGHT_HELP platform_status
 core_insert(core_handle   *spl,
             key            tuple_key,
             message        data,
@@ -410,7 +410,7 @@ core_mkfs(core_handle      *spl,
           allocator_root_id id,
           platform_heap_id  hid);
 
-MIGHT_WAIT platform_status
+MIGHT_HELP platform_status
 core_mount(core_handle      *spl,
            core_config      *cfg,
            allocator        *al,
@@ -434,7 +434,7 @@ core_mount(core_handle      *spl,
  * force it immediately.  Beware that polling a quiescent database forces a
  * rotation per call.  See core.c for the full contract.
  */
-MIGHT_WAIT platform_status
+MIGHT_HELP platform_status
 core_checkpoint(core_handle *spl, uint64 rotation_timeout_ns);
 
 /*
@@ -442,7 +442,7 @@ core_checkpoint(core_handle *spl, uint64 rotation_timeout_ns);
  * loss.  Writers run concurrently with the in-memory log-group cut, page
  * graduation, writeback, and the device barrier.
  */
-MIGHT_WAIT platform_status
+MIGHT_HELP platform_status
 core_durable_barrier(core_handle *spl);
 
 /* Take the durability cut now and enqueue the slow wait. Close drains the
@@ -476,14 +476,14 @@ core_durable_barrier_async(core_handle                    *spl,
  * not be guaranteed.  Whether the next mount needs log replay or an allocator
  * rebuild is deliberately not part of this return value.
  */
-MIGHT_WAIT platform_status
+MIGHT_HELP platform_status
 core_unmount(core_handle *spl, bool32 force);
 
 /* Unmount the database and erase it from the disk */
-MIGHT_WAIT void
+MIGHT_HELP void
 core_destroy(core_handle *spl);
 
-MIGHT_WAIT void
+MIGHT_HELP void
 core_perform_tasks(core_handle *spl);
 
 MIGHT_WAIT void

@@ -832,7 +832,7 @@ out:
  * this wait -- once the cut is published, either that sealed/live pair or a
  * later completed root is already a complete recovery route.
  */
-MIGHT_WAIT static platform_status
+MIGHT_HELP static platform_status
 core_checkpoint_wait_for_publication(core_handle *spl, uint64 target)
 {
    help_waiter waiter = CORE_CHECKPOINT_WAITER(spl);
@@ -1261,7 +1261,7 @@ core_memtable_iterator_deinit(btree_iterator *itor)
  * On success, returns the current memtable with the insert lock held. The
  * caller must release it with memtable_end_insert().
  */
-MIGHT_WAIT static platform_status
+MIGHT_HELP ENTERS_LOCK_SECTION static platform_status
 core_begin_memtable_insert(core_handle *spl, uint64 *generation, memtable **mt)
 {
    platform_status rc =
@@ -2749,7 +2749,7 @@ core_catch_up_dec_ref(core_handle *spl, const core_catch_up_ref *ref)
  * Precondition: the caller holds the insert lock.
  * Postcondition: this function has released the insert lock on every return.
  */
-MIGHT_WAIT static platform_status
+MIGHT_WAIT LEAVES_LOCK_SECTION static platform_status
 core_fetch_and_update_catch_up(core_handle         *spl,
                                key                  tuple_key,
                                uint64               catch_up_boundary,
@@ -3315,7 +3315,7 @@ core_destroy_stats(core_handle *spl)
  */
 
 /* Defined below.  Recovery uses it to fold replayed records into the tree. */
-MIGHT_WAIT static bool32
+MIGHT_HELP static bool32
 core_quiesce(core_handle *spl);
 
 /*
@@ -3450,7 +3450,7 @@ core_rebuild_allocations(core_handle                  *spl,
  * the records of a truncated stream are a valid prefix on their own, but
  * anything written after it would be applied on top of a gap.
  */
-MIGHT_WAIT static platform_status
+MIGHT_HELP static platform_status
 core_replay_log(core_handle *spl,
                 log_head     head,
                 uint64       first_unincorporated_generation,
@@ -3527,7 +3527,7 @@ core_replay_log(core_handle *spl,
  * session's live log has NOT been cut yet: replay must not write the records it
  * is reading back out, and the new log must be allocated from the second map.
  */
-MIGHT_WAIT static platform_status
+MIGHT_HELP static platform_status
 core_recover_replay(core_handle                  *spl,
                     const superblock_tree_record *rec,
                     const uint64                  first_invalid_group[2])
@@ -4174,7 +4174,7 @@ core_checkpoint_target_status(core_handle *spl,
    return rc;
 }
 
-MIGHT_WAIT static platform_status
+MIGHT_HELP static platform_status
 core_checkpoint_from_generation(core_handle *spl,
                                 uint64       target,
                                 uint64       rotation_timeout_ns)
@@ -4363,7 +4363,7 @@ end_insert_epoch:
    return rc;
 }
 
-MIGHT_WAIT static platform_status
+MIGHT_HELP static platform_status
 core_durable_barrier_finish(core_durable_barrier_state *state)
 {
    core_handle *spl = state->spl;
@@ -4396,7 +4396,7 @@ core_durable_barrier(core_handle *spl)
 /* A checkpoint/publication wait may pump the normal queue. Defer another
  * barrier reached by that pump instead of building a chain of blocking waits
  * on this thread's stack. Independent workers may still finish concurrently. */
-MIGHT_WAIT static void
+MIGHT_HELP static void
 core_durable_barrier_task(task *work)
 {
    core_durable_barrier_state *state = (core_durable_barrier_state *)work;

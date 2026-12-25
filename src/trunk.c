@@ -4477,7 +4477,7 @@ bundle_compactions_extract_through_locked(trunk_pivot_state *state,
    return result;
 }
 
-static pivot_state_compaction_create_info
+MIGHT_SPIN static pivot_state_compaction_create_info
 trunk_pivot_state_get_compaction_create_info(trunk_pivot_state *state,
                                              bool32             is_leaf,
                                              const bundle      *pivot_bundle)
@@ -4494,7 +4494,7 @@ trunk_pivot_state_get_compaction_create_info(trunk_pivot_state *state,
    return result;
 }
 
-static void
+MIGHT_SPIN static void
 trunk_pivot_state_mark_abandoned(trunk_pivot_state *state,
                                  platform_status    maplet_compaction_rc)
 {
@@ -4504,7 +4504,7 @@ trunk_pivot_state_mark_abandoned(trunk_pivot_state *state,
    trunk_pivot_state_unlock(state);
 }
 
-static void
+MIGHT_SPIN static void
 trunk_pivot_state_assert_abandoned(trunk_pivot_state *state)
 {
    trunk_pivot_state_lock(state);
@@ -4512,7 +4512,7 @@ trunk_pivot_state_assert_abandoned(trunk_pivot_state *state)
    trunk_pivot_state_unlock(state);
 }
 
-static trunk_pivot_state_detached_protected
+MIGHT_SPIN static trunk_pivot_state_detached_protected
 trunk_pivot_state_detach_protected(trunk_pivot_state *state)
 {
    trunk_pivot_state_detached_protected result;
@@ -4565,7 +4565,7 @@ trunk_pivot_state_deinit_protected(trunk_pivot_state *state,
    trunk_pivot_state_destroy_detached_protected(state, &detached, completed);
 }
 
-static bool32
+MIGHT_SPIN static bool32
 trunk_pivot_state_abort_bundle_compaction_if_abandoned(
    trunk_pivot_state *state,
    bundle_compaction *compaction,
@@ -4589,7 +4589,7 @@ trunk_pivot_state_abort_bundle_compaction_if_abandoned(
    return result;
 }
 
-static bool32
+MIGHT_SPIN static bool32
 trunk_pivot_state_finish_bundle_compaction(trunk_pivot_state *state,
                                            bundle_compaction *compaction,
                                            platform_status    rc)
@@ -4616,7 +4616,7 @@ trunk_pivot_state_finish_bundle_compaction(trunk_pivot_state *state,
    return must_enqueue_maplet_compaction;
 }
 
-static void
+MIGHT_SPIN static void
 trunk_pivot_state_append_compaction(trunk_pivot_state *state,
                                     bundle_compaction *compaction)
 {
@@ -4696,7 +4696,7 @@ trunk_pivot_state_prepare_maplet_compaction(
    return rc;
 }
 
-static uint64
+MIGHT_SPIN static uint64
 trunk_pivot_state_count_compactions(trunk_pivot_state *state)
 {
    uint64 result = 0;
@@ -4733,7 +4733,7 @@ trunk_pivot_state_init_protected(trunk_pivot_state *state,
    return STATUS_OK;
 }
 
-debug_only static void
+MIGHT_SPIN debug_only static void
 trunk_pivot_state_print_protected(trunk_pivot_state   *state,
                                   platform_log_handle *log,
                                   int                  indent)
@@ -4885,7 +4885,7 @@ trunk_pivot_state_decref(trunk_pivot_state *state)
    return oldrc - 1;
 }
 
-debug_only static void
+MIGHT_SPIN debug_only static void
 trunk_pivot_state_print(trunk_pivot_state   *state,
                         platform_log_handle *log,
                         const data_config   *data_cfg,
@@ -4905,7 +4905,7 @@ trunk_pivot_state_print(trunk_pivot_state   *state,
    trunk_pivot_state_print_protected(state, log, indent);
 }
 
-debug_only static void
+MIGHT_SPIN debug_only static void
 trunk_pivot_state_map_print(trunk_pivot_state_map *map,
                             platform_log_handle   *log,
                             const data_config     *data_cfg)
@@ -5293,7 +5293,7 @@ trunk_apply_changes_maplet_compaction(trunk_context *context,
    return STATUS_OK;
 }
 
-static bool32
+MIGHT_SPIN static bool32
 trunk_pivot_state_validate_maplet_compaction(
    trunk_pivot_state                *state,
    const maplet_compaction_snapshot *snapshot)

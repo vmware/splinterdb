@@ -153,7 +153,7 @@ splinterdb_assert_thread_registered(void)
    platform_assert_status_ok(rc);
 }
 
-MIGHT_WAIT int
+MIGHT_HELP int
 splinterdb_notification_wait(splinterdb              *kvs,
                              splinterdb_notification *notification)
 {
@@ -561,7 +561,7 @@ splinterdb_config_read_disk_geometry(const char    *filename,
 /*
  * Internal function for create or open
  */
-MIGHT_WAIT int
+MIGHT_HELP int
 splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
                           splinterdb             **kvs_out,      // OUT
                           bool                     open_existing // IN
@@ -763,7 +763,7 @@ deinit_kvhandle:
    return platform_status_to_int(status);
 }
 
-MIGHT_WAIT int
+MIGHT_HELP int
 splinterdb_create(const splinterdb_config *cfg, // IN
                   splinterdb             **kvs  // OUT
 )
@@ -771,7 +771,7 @@ splinterdb_create(const splinterdb_config *cfg, // IN
    return splinterdb_create_or_open(cfg, kvs, FALSE);
 }
 
-MIGHT_WAIT int
+MIGHT_HELP int
 splinterdb_open(const splinterdb_config *cfg, // IN
                 splinterdb             **kvs  // OUT
 )
@@ -856,7 +856,7 @@ splinterdb_get_cost_stats(splinterdb *kvs, splinterdb_cost_stats *stats)
  *      On success or any forced close, *kvs_in is freed and set to NULL.
  *-----------------------------------------------------------------------------
  */
-MIGHT_WAIT int
+MIGHT_HELP int
 splinterdb_close(splinterdb **kvs_in, bool32 force) // IN
 {
    splinterdb *kvs = *kvs_in;
@@ -1057,7 +1057,7 @@ splinterdb_lookup(splinterdb               *kvs, // IN
  *      None.
  *-----------------------------------------------------------------------------
  */
-MIGHT_WAIT static int
+MIGHT_HELP static int
 splinterdb_insert_message(splinterdb    *kvs,       // IN
                           slice          user_key,  // IN
                           message        msg,       // IN
@@ -1092,7 +1092,7 @@ splinterdb_message_blob(message value)
                               - offsetof(splinterdb_blob, bytes));
 }
 
-MIGHT_WAIT static int
+MIGHT_HELP static int
 splinterdb_apply_value(splinterdb               *kvs,
                        slice                     user_key,
                        message                   value,
@@ -1113,7 +1113,7 @@ splinterdb_apply_value(splinterdb               *kvs,
    return splinterdb_insert_message(kvs, user_key, msg, result);
 }
 
-MIGHT_WAIT int
+MIGHT_HELP int
 splinterdb_insert(splinterdb               *kvsb,
                   slice                     user_key,
                   message                   value,
@@ -1234,7 +1234,7 @@ splinterdb_blob_release(message *value)
    splinterdb_stats_read_unlock(kvs);
 }
 
-MIGHT_WAIT int
+MIGHT_HELP int
 splinterdb_delete(splinterdb               *kvsb,
                   slice                     user_key,
                   splinterdb_lookup_result *old_result)
@@ -1245,7 +1245,7 @@ splinterdb_delete(splinterdb               *kvsb,
       kvsb, user_key, DELETE_MESSAGE, _old_result);
 }
 
-MIGHT_WAIT int
+MIGHT_HELP int
 splinterdb_update(splinterdb               *kvsb,
                   slice                     user_key,
                   message                   update,
@@ -1261,7 +1261,7 @@ splinterdb_update(splinterdb               *kvsb,
       kvsb, user_key, update, MESSAGE_TYPE_UPDATE, old_result);
 }
 
-MIGHT_WAIT int
+MIGHT_HELP int
 splinterdb_optimize_full(splinterdb                        *kvs,
                          const splinterdb_optimize_options *options)
 {
@@ -1325,7 +1325,7 @@ splinterdb_optimize_full(splinterdb                        *kvs,
    return 0;
 }
 
-MIGHT_WAIT int
+MIGHT_HELP int
 splinterdb_durable_barrier(splinterdb              *kvs,
                            splinterdb_notification *notification)
 {
@@ -1574,7 +1574,7 @@ splinterdb_stats_print_lookup(splinterdb *kvs)
    splinterdb_stats_read_unlock(kvs);
 }
 
-MIGHT_WAIT void
+MIGHT_HELP void
 splinterdb_stats_reset(splinterdb *kvs)
 {
    splinterdb_assert_thread_registered();

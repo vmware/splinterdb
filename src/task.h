@@ -243,7 +243,7 @@ task_enqueue(task_system *ts,
  *   perform any tasks on that queue unless the number of background
  *   threads for that queue is 0.
  */
-MIGHT_WAIT platform_status
+MIGHT_HELP platform_status
 task_perform_one_if_needed(task_system *ts, uint64 queue_scale_percent);
 
 /*
@@ -253,7 +253,7 @@ task_perform_one_if_needed(task_system *ts, uint64 queue_scale_percent);
  *
  * To run tasks while waiting for something, use help_wait() instead.
  */
-MIGHT_WAIT RAW_WAIT static inline platform_status
+MIGHT_HELP RAW_WAIT static inline platform_status
 task_perform_one(task_system *ts)
 {
    return task_perform_one_if_needed(ts, 0);
@@ -264,7 +264,7 @@ task_perform_one(task_system *ts)
  * Returns as soon as it finds the queue is empty.  Useful
  * specifically when you are preparing to shut down the task system.
  */
-MIGHT_WAIT void
+MIGHT_HELP void
 task_perform_all(task_system *ts);
 
 /* TRUE if there are no running or waiting tasks. */
@@ -276,7 +276,7 @@ task_system_is_quiescent(task_system *ts);
  * background tasks. Once the system is quiescent, no new tasks will be
  * enqueued unless the application does so.
  */
-MIGHT_WAIT platform_status
+MIGHT_HELP platform_status
 task_perform_until_quiescent(task_system *ts);
 
 /*

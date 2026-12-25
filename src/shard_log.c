@@ -265,7 +265,7 @@ shard_log_operations_are_after(shard_log *log, log_durable_ticket ticket)
    return TRUE;
 }
 
-MIGHT_WAIT static page_handle *
+MIGHT_WAIT ENTERS_LOCK_SECTION static page_handle *
 shard_log_alloc(shard_log       *log,
                 shard_log_group *group,
                 uint64          *next_extent,
@@ -2202,7 +2202,7 @@ shard_log_valid_extent_addr(cache *cc, shard_log_config *cfg, uint64 addr)
  * file backend has prefix-shaped EOF, but the abstract interface also permits
  * backends with holes.
  */
-static platform_status
+MIGHT_SPIN static platform_status
 shard_log_extent_readable_pages(cache            *cc,
                                 shard_log_config *cfg,
                                 uint64            extent_addr,
