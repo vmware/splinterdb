@@ -287,7 +287,7 @@ async_wait_queue_deinit(async_wait_queue *queue)
 }
 
 /* Internal function. */
-static inline void
+ENTERS_SPIN_SECTION IMPLEMENTS_SPIN_LOCK static inline void
 async_wait_queue_lock(async_wait_queue *q)
 {
    while (__sync_lock_test_and_set(&q->lock, 1)) {
@@ -297,7 +297,7 @@ async_wait_queue_lock(async_wait_queue *q)
 }
 
 /* Internal function. */
-static inline void
+LEAVES_SPIN_SECTION IMPLEMENTS_SPIN_LOCK static inline void
 async_wait_queue_unlock(async_wait_queue *q)
 {
    wait_note_released(WAIT_RESOURCE_SPIN_LOCK);

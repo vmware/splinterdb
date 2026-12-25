@@ -3,9 +3,9 @@
 
 #pragma once
 
-#include "might_wait.h"
 #include "platform_assert.h"
 #include "platform_status.h"
+#include "wait.h"
 #include <pthread.h>
 
 typedef struct platform_condvar {
@@ -30,13 +30,16 @@ platform_condvar_broadcast(platform_condvar *cv);
 MIGHT_WAIT static inline void
 platform_condvar_lock(platform_condvar *cv)
 {
+   might_yield();
    int rc = pthread_mutex_lock(&cv->lock);
    platform_assert(rc == 0, "pthread_mutex_lock failed with error %d", rc);
+   wait_note_acquired(WAIT_RESOURCE_MUTEX);
 }
 
 static inline void
 platform_condvar_unlock(platform_condvar *cv)
 {
+   wait_note_released(WAIT_RESOURCE_MUTEX);
    int rc = pthread_mutex_unlock(&cv->lock);
    platform_assert(rc == 0, "pthread_mutex_unlock failed with error %d", rc);
 }

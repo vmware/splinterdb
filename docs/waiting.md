@@ -107,7 +107,6 @@ Clang can be wrong in two ways:
 Clang does not check
 
 - page claims, mutexes and the memtable insert lock. Debug builds do;
-- the lock of an async wait queue, although it is a spin lock. Debug builds do;
 - whether the level of a wait is high enough. The simulation does;
 - the order in which locks are taken. Nothing does.
 
