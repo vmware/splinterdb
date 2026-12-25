@@ -4,6 +4,7 @@
 #pragma once
 
 #include "splinterdb/platform_linux/public_platform.h"
+#include "might_wait.h"
 #include "platform_status.h"
 #include "platform_heap.h"
 #include "platform_util.h"
@@ -28,7 +29,14 @@ platform_get_tid()
    return xxxtid;
 }
 
-static inline platform_status
+/* The public header cannot use MIGHT_WAIT, so mark these here. */
+MIGHT_WAIT int
+platform_register_thread(void);
+
+MIGHT_WAIT void
+platform_deregister_thread(void);
+
+MIGHT_WAIT static inline platform_status
 platform_ensure_thread_registered()
 {
    extern __thread threadid xxxtid;
@@ -52,16 +60,16 @@ platform_linux_get_pid()
 typedef void (*process_event_callback)(threadid, void *);
 
 typedef struct process_event_callback_list_node {
-   process_event_callback                   termination;
+   CALL_MIGHT_WAIT process_event_callback   termination;
    void                                    *arg;
    struct process_event_callback_list_node *next;
 } process_event_callback_list_node;
 
-platform_status
+MIGHT_WAIT platform_status
 platform_linux_add_process_event_callback(
    process_event_callback_list_node *node);
 
-void
+MIGHT_WAIT void
 platform_linux_remove_process_event_callback(
    process_event_callback_list_node *node);
 
@@ -75,14 +83,14 @@ typedef void (*platform_thread_worker)(void *);
 
 typedef pthread_t platform_thread;
 
-platform_status
+MIGHT_WAIT platform_status
 platform_thread_create(platform_thread       *thread,
                        bool32                 detached,
                        platform_thread_worker worker,
                        void                  *arg,
                        platform_heap_id       heap_id);
 
-platform_status
+MIGHT_WAIT platform_status
 platform_thread_join(platform_thread *thread);
 
 threadid

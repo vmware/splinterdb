@@ -157,14 +157,14 @@ typedef struct superblock_context {
  * valid record.  Opens the image read-only and does not mount or recover it.
  * The image must not change during inspection.
  */
-platform_status
+MIGHT_WAIT platform_status
 superblock_read_bootstrap(const char *filename, superblock *image);
 
 /*
  * Read the geometry from the newest valid bootstrap record.  The full mount
  * later rechecks it against the resolved allocator configuration.
  */
-platform_status
+MIGHT_WAIT platform_status
 superblock_read_geometry(const char *filename, disk_geometry *geometry);
 
 /* Allocate the in-memory image.  Does no I/O. */
@@ -189,7 +189,7 @@ superblock_context_deinit(superblock_context *ctx);
  *
  * Must call superblock_init() first.
  */
-platform_status
+MIGHT_WAIT platform_status
 superblock_mount(superblock_context *ctx, const allocator_config *cfg);
 
 /*
@@ -199,7 +199,7 @@ superblock_mount(superblock_context *ctx, const allocator_config *cfg);
  *
  * Must call superblock_init() first.
  */
-platform_status
+MIGHT_WAIT platform_status
 superblock_format(superblock_context *ctx, const allocator_config *cfg);
 
 /*
@@ -275,7 +275,7 @@ superblock_snapshot_allocator(superblock_context *ctx, uint64 map_addr);
  * intact in the other slot.  This is the single durability boundary for the
  * transitions above.
  */
-platform_status
+MIGHT_WAIT platform_status
 superblock_make_durable(superblock_context *ctx);
 
 /* ---- Read-only accessors on the in-memory image ---- */

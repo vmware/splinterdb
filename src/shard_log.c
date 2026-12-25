@@ -39,14 +39,14 @@ static const page_type shard_log_page_type_table[NUM_BLOB_BATCHES + 1] = {
    [1 ... NUM_BLOB_BATCHES] = PAGE_TYPE_BLOB,
 };
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_graduate_through(shard_log *log, log_durable_ticket target);
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_wait_for_ticket_to_be_durable(shard_log         *log,
                                         log_durable_ticket target);
 
-static void
+MIGHT_WAIT static void
 shard_log_destroy(shard_log *log);
 
 #if SPLINTER_DEBUG
@@ -217,7 +217,7 @@ shard_log_handle_ref_acquire(shard_log *log)
 }
 
 /* Release either the owner reference or a durability-ticket reference. */
-static void
+MIGHT_WAIT static void
 shard_log_handle_ref_release(shard_log *log)
 {
    uint64 old = __atomic_fetch_sub(&log->handle_refs, 1, __ATOMIC_ACQ_REL);
@@ -265,7 +265,7 @@ shard_log_operations_are_after(shard_log *log, log_durable_ticket ticket)
    return TRUE;
 }
 
-static page_handle *
+MIGHT_WAIT ENTERS_LOCK_SECTION static page_handle *
 shard_log_alloc(shard_log       *log,
                 shard_log_group *group,
                 uint64          *next_extent,
@@ -537,7 +537,7 @@ shard_log_validate_page_records(cache            *cc,
    return STATUS_OK;
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_measure_page_records(cache            *cc,
                                shard_log_config *cfg,
                                page_handle      *page,
@@ -842,7 +842,7 @@ shard_log_group_reset(shard_log *log, shard_log_group *group, uint64 id)
 
 /* Preserve all-I/O-first pipelining by calling these group helpers in passes.
  */
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_group_retry_writebacks(shard_log_group *group)
 {
    platform_status result = STATUS_OK;
@@ -857,7 +857,7 @@ shard_log_group_retry_writebacks(shard_log_group *group)
    return result;
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_group_wait_for_writebacks(shard_log_group *group)
 {
    platform_status result = STATUS_OK;
@@ -965,7 +965,7 @@ cleanup:
 }
 
 /* Return an unused candidate group to its allocation source. */
-static void
+MIGHT_WAIT static void
 shard_log_put_unused_group(shard_log *log, shard_log_group *group)
 {
    if (group == NULL) {
@@ -1000,7 +1000,7 @@ shard_log_put_unused_group(shard_log *log, shard_log_group *group)
  * a group, so normal bursts scale with device latency while low-memory progress
  * retains a bounded reserve.
  */
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_allocate_group(shard_log *log, shard_log_group **group_out)
 {
    platform_mutex_lock(&log->group_pool_lock);
@@ -1050,7 +1050,7 @@ shard_log_allocate_group(shard_log *log, shard_log_group **group_out)
  * once, in full -- so there is never a partially-filled log page on disk to be
  * rewritten later.
  */
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_graduate_buffer_internal(shard_log             *log,
                                    shard_log_group       *group,
                                    shard_log_thread_data *thread_data,
@@ -1132,7 +1132,7 @@ shard_log_graduate_buffer_internal(shard_log             *log,
    return STATUS_OK;
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_graduate_ordinary_buffer(shard_log             *log,
                                    shard_log_group       *group,
                                    shard_log_thread_data *thread_data)
@@ -1140,7 +1140,7 @@ shard_log_graduate_ordinary_buffer(shard_log             *log,
    return shard_log_graduate_buffer_internal(log, group, thread_data, FALSE);
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_graduate_final_buffer(shard_log *log, shard_log_group *group)
 {
    platform_assert(group->state == SHARD_LOG_GROUP_TERMINATING);
@@ -1244,7 +1244,7 @@ shard_log_prepared_state_deinit(log_write_prepared *prepared)
    prepared->log = NULL;
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_write_prepare(log_handle         *logh,
                         key                 tuple_key,
                         message             msg,
@@ -1544,7 +1544,7 @@ shard_log_find_next_group_to_graduate(shard_log         *log,
 #define SHARD_LOG_WAITER YIELD_WAITER_WITH_BACKOFF(100, 3200)
 
 /* Wait for every operation which selected this group before its cut. */
-static void
+MIGHT_WAIT static void
 shard_log_wait_for_operations(shard_log *log, log_durable_ticket ticket)
 {
    yield_waiter waiter = SHARD_LOG_WAITER;
@@ -1559,7 +1559,7 @@ shard_log_wait_for_operations(shard_log *log, log_durable_ticket ticket)
  * wait for that final id store before modifying the selected group. This makes
  * accepting.id the ordered publication handoff between adjacent cutters.
  */
-static void
+MIGHT_WAIT static void
 shard_log_wait_for_accepting_publication(shard_log       *log,
                                          shard_log_group *current)
 {
@@ -1591,7 +1591,7 @@ shard_log_wait_for_accepting_publication(shard_log       *log,
  * after a normal successor is fully linked, while NULL is the final seal
  * publication. Wait for either publication without contending with cutters.
  */
-static void
+MIGHT_WAIT static void
 shard_log_wait_for_cut(shard_log *log, log_durable_ticket ticket)
 {
    yield_waiter waiter = SHARD_LOG_WAITER;
@@ -1617,7 +1617,7 @@ shard_log_wait_for_cut(shard_log *log, log_durable_ticket ticket)
 }
 
 /* graduate_lock must be held. */
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_graduate_group(shard_log *log, shard_log_group *group)
 {
    platform_assert(group->close != SHARD_LOG_CLOSE_NONE);
@@ -1749,7 +1749,7 @@ shard_log_graduate_through(shard_log *log, log_durable_ticket target)
  * Publish and remove exactly the newly durable numeric prefix.
  * durability_lock is held and the device barrier has succeeded.
  */
-static void
+MIGHT_WAIT static void
 shard_log_publish_durable_prefix(shard_log         *log,
                                  log_durable_ticket previous_durable,
                                  log_durable_ticket target)
@@ -1867,7 +1867,7 @@ shard_log_wait_for_ticket_to_be_durable(shard_log         *log,
    return result;
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_make_durable_begin(log_handle *logh, log_durable_ticket *ticket_out)
 {
    platform_assert(ticket_out != NULL);
@@ -1985,7 +1985,7 @@ shard_log_make_durable_begin(log_handle *logh, log_durable_ticket *ticket_out)
    return STATUS_OK;
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_make_durable_wait(log_handle *logh, log_durable_ticket ticket)
 {
    shard_log      *log = (shard_log *)logh;
@@ -1994,7 +1994,7 @@ shard_log_make_durable_wait(log_handle *logh, log_durable_ticket ticket)
    return rc;
 }
 
-platform_status
+MIGHT_WAIT platform_status
 shard_log_seal(log_handle *logh)
 {
    shard_log         *log    = (shard_log *)logh;
@@ -2107,7 +2107,7 @@ shard_log_destroy(shard_log *log)
    platform_free(log->heap_id, log);
 }
 
-static void
+MIGHT_WAIT static void
 shard_log_deinit(log_handle *logh)
 {
    shard_log *log = (shard_log *)logh;
@@ -2202,7 +2202,7 @@ shard_log_valid_extent_addr(cache *cc, shard_log_config *cfg, uint64 addr)
  * file backend has prefix-shaped EOF, but the abstract interface also permits
  * backends with holes.
  */
-static platform_status
+MIGHT_SPIN static platform_status
 shard_log_extent_readable_pages(cache            *cc,
                                 shard_log_config *cfg,
                                 uint64            extent_addr,
@@ -2224,7 +2224,7 @@ shard_log_extent_readable_pages(cache            *cc,
 }
 
 /* Issue every safe prefetch before the caller starts waiting on cache_get(). */
-static void
+MIGHT_WAIT static void
 shard_log_prefetch_readable_pages(
    cache            *cc,
    shard_log_config *cfg,
@@ -2250,7 +2250,7 @@ shard_log_prefetch_readable_pages(
    }
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_recover_page_blob_allocations(cache            *cc,
                                         shard_log_config *cfg,
                                         page_handle      *page,
@@ -2468,7 +2468,7 @@ shard_log_cleanup_failed_init(shard_log *log)
    platform_mutex_destroy(&log->group_pool_lock);
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_init(shard_log        *log,
                cache            *cc,
                shard_log_config *cfg,
@@ -2662,7 +2662,7 @@ shard_log_iterator_can_next(iterator *itorh)
    return itor->pos < itor->num_entries;
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_iterator_load_key(shard_log_iterator *itor)
 {
    if (itor->pos < itor->num_entries) {
@@ -2675,7 +2675,7 @@ shard_log_iterator_load_key(shard_log_iterator *itor)
    return STATUS_OK;
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_iterator_next(iterator *itorh)
 {
    shard_log_iterator *itor = (shard_log_iterator *)itorh;
@@ -2840,7 +2840,7 @@ shard_log_iterator_accept_group(shard_log_iterator *itor,
    return STATUS_OK;
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_iterator_init(cache              *cc,
                         shard_log_config   *cfg,
                         platform_heap_id    hid,

@@ -287,9 +287,10 @@ async_wait_queue_deinit(async_wait_queue *queue)
 }
 
 /* Internal function. */
-static inline void
+ENTERS_SPIN_SECTION IMPLEMENTS_LOCK static inline void
 async_wait_queue_lock(async_wait_queue *q)
 {
+   might_spin();
    while (__sync_lock_test_and_set(&q->lock, 1)) {
       spin_wait();
    }
@@ -297,7 +298,7 @@ async_wait_queue_lock(async_wait_queue *q)
 }
 
 /* Internal function. */
-static inline void
+LEAVES_SPIN_SECTION IMPLEMENTS_LOCK static inline void
 async_wait_queue_unlock(async_wait_queue *q)
 {
    wait_note_released(WAIT_RESOURCE_SPIN_LOCK);
@@ -392,7 +393,7 @@ async_wait_queue_remove(async_wait_queue *queue,
 }
 
 /* Public: notify one waiter that the condition has become true. */
-static inline void
+MIGHT_SPIN static inline void
 async_wait_queue_release_one(async_wait_queue *q)
 {
    volatile async_waiter *waiter;
@@ -422,7 +423,7 @@ async_wait_queue_release_one(async_wait_queue *q)
 }
 
 /* Public: notify all waiters that the condition has become true. */
-static inline void
+MIGHT_SPIN static inline void
 async_wait_queue_release_all(async_wait_queue *q)
 {
    volatile async_waiter *waiter = NULL;

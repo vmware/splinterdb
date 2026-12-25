@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #pragma once
+#include "might_wait.h"
 #include "platform_heap.h"
 #include <semaphore.h>
 
@@ -40,7 +41,7 @@ platform_semaphore_post(platform_semaphore *sema)
    debug_assert(!err);
 }
 
-static inline void
+MIGHT_WAIT static inline void
 platform_semaphore_wait(platform_semaphore *sema)
 {
    __attribute__((unused)) int err = sem_wait(sema);

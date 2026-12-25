@@ -27,8 +27,8 @@ typedef platform_status (*blob_tail_alloc_fn)(void  *arg,
                                               uint64 boundary,
                                               uint64 addrs[2]);
 typedef struct blob_tail_allocator {
-   blob_tail_alloc_fn alloc;
-   void              *arg;
+   CALL_MIGHT_WAIT blob_tail_alloc_fn alloc;
+   void                              *arg;
 } blob_tail_allocator;
 
 /* On success the caller owns the whole-extent references until a container
@@ -42,14 +42,14 @@ blob_descriptor_size_bound(const blob_build_config *cfg,
                            uint64                   length,
                            uint64                  *size);
 
-platform_status
+MIGHT_WAIT platform_status
 blob_build(const blob_build_config   *cfg,
            cache                     *cc,
            const blob_tail_allocator *tails,
            slice                      data,
            writable_buffer           *result);
 
-platform_status
+MIGHT_WAIT platform_status
 blob_clone(const blob_build_config   *cfg,
            cache                     *cc,
            const blob_tail_allocator *tails,

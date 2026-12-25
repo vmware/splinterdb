@@ -23,7 +23,7 @@ platform_mutex_init(platform_mutex    *mu,
 platform_status
 platform_mutex_destroy(platform_mutex *mu);
 
-MAY_WAIT static inline platform_status
+MIGHT_WAIT ENTERS_LOCK_SECTION static inline platform_status
 platform_mutex_lock(platform_mutex *lock)
 {
    might_yield();
@@ -39,7 +39,7 @@ platform_mutex_lock(platform_mutex *lock)
    return CONST_STATUS(ret);
 }
 
-static inline platform_status
+LEAVES_LOCK_SECTION static inline platform_status
 platform_mutex_unlock(platform_mutex *lock)
 {
    platform_assert(lock->owner == platform_get_tid(),
