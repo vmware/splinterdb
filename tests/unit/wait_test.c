@@ -11,15 +11,18 @@
  */
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "async.h"
 #include "ctest.h"
 #include "platform_condvar.h"
 #include "platform_spinlock.h"
 #include "platform_threads.h"
+#include "platform_time.h"
 #include "platform_units.h"
 #include "unit_tests.h"
 #include "wait.h"
@@ -63,6 +66,177 @@ CTEST2(wait, test_bounded_wait_gives_up)
    }
    ASSERT_EQUAL(3, num_waits);
    ASSERT_FALSE(yield_wait_bounded(&waiter, 3));
+}
+
+/*
+ * Async wait queues. In these tests, one thread waits for a condition, and
+ * another makes it true and calls one of the release functions.
+ */
+typedef void (*release_fn)(async_wait_queue *queue);
+
+static const release_fn release_fns[] = {async_wait_queue_release_one,
+                                         async_wait_queue_release_all};
+
+typedef struct queue_test {
+   async_wait_queue queue;
+   release_fn       release;
+   volatile uint64  condition;
+   volatile uint64  num_callbacks;
+   volatile uint64  started_round;
+   volatile uint64  released_round;
+} queue_test;
+
+static void
+count_callback(void *arg)
+{
+   queue_test *test = arg;
+   __sync_fetch_and_add(&test->num_callbacks, 1);
+}
+
+static void
+make_true_and_release(queue_test *test)
+{
+   __sync_fetch_and_add(&test->condition, 1);
+   test->release(&test->queue);
+}
+
+#if !PLATFORM_COOP_SIM
+
+static void *
+release_once(void *arg)
+{
+   make_true_and_release(arg);
+   return NULL;
+}
+
+/*
+ * A waiter which holds the lock may have found the condition false, but not be
+ * on the queue yet. A release must not miss it. This cannot happen in the
+ * simulation, because a thread which holds the lock never yields.
+ */
+CTEST2(wait, test_release_sees_waiter_getting_on_queue)
+{
+   (void)data;
+   for (uint64 i = 0; i < ARRAY_SIZE(release_fns); i++) {
+      queue_test   test = {.release = release_fns[i]};
+      async_waiter waiter;
+      pthread_t    thread;
+      async_wait_queue_init(&test.queue);
+      async_waiter_init(&waiter);
+
+      async_wait_queue_lock(&test.queue);
+      platform_assert(pthread_create(&thread, NULL, release_once, &test) == 0);
+      while (!test.condition) {
+         usleep(100);
+      }
+      // The thread looks at the queue in the meantime.
+      usleep(10000);
+      async_wait_queue_append(&test.queue, &waiter, count_callback, &test);
+      async_wait_queue_unlock(&test.queue);
+
+      platform_assert(pthread_join(thread, NULL) == 0);
+      ASSERT_EQUAL(1, test.num_callbacks, "release function %lu\n", i);
+   }
+}
+
+#endif // !PLATFORM_COOP_SIM
+
+// clang-format off
+DEFINE_ASYNC_STATE(wait_for_condition_state, 1,
+   param, queue_test *,      test,
+   param, async_callback_fn, callback,
+   param, void *,            callback_arg,
+   local, async_waiter,      waiter)
+// clang-format on
+
+static async_status
+wait_for_condition(wait_for_condition_state *state)
+{
+   async_begin(state, 0);
+   async_wait_on_queue_until(state->test->condition,
+                             state,
+                             &state->test->queue,
+                             &state->waiter,
+                             state->callback,
+                             state->callback_arg);
+   async_return(state);
+}
+
+static void
+wait_for_round(volatile uint64 *round, uint64 value)
+{
+   for (uint64 i = 1; *round != value; i++) {
+      if (i % 1000 == 0) {
+         sched_yield();
+      }
+   }
+   __sync_synchronize();
+}
+
+/* Moves the threads against each other, to try different interleavings. */
+static void
+delay(uint64 num_steps)
+{
+   for (volatile uint64 i = 0; i < num_steps; i++) {
+   }
+}
+
+static void *
+release_in_rounds(void *arg)
+{
+   queue_test *test = arg;
+   for (uint64 round = 1;; round++) {
+      wait_for_round(&test->started_round, round);
+      if (test->release == NULL) {
+         return NULL;
+      }
+      delay(round / 64 % 64);
+      make_true_and_release(test);
+      __sync_synchronize();
+      test->released_round = round;
+   }
+}
+
+/*
+ * In each round, both threads run at once. Afterwards, the waiter must have
+ * seen that the condition is true, or its callback must have been called.
+ */
+CTEST2(wait, test_queue_loses_no_wakeup)
+{
+   (void)data;
+   for (uint64 i = 0; i < ARRAY_SIZE(release_fns); i++) {
+      queue_test test = {.release = release_fns[i]};
+      pthread_t  thread;
+      async_wait_queue_init(&test.queue);
+      platform_assert(pthread_create(&thread, NULL, release_in_rounds, &test)
+                      == 0);
+
+      bool32    lost  = FALSE;
+      uint64    round = 1;
+      timestamp start = platform_get_timestamp();
+      while (!lost && platform_timestamp_elapsed(start) < 200 * MILLION) {
+         wait_for_condition_state state;
+         test.condition     = 0;
+         test.num_callbacks = 0;
+         wait_for_condition_state_init(&state, &test, count_callback, &test);
+         async_waiter_init(&state.waiter);
+         __sync_synchronize();
+         test.started_round = round;
+         delay(round % 64);
+         async_status status = wait_for_condition(&state);
+         wait_for_round(&test.released_round, round);
+         uint64 expected = status == ASYNC_STATUS_RUNNING ? 1 : 0;
+         lost            = test.num_callbacks != expected;
+         round++;
+      }
+
+      // Stop the thread.
+      test.release = NULL;
+      __sync_synchronize();
+      test.started_round = round;
+      platform_assert(pthread_join(thread, NULL) == 0);
+      ASSERT_FALSE(lost, "release function %lu, round %lu\n", i, round - 1);
+   }
 }
 
 #if WAIT_CHECKS

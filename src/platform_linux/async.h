@@ -65,7 +65,7 @@
  * and one at the caller side.  The callee needs to remember all the function
  * executions that are waiting for an event to occur.  This library includes a
  * simple wait queue mechanism that async function writers can use for this
- * purpose.  You can use async_wait_on_queue to atomically test whether a
+ * purpose.  You can use async_wait_on_queue_until to atomically test whether a
  * condition is true and, if not, add your execution to a given wait queue and
  * suspend execution.  See laio.c and clockcache.c for examples.
  *
@@ -238,7 +238,20 @@ typedef void *async_state;
 typedef void (*async_callback_fn)(void *);
 
 /*
- * Wait queues for exections awaiting some condition.
+ * Wait queues for executions awaiting some condition.
+ *
+ * To wait, use async_wait_on_queue_until().  Code which cannot use it, such as
+ * laio_async_run(), must take the same steps: lock the queue, check the
+ * condition, append itself if the condition is false, and unlock the queue.
+ *
+ * To wake waiters, make the condition true, and then call one of the release
+ * functions.  There must be a full memory barrier in between.  An atomic
+ * operation such as __sync_fetch_and_and() already is one.
+ *
+ * The release functions do not lock the queue if it is unlocked and empty.
+ * They still cannot miss a waiter, because locking the queue is a full memory
+ * barrier, too.  If the waiter found the condition false, then the release
+ * sees that the queue is locked, or that the waiter is on it.
  */
 typedef struct async_wait_queue async_wait_queue;
 
@@ -286,7 +299,8 @@ async_wait_queue_deinit(async_wait_queue *queue)
    // platform_assert(queue->tail == NULL);
 }
 
-/* Internal function. */
+/* Lock the queue.  This is also a full memory barrier, which taking the lock
+ * alone is not on every CPU. */
 ENTERS_SPIN_SECTION IMPLEMENTS_LOCK static inline void
 async_wait_queue_lock(async_wait_queue *q)
 {
@@ -294,10 +308,10 @@ async_wait_queue_lock(async_wait_queue *q)
    while (__sync_lock_test_and_set(&q->lock, 1)) {
       spin_wait();
    }
+   __sync_synchronize();
    wait_note_acquired(WAIT_RESOURCE_SPIN_LOCK);
 }
 
-/* Internal function. */
 LEAVES_SPIN_SECTION IMPLEMENTS_LOCK static inline void
 async_wait_queue_unlock(async_wait_queue *q)
 {
@@ -305,8 +319,8 @@ async_wait_queue_unlock(async_wait_queue *q)
    __sync_lock_release(&q->lock);
 }
 
-/* Internal function. */
-static inline async_waiter *
+/* The caller must hold the queue's lock. */
+static inline void
 async_wait_queue_append(async_wait_queue *q,
                         async_waiter     *waiter,
                         async_callback_fn callback,
@@ -328,16 +342,12 @@ async_wait_queue_append(async_wait_queue *q,
    waiter->queue        = q;
    waiter->magic        = ASYNC_WAITER_MAGIC_QUEUED;
 
-   async_waiter *result;
    if (q->head == NULL) {
       q->head = waiter;
-      result  = NULL;
    } else {
       q->tail->next = waiter;
-      result        = q->tail;
    }
    q->tail = waiter;
-   return result;
 }
 
 static inline void
@@ -369,36 +379,24 @@ async_waiter_mark_idle(async_waiter *waiter)
    async_waiter_init(waiter);
 }
 
-static inline void
-async_wait_queue_remove(async_wait_queue *queue,
-                        async_waiter     *pred,
-                        async_waiter     *waiter)
+/* Internal function.  Returns TRUE if nobody is on the queue, or about to get
+ * on it.  Reads the lock first, because a waiter appends itself before it
+ * unlocks the queue. */
+static inline bool32
+async_wait_queue_is_idle(async_wait_queue *q)
 {
-   async_waiter_assert_queued(queue, waiter);
-   if (pred != NULL) {
-      async_waiter_assert_queued(queue, pred);
-      platform_assert(pred->next == waiter);
-      pred->next = waiter->next;
-      if (queue->tail == waiter) {
-         queue->tail = pred;
-      }
-   } else {
-      platform_assert(queue->head == waiter);
-      queue->head = waiter->next;
-      if (queue->head == NULL) {
-         queue->tail = NULL;
-      }
-   }
-   async_waiter_mark_idle(waiter);
+   return __atomic_load_n(&q->lock, __ATOMIC_ACQUIRE) == 0
+          && __atomic_load_n(&q->head, __ATOMIC_RELAXED) == NULL;
 }
 
-/* Public: notify one waiter that the condition has become true. */
+/* Public: notify one waiter that the condition has become true.  If that waiter
+ * does not use what it waited for, it must notify another one. */
 MIGHT_SPIN static inline void
 async_wait_queue_release_one(async_wait_queue *q)
 {
    volatile async_waiter *waiter;
 
-   if (!q->head) {
+   if (async_wait_queue_is_idle(q)) {
       return;
    }
 
@@ -428,7 +426,7 @@ async_wait_queue_release_all(async_wait_queue *q)
 {
    volatile async_waiter *waiter = NULL;
 
-   if (!q->head) {
+   if (async_wait_queue_is_idle(q)) {
       return;
    }
 
@@ -452,25 +450,19 @@ async_wait_queue_release_all(async_wait_queue *q)
 /* Public: Wait on the queue until the predicate <ready> evaluates to true.
  * There is a subtle race condition that this code avoids.  This code checks
  * <ready> without holding any locks.  If <ready> is not true, then it locks the
- * wait queue, puts itself on the queue, and checks again.  By checking again
- * while on the queue, this code avoids the race where <ready> becomes true and
- * all waiters get notified between the time that we check the condition (w/o
- * locks) and add ourselves to the queue.  This also enables the lockless
- * queue-emptiness check at the beginning of async_wait_queue_release_{one,all}
- * to work correctly.
+ * wait queue and checks again before it puts itself on the queue.  This avoids
+ * the race where <ready> becomes true and all waiters get notified between the
+ * time that we check the condition (w/o locks) and add ourselves to the queue.
  */
 #define async_wait_on_queue_until(                                             \
    ready, state, queue, node, callback, callback_arg)                          \
    do {                                                                        \
       if (!(ready)) {                                                          \
          async_wait_queue_lock(queue);                                         \
-         async_waiter *__async_wait_pred =                                     \
-            async_wait_queue_append(queue, node, callback, callback_arg);      \
-         __sync_synchronize();                                                 \
          if (!(ready)) {                                                       \
+            async_wait_queue_append(queue, node, callback, callback_arg);      \
             async_yield_after(state, async_wait_queue_unlock(queue));          \
          } else {                                                              \
-            async_wait_queue_remove(queue, __async_wait_pred, node);           \
             async_wait_queue_unlock(queue);                                    \
          }                                                                     \
       }                                                                        \
