@@ -12,10 +12,10 @@
  *
  *     Level  Use when the condition is made true by     The waiter must not
  *     -----  -----------------------------------------  -------------------
- *     SPIN   a thread in a short section which never    (no restriction)
+ *     SPIN   a thread in a short section which never    hold a spin lock
  *            yields
- *     YIELD  a thread which may be suspended            hold a spin lock, or be
- *                                                       in an I/O callback
+ *     YIELD  a thread which may be suspended            (same, or) be in an I/O
+ *                                                       callback
  *     IO     an I/O completion, which some thread must  (same as YIELD)
  *            process
  *     HELP   a queued task, which some thread must run  (same, and) hold a page
@@ -51,6 +51,7 @@
 
 #pragma once
 
+#include "might_wait.h"
 #include "platform_assert.h"
 #include "platform_coop_sim.h"
 #include "platform_sleep.h"
@@ -71,40 +72,14 @@ typedef struct task_system task_system;
 
 /*
  *-----------------------------------------------------------------------------
- * Compile-time checks
- *
- * Clang's thread-safety analysis verifies that no code calls a function marked
- * MAY_WAIT while it holds a spin lock, and that every path releases the lock.
- * It looks at one function at a time, so mark each function which may wait and
- * could plausibly be called with a spin lock held. The runtime checks below
- * catch whatever is not marked.
- *-----------------------------------------------------------------------------
- */
-#if defined(__clang__)
-#   define WAIT_ATTRIBUTE(...) __attribute__((__VA_ARGS__))
-#else
-#   define WAIT_ATTRIBUTE(...)
-#endif
-
-struct WAIT_ATTRIBUTE(capability("spin section")) wait_spin_section {
-   int unused;
-};
-/* Exists only for the analysis. It is never defined. */
-extern struct wait_spin_section in_spin_section;
-
-#define MAY_WAIT            WAIT_ATTRIBUTE(locks_excluded(&in_spin_section))
-#define ENTERS_SPIN_SECTION WAIT_ATTRIBUTE(acquire_capability(&in_spin_section))
-#define LEAVES_SPIN_SECTION WAIT_ATTRIBUTE(release_capability(&in_spin_section))
-/* For the functions which implement a spin lock. */
-#define IMPLEMENTS_SPIN_LOCK WAIT_ATTRIBUTE(no_thread_safety_analysis)
-
-/*
- *-----------------------------------------------------------------------------
  * Run-time checks
  *-----------------------------------------------------------------------------
  */
 
-/* Things which restrict how the thread holding them may wait. */
+/*
+ * Things which restrict how the thread holding them may wait, from the most
+ * restrictive to the least.
+ */
 typedef enum wait_resource {
    WAIT_RESOURCE_SPIN_LOCK,
    WAIT_RESOURCE_IO_CALLBACK, // the thread is running a completion callback
@@ -115,6 +90,7 @@ typedef enum wait_resource {
 } wait_resource;
 
 typedef enum wait_level {
+   WAIT_LEVEL_SPIN,
    WAIT_LEVEL_YIELD,
    WAIT_LEVEL_IO,
    WAIT_LEVEL_HELP,
@@ -123,23 +99,24 @@ typedef enum wait_level {
 #if WAIT_CHECKS
 
 /* The calling thread acquired or released one of these. */
-void
+ENTERS_LOCK_SECTION void
 wait_note_acquired(wait_resource resource);
 
-void
+LEAVES_LOCK_SECTION void
 wait_note_released(wait_resource resource);
 
+/* Asserts that the calling thread may wait at this level. */
 void
 wait_assert_allowed(wait_level level, const char *func, int line);
 
 #else
 
-static inline void
+ENTERS_LOCK_SECTION static inline void
 wait_note_acquired(wait_resource UNUSED_PARAM(resource))
 {
 }
 
-static inline void
+LEAVES_LOCK_SECTION IMPLEMENTS_LOCK static inline void
 wait_note_released(wait_resource UNUSED_PARAM(resource))
 {
 }
@@ -158,10 +135,31 @@ wait_assert_allowed(wait_level  UNUSED_PARAM(level),
  * that calling it with something forbidden held fails every time and not only
  * when it happens to wait. Like might_sleep() in the Linux kernel.
  */
-#define might_yield() wait_assert_allowed(WAIT_LEVEL_YIELD, __func__, __LINE__)
-#define might_wait_for_io()                                                    \
-   wait_assert_allowed(WAIT_LEVEL_IO, __func__, __LINE__)
-#define might_help() wait_assert_allowed(WAIT_LEVEL_HELP, __func__, __LINE__)
+#define might_spin()        wait_might_spin(__func__, __LINE__)
+#define might_yield()       wait_might_wait(WAIT_LEVEL_YIELD, __func__, __LINE__)
+#define might_wait_for_io() wait_might_wait(WAIT_LEVEL_IO, __func__, __LINE__)
+#define might_help()        wait_might_help(__func__, __LINE__)
+
+MIGHT_SPIN static inline void
+wait_might_spin(const char *func, int line)
+{
+   wait_assert_allowed(WAIT_LEVEL_SPIN, func, line);
+}
+
+MIGHT_WAIT static inline void
+wait_might_wait(wait_level level, const char *func, int line)
+{
+   wait_assert_allowed(level, func, line);
+#if PLATFORM_COOP_SIM
+   platform_coop_maybe_yield();
+#endif
+}
+
+MIGHT_HELP static inline void
+wait_might_help(const char *func, int line)
+{
+   wait_might_wait(WAIT_LEVEL_HELP, func, line);
+}
 
 /*
  *-----------------------------------------------------------------------------
@@ -237,35 +235,34 @@ typedef struct help_waiter {
 
 /* The holder must never yield or block, on any path, while we could be here. */
 BEGIN_RAW_WAITS
-static inline void
+MIGHT_SPIN static inline void
 spin_wait(void)
 {
    platform_pause();
 }
 END_RAW_WAITS
 
-void
-yield_wait(yield_waiter *waiter) MAY_WAIT;
+MIGHT_WAIT void
+yield_wait(yield_waiter *waiter);
 
 /*
  * For a waiter which holds something that the thread it waits for may need.
  * Returns FALSE, without waiting, once the waiter has waited max_waits times.
  * The caller must then release what it holds and start over.
  */
-bool32
-yield_wait_bounded(yield_waiter *waiter, uint64 max_waits) MAY_WAIT
-   __attribute__((warn_unused_result));
+MIGHT_WAIT __attribute__((warn_unused_result)) bool32
+yield_wait_bounded(yield_waiter *waiter, uint64 max_waits);
 
-void
-io_wait(io_waiter *waiter) MAY_WAIT;
+MIGHT_WAIT void
+io_wait(io_waiter *waiter);
 
 /* Defined in task.c. Runs a queued task if there is one. */
-void
-help_wait(help_waiter *waiter) MAY_WAIT;
+MIGHT_HELP void
+help_wait(help_waiter *waiter);
 
 /* For implementing waits: the backoff which ends each of them. */
-void
-wait_backoff(wait_state *state, wait_level level) MAY_WAIT;
+MIGHT_WAIT void
+wait_backoff(wait_state *state, wait_level level);
 
 /* For implementing waits: a wait which made progress is not stuck. */
 static inline void
@@ -280,5 +277,5 @@ wait_note_progress(wait_state *UNUSED_PARAM(state))
  * Give other threads a turn between steps of a long job. This is not a wait:
  * the caller has work to do, and is only being fair.
  */
-void
-yield_turn(void) MAY_WAIT;
+MIGHT_WAIT void
+yield_turn(void);

@@ -88,7 +88,7 @@ GIT_VERSION_CFLAGS += -DGIT_VERSION=\"$(GIT_VERSION)\"
 # Fix annoying warning about avx-256 vs avx-512
 ifeq "$(findstring clang, $(CC))" "clang"
    CFLAGS += -Wno-invalid-feature-combination
-   # Checks that nothing waits while holding a spin lock. See src/wait.h.
+   # Checks which functions might wait. See src/might_wait.h.
    CFLAGS += -Wthread-safety
 endif
 
@@ -311,6 +311,11 @@ $(filter-out $(OBJDIR)/tests/unit/platform_apis_test.o,$(TESTOBJ)): \
 
 # Tests may sleep, and may poll for I/O or run tasks one step at a time.
 $(TESTOBJ): EXTRA_CFLAGS += -DSPLINTERDB_RAW_WAITS_ALLOWED
+
+# Only the library must mark its functions which might wait. See
+# src/might_wait.h.
+$(OBJDIR)/$(TESTS_DIR)/%.o $(OBJDIR)/$(TOOLS_DIR)/%.o $(OBJDIR)/benchmarks/%.o: \
+   EXTRA_CFLAGS += -DSPLINTERDB_UNMARKED_WAITS_ALLOWED
 
 # ----
 # Binaries from unit-test sources in tests/unit/ sub-dir

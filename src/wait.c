@@ -30,9 +30,18 @@ static const char *wait_resource_name[NUM_WAIT_RESOURCES] = {
 };
 
 static const char *wait_level_name[] = {
+   [WAIT_LEVEL_SPIN]  = "spin",
    [WAIT_LEVEL_YIELD] = "yield",
    [WAIT_LEVEL_IO]    = "wait for I/O",
    [WAIT_LEVEL_HELP]  = "run a queued task",
+};
+
+/* How many of the resources, from the first one on, each level forbids. */
+static const uint64 wait_num_forbidden[] = {
+   [WAIT_LEVEL_SPIN]  = WAIT_RESOURCE_SPIN_LOCK + 1,
+   [WAIT_LEVEL_YIELD] = WAIT_RESOURCE_IO_CALLBACK + 1,
+   [WAIT_LEVEL_IO]    = WAIT_RESOURCE_IO_CALLBACK + 1,
+   [WAIT_LEVEL_HELP]  = NUM_WAIT_RESOURCES,
 };
 
 void
@@ -41,7 +50,7 @@ wait_note_acquired(wait_resource resource)
    wait_held[resource]++;
 }
 
-void
+IMPLEMENTS_LOCK void
 wait_note_released(wait_resource resource)
 {
    platform_assert(wait_held[resource] != 0,
@@ -54,10 +63,7 @@ wait_note_released(wait_resource resource)
 void
 wait_assert_allowed(wait_level level, const char *func, int line)
 {
-   wait_resource num_forbidden = level == WAIT_LEVEL_HELP
-                                    ? NUM_WAIT_RESOURCES
-                                    : WAIT_RESOURCE_IO_CALLBACK + 1;
-   for (wait_resource r = 0; r < num_forbidden; r++) {
+   for (wait_resource r = 0; r < wait_num_forbidden[level]; r++) {
       platform_assert(wait_held[r] == 0,
                       "%s():%d may %s, which is not allowed inside %s "
                       "(thread %lu holds %lu). See wait.h.",
@@ -68,9 +74,6 @@ wait_assert_allowed(wait_level level, const char *func, int line)
                       platform_get_tid(),
                       wait_held[r]);
    }
-#   if PLATFORM_COOP_SIM
-   platform_coop_maybe_yield();
-#   endif
 }
 
 #endif // WAIT_CHECKS
@@ -119,6 +122,6 @@ io_wait(io_waiter *waiter)
 void
 yield_turn(void)
 {
-   wait_assert_allowed(WAIT_LEVEL_YIELD, __func__, __LINE__);
+   might_yield();
    platform_yield();
 }

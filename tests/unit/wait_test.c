@@ -17,6 +17,8 @@
 #include <unistd.h>
 
 #include "ctest.h"
+#include "platform_condvar.h"
+#include "platform_spinlock.h"
 #include "platform_threads.h"
 #include "platform_units.h"
 #include "unit_tests.h"
@@ -117,16 +119,16 @@ CTEST2(wait, test_checks_reject_exactly_the_forbidden_waits)
    (void)data;
    static const bool32 forbidden[NUM_WAIT_RESOURCES][WAIT_LEVEL_HELP + 1] = {
       // clang-format off
-      //                             YIELD  IO     HELP
-      [WAIT_RESOURCE_SPIN_LOCK]   = {TRUE,  TRUE,  TRUE},
-      [WAIT_RESOURCE_IO_CALLBACK] = {TRUE,  TRUE,  TRUE},
-      [WAIT_RESOURCE_MUTEX]       = {FALSE, FALSE, TRUE},
-      [WAIT_RESOURCE_PAGE_CLAIM]  = {FALSE, FALSE, TRUE},
-      [WAIT_RESOURCE_INSERT_LOCK] = {FALSE, FALSE, TRUE},
+      //                             SPIN   YIELD  IO     HELP
+      [WAIT_RESOURCE_SPIN_LOCK]   = {TRUE,  TRUE,  TRUE,  TRUE},
+      [WAIT_RESOURCE_IO_CALLBACK] = {FALSE, TRUE,  TRUE,  TRUE},
+      [WAIT_RESOURCE_MUTEX]       = {FALSE, FALSE, FALSE, TRUE},
+      [WAIT_RESOURCE_PAGE_CLAIM]  = {FALSE, FALSE, FALSE, TRUE},
+      [WAIT_RESOURCE_INSERT_LOCK] = {FALSE, FALSE, FALSE, TRUE},
       // clang-format on
    };
    for (wait_resource r = 0; r < NUM_WAIT_RESOURCES; r++) {
-      for (wait_level l = WAIT_LEVEL_YIELD; l <= WAIT_LEVEL_HELP; l++) {
+      for (wait_level l = WAIT_LEVEL_SPIN; l <= WAIT_LEVEL_HELP; l++) {
          check_case c = {.resource = r, .level = l};
          ASSERT_EQUAL(forbidden[r][l],
                       aborts(wait_while_holding, &c),
@@ -135,6 +137,33 @@ CTEST2(wait, test_checks_reject_exactly_the_forbidden_waits)
                       l);
       }
    }
+}
+
+/* Clang rejects the next two functions too, so it must not check them. */
+DOES_NOT_WAIT static void
+take_a_second_spin_lock(void *arg)
+{
+   platform_spinlock first, second;
+   platform_spinlock_init(&first);
+   platform_spinlock_init(&second);
+   platform_spin_lock(&first);
+   platform_spin_lock(&second);
+}
+
+DOES_NOT_WAIT static void
+help_with_a_condvar_locked(void *arg)
+{
+   platform_condvar cv;
+   platform_condvar_init(&cv, FALSE);
+   platform_condvar_lock(&cv);
+   might_help();
+}
+
+CTEST2(wait, test_checks_notice_locks)
+{
+   (void)data;
+   ASSERT_TRUE(aborts(take_a_second_spin_lock, NULL));
+   ASSERT_TRUE(aborts(help_with_a_condvar_locked, NULL));
 }
 
 static void

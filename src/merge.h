@@ -106,7 +106,7 @@ typedef struct merge_iterator_options {
                               (out_itor),                                      \
                               &(const merge_iterator_options){__VA_ARGS__})
 
-platform_status
+MIGHT_WAIT platform_status
 merge_iterator_create_full(platform_heap_id              hid,
                            const data_config            *cfg,
                            int                           num_trees,
@@ -119,5 +119,5 @@ merge_iterator_create_full(platform_heap_id              hid,
 platform_status
 merge_iterator_destroy(platform_heap_id hid, merge_iterator **merge_itor);
 
-void
+MIGHT_WAIT void
 merge_iterator_print(merge_iterator *merge_itor);

@@ -980,7 +980,7 @@ read_async_callback(void *arg)
 {
    async_read_state *state = (async_read_state *)arg;
    async_read_state_lock(state);
-   if (io_async_run(state->iostate) != ASYNC_STATUS_DONE) {
+   if (io_async_resume(state->iostate) != ASYNC_STATUS_DONE) {
       async_read_state_unlock(state);
       return;
    }

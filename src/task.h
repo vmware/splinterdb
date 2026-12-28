@@ -43,10 +43,10 @@ typedef struct task task;
 typedef void (*task_fn)(task *arg);
 
 struct task {
-   struct task *next;
-   task_fn      func;
-   task_system *ts;
-   timestamp    enqueue_time;
+   struct task            *next;
+   CALL_MIGHT_WAIT task_fn func;
+   task_system            *ts;
+   timestamp               enqueue_time;
 };
 
 typedef struct task_tracker      task_tracker;
@@ -99,7 +99,7 @@ task_tracker_done(task_tracker      *tracker,
 void
 task_tracker_done_but_not_last(task_tracker *tracker, platform_status status);
 
-void
+MIGHT_WAIT void
 task_tracker_notify_all(task_tracker_list *completed);
 
 /*
@@ -189,7 +189,7 @@ task_end_blocking_wait(task_system *ts)
 /*
  * Initialize a task system and register the calling thread.
  */
-MAY_WAIT platform_status
+MIGHT_WAIT platform_status
 task_system_init(task_system              *system,
                  platform_heap_id          hid,
                  const task_system_config *cfg);
@@ -208,12 +208,12 @@ task_system_init(task_system              *system,
  * 2. Call task_perform_until_quiescent().
  * 3. Then call task_system_deinit().
  */
-MAY_WAIT void
+MIGHT_WAIT void
 task_system_deinit(task_system *ts);
 
 /* Enqueue a caller-provided task. Ownership transfers to the queue, and a
  * worker may already have run the task and freed it by the time we return. */
-MAY_WAIT void
+MIGHT_WAIT void
 task_enqueue(task_system *ts,
              task_type    type,
              task        *arg,
@@ -243,7 +243,7 @@ task_enqueue(task_system *ts,
  *   perform any tasks on that queue unless the number of background
  *   threads for that queue is 0.
  */
-MAY_WAIT platform_status
+MIGHT_HELP platform_status
 task_perform_one_if_needed(task_system *ts, uint64 queue_scale_percent);
 
 /*
@@ -253,7 +253,7 @@ task_perform_one_if_needed(task_system *ts, uint64 queue_scale_percent);
  *
  * To run tasks while waiting for something, use help_wait() instead.
  */
-MAY_WAIT RAW_WAIT static inline platform_status
+MIGHT_HELP RAW_WAIT static inline platform_status
 task_perform_one(task_system *ts)
 {
    return task_perform_one_if_needed(ts, 0);
@@ -264,11 +264,11 @@ task_perform_one(task_system *ts)
  * Returns as soon as it finds the queue is empty.  Useful
  * specifically when you are preparing to shut down the task system.
  */
-MAY_WAIT void
+MIGHT_HELP void
 task_perform_all(task_system *ts);
 
 /* TRUE if there are no running or waiting tasks. */
-MAY_WAIT bool32
+MIGHT_WAIT bool32
 task_system_is_quiescent(task_system *ts);
 
 /*
@@ -276,7 +276,7 @@ task_system_is_quiescent(task_system *ts);
  * background tasks. Once the system is quiescent, no new tasks will be
  * enqueued unless the application does so.
  */
-MAY_WAIT platform_status
+MIGHT_HELP platform_status
 task_perform_until_quiescent(task_system *ts);
 
 /*

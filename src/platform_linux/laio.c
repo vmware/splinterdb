@@ -55,7 +55,7 @@ laio_state_store(io_process_context *pctx, process_context_state state)
 }
 
 /* The holder may join the cleaner thread, so this must be able to yield. */
-static void
+MIGHT_WAIT static void
 laio_context_lock(io_process_context *pctx)
 {
    yield_waiter waiter = YIELD_WAITER;
@@ -148,7 +148,7 @@ laio_print_stats(io_handle *ioh, platform_log_handle *log_handle)
  * Context management
  */
 
-static int
+MIGHT_WAIT static int
 laio_cleanup_one(io_process_context *pctx, int mincnt)
 {
    struct io_event event = {0};
@@ -195,7 +195,7 @@ laio_cleanup_one(io_process_context *pctx, int mincnt)
    return 1;
 }
 
-static void *
+MIGHT_WAIT static void *
 laio_cleaner(void *arg)
 {
    io_process_context *pctx = (io_process_context *)arg;
@@ -261,7 +261,7 @@ laio_get_logical_size(laio_handle *io, uint64 *size)
    return STATUS_NOTSUP;
 }
 
-static platform_status
+MIGHT_SPIN static platform_status
 laio_range_is_readable(io_handle *ioh,
                        uint64     addr,
                        uint64     bytes,
@@ -353,7 +353,7 @@ laio_range_is_readable(io_handle *ioh,
 /*
  * laio_read() - Basically a wrapper around pread().
  */
-static platform_status
+MIGHT_WAIT static platform_status
 laio_read(io_handle *ioh, void *buf, uint64 bytes, uint64 addr)
 {
    laio_handle *io;
@@ -392,7 +392,7 @@ laio_read(io_handle *ioh, void *buf, uint64 bytes, uint64 addr)
 /*
  * laio_write() - Basically a wrapper around pwrite().
  */
-static platform_status
+MIGHT_WAIT static platform_status
 laio_write(io_handle *ioh, void *buf, uint64 bytes, uint64 addr)
 {
    laio_handle *io        = (laio_handle *)ioh;
@@ -446,7 +446,7 @@ laio_write(io_handle *ioh, void *buf, uint64 bytes, uint64 addr)
  * ordering needed by checkpoint publication on buffered files.
  *--------------------------------------------------------------------------
  */
-static platform_status
+MIGHT_WAIT static platform_status
 laio_durable_barrier(io_handle *ioh)
 {
    laio_handle *io = (laio_handle *)ioh;
@@ -469,7 +469,7 @@ laio_durable_barrier(io_handle *ioh)
 /*
  * Accessor method: Return opaque handle to IO-context setup by io_setup().
  */
-static io_process_context *
+MIGHT_WAIT static io_process_context *
 laio_get_thread_context(laio_handle *io)
 {
    threadid pid = platform_linux_get_pid();
@@ -611,18 +611,24 @@ laio_async_callback(io_context_t ctx, struct iocb *iocb, long res, long res2)
    }
 }
 
-static async_status
+/* Returns 1 if it submitted the I/O.  Do not touch ios after that, because the
+ * I/O may have completed already. */
+static inline int
+laio_submit(io_process_context *pctx, laio_async_state *ios)
+{
+   struct iocb *req    = &ios->req;
+   int          status = io_submit(pctx->ctx, 1, &req);
+   if (status == 1) {
+      laio_record_submit_depth(pctx, laio_io_count_load(pctx));
+   } else if (status == -EAGAIN) {
+      pctx->io_submit_eagain++;
+   }
+   return status;
+}
+
+MIGHT_WAIT static async_status
 laio_async_run(io_async_state *gios)
 {
-   // Reset submit_status to 1 every time we enter the function (1 is the return
-   // value from a successful call to io_submit).  This enables us to avoid
-   // mutating the state (e.g. by storing the submit_status in the state) and
-   // still exit the loop after yielding when the io_submit is successful..
-   int submit_status = 1;
-
-   // Every other iteration we try optimisitically
-   async_wait_queue *queue = NULL;
-
    laio_async_state *ios = (laio_async_state *)gios;
 
    async_begin(ios, 0);
@@ -657,9 +663,7 @@ laio_async_run(io_async_state *gios)
    // submit_waiters queue until the request succeeds or fails hard (i.e. not
    // EAGAIN).  This also means that we can't save the result of io_submit in
    // the state, so we save it in a local variable, submit_status.  This is safe
-   // because the only times we yield between writing and reading submit_status
-   // is on success, which is why we reset submit_status to 1 at the beginning
-   // of the function.
+   // because we never yield between writing and reading submit_status.
 
    // The following code is equivalent to the commented out code below, but
    // avoids a goto into a statement expression, which some compilers do not
@@ -683,63 +687,48 @@ laio_async_run(io_async_state *gios)
    while (1) {
       ios->__async_state_stack[0] = &&io_has_completed;
 
-      if (queue != NULL) {
-         async_wait_queue_lock(queue);
-      }
+      // Try optimistically, without locking our wait queue.
+      io_process_context *pctx          = ios->pctx;
+      int                 submit_status = laio_submit(pctx, ios);
 
-      io_process_context *pctx = ios->pctx;
-      struct iocb        *req  = &ios->req;
-      submit_status            = io_submit(pctx->ctx, 1, &req);
+      if (submit_status == -EAGAIN) {
+         // Transient failure to submit, so we still own our state.  Try again
+         // with the lock held, and wait if that fails too.
+         async_wait_queue *queue = &pctx->submit_waiters;
+         async_wait_queue_lock(queue);
+         submit_status = laio_submit(pctx, ios);
+         if (submit_status == -EAGAIN) {
+            async_wait_queue_append(
+               queue, &ios->waiter_node, ios->callback, ios->callback_arg);
+            async_yield_after(ios, async_wait_queue_unlock(queue));
+            continue;
+         }
+         async_wait_queue_unlock(queue);
+      }
 
       if (submit_status == 1) {
          // Successfully submitted, which means that our state was stored on the
          // kernel's wait queue for this io, which means we have "given away"
          // our state and therefore must not touch it again before returning.
-         laio_record_submit_depth(pctx, laio_io_count_load(pctx));
-         if (queue != NULL) {
-            async_wait_queue_unlock(queue);
-         }
          return ASYNC_STATUS_RUNNING;
-
-      io_has_completed:
-         // The IO has completed, so we can safely access the state again.
-         async_return(ios);
-
-      } else if (submit_status != -EAGAIN) {
-         // Hard failure, which means we still own our state.  Bail out.
-         if (queue != NULL) {
-            async_wait_queue_unlock(queue);
-         }
-         __sync_fetch_and_sub(&ios->pctx->io_count, 1);
-         ios->status = submit_status - 1; // Don't set status to 0
-         platform_error_log("%s(): OS-pid=%d, tid=%lu"
-                            ", io_submit errorno=%d: %s\n",
-                            __func__,
-                            platform_get_os_pid(),
-                            platform_get_tid(),
-                            -submit_status,
-                            strerror(-submit_status));
-         async_return(ios);
-
-      } else if (queue != NULL) {
-         // Transient failure to submit, so we still own our state.  Wait to try
-         // again.
-         ios->pctx->io_submit_eagain++;
-         async_wait_queue_append(
-            queue, &ios->waiter_node, ios->callback, ios->callback_arg);
-         async_yield_after(ios, async_wait_queue_unlock(queue));
-         // queue will be reset to NULL upon re-entry
-      } else {
-         // Transient failure to submit, so we still own our state, but we were
-         // trying optimistically to submit w/o locking our wait queue.  So try
-         // again with lock held.
-         ios->pctx->io_submit_eagain++;
-         queue = &ios->pctx->submit_waiters;
-         continue;
       }
+
+      // Hard failure, which means we still own our state.  Bail out.
+      __sync_fetch_and_sub(&pctx->io_count, 1);
+      ios->status = submit_status - 1; // Don't set status to 0
+      platform_error_log("%s(): OS-pid=%d, tid=%lu"
+                         ", io_submit errorno=%d: %s\n",
+                         __func__,
+                         platform_get_os_pid(),
+                         platform_get_tid(),
+                         -submit_status,
+                         strerror(-submit_status));
+      async_return(ios);
    }
 
-   platform_assert(0, "Should not reach here");
+io_has_completed:
+   // The IO has completed, so we can safely access the state again.
+   async_return(ios);
 }
 
 static platform_status
@@ -823,7 +812,7 @@ laio_async_state_init(io_async_state   *state,
  * running process. Up to 'count' outstanding IO requests will be processed.
  * Specify 'count' as 0 to process completion of all pending IO requests.
  */
-static void
+MIGHT_WAIT static void
 laio_cleanup(io_handle *ioh, uint64 count)
 {
    laio_handle *io = (laio_handle *)ioh;
@@ -861,7 +850,7 @@ laio_cleanup(io_handle *ioh, uint64 count)
  * laio_wait_all() - Handle completion of outstanding IO requests for our
  * process, and wait for all other process's IOs to complete.
  */
-static void
+MIGHT_WAIT static void
 laio_wait_all(io_handle *ioh)
 {
    laio_handle *io;
@@ -901,7 +890,7 @@ laio_wakeup_cleaner(io_process_context *pctx,
 }
 
 
-static void
+MIGHT_WAIT static void
 laio_process_termination_callback(threadid pid, void *arg)
 {
    laio_handle        *io   = (laio_handle *)arg;

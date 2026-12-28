@@ -96,7 +96,7 @@ typedef platform_status (*rc_allocator_disk_chain_fn)(void  *context,
  * partial visitor delivery: callers must discard all partial map/chain results.
  * summary is only assigned on success. Checksums are corruption checks, not
  * authentication. */
-platform_status
+MIGHT_WAIT platform_status
 rc_allocator_disk_read(const disk_geometry       *geometry,
                        platform_heap_id           heap_id,
                        rc_allocator_disk_read_fn  read_fn,

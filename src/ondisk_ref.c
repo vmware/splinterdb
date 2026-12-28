@@ -49,7 +49,7 @@ ondisk_ref_init_internal(ondisk_ref *ref,
    ref->dec  = dec;
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 ondisk_ref_inc(const ondisk_ref *ref)
 {
    if (!ondisk_ref_is_null(ref)) {

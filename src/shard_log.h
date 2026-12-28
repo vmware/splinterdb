@@ -301,7 +301,7 @@ typedef struct ONDISK shard_log_hdr {
  * abstract log_handle through `log_out` to be driven through the log.h
  * interface and released with log_deinit().
  */
-platform_status
+MIGHT_WAIT platform_status
 shard_log_create(cache            *cc,
                  shard_log_config *cfg,
                  platform_heap_id  hid,
@@ -315,7 +315,7 @@ shard_log_create(cache            *cc,
  * log_iterator through `itor_out` to be driven through the log.h interface and
  * freed with log_iterator_deinit().
  */
-platform_status
+MIGHT_WAIT platform_status
 shard_log_iterator_create(cache            *cc,
                           shard_log_config *cfg,
                           platform_heap_id  hid,
@@ -335,7 +335,7 @@ shard_log_iterator_create(cache            *cc,
  * metadata was not made durable.  Crash recovery rebuilds the allocator map
  * through shard_log_recover_allocations() instead.
  */
-void
+MIGHT_WAIT void
 shard_log_dec_ref(cache *cc, const log_head *head);
 
 /*
@@ -371,20 +371,20 @@ shard_log_dec_ref(cache *cc, const log_head *head);
  * the allocator map again from that root.  The old streams are freed by being
  * absent from the second map.
  */
-platform_status
+MIGHT_WAIT platform_status
 shard_log_recover_allocations(cache *cc, shard_log_config *cfg, log_head head);
 
 /* Recovery remembers the earliest needed group with incomplete blob discovery.
  * The cutoff must survive replay allocations, which can change readability of
  * missing pages. UINT64_MAX means no discovery failure. */
-platform_status
+MIGHT_WAIT platform_status
 shard_log_recover_allocations_from(cache            *cc,
                                    shard_log_config *cfg,
                                    log_head          head,
                                    uint64            first_needed_generation,
                                    uint64           *first_invalid_group);
 
-platform_status
+MIGHT_WAIT platform_status
 shard_log_iterator_create_recovered(cache            *cc,
                                     shard_log_config *cfg,
                                     platform_heap_id  hid,
@@ -398,5 +398,5 @@ void
 shard_log_config_init(shard_log_config *log_cfg,
                       cache_config     *cache_cfg,
                       data_config      *data_cfg);
-void
+MIGHT_WAIT void
 shard_log_print(shard_log *log);

@@ -43,8 +43,8 @@ typedef struct pid_allocator {
 } pid_allocator;
 
 typedef struct thread_invocation {
-   platform_thread_worker worker;
-   void                  *arg;
+   CALL_MIGHT_WAIT platform_thread_worker worker;
+   void                                  *arg;
 } thread_invocation;
 
 typedef struct id_allocator {
@@ -71,7 +71,7 @@ thread_registration_after_fork_child(void)
    ospid  = 0;
 }
 
-static void
+MIGHT_WAIT static void
 thread_registration_destructor(void *arg)
 {
    (void)arg;
@@ -156,7 +156,7 @@ id_allocator_init_if_needed(void)
 /*
  * Allocate a threadid.  Returns INVALID_TID when no tid is available.
  */
-static threadid
+MIGHT_SPIN static threadid
 allocate_threadid()
 {
    threadid tid         = INVALID_TID;
@@ -209,7 +209,7 @@ allocate_threadid()
  * De-registering a task frees up the thread's index so that it can be
  * re-used.
  */
-static void
+MIGHT_SPIN static void
 deallocate_threadid(threadid tid)
 {
    uint64 *tid_bitmask = id_alloc->tid_allocator.available_tids;
@@ -249,7 +249,7 @@ deallocate_threadid(threadid tid)
  * For the locks that decref_xxxpid() holds while it runs the process
  * termination callbacks, which join threads and so may yield.
  */
-static void
+MIGHT_WAIT static void
 process_lock(volatile uint64 *lock)
 {
    yield_waiter waiter = YIELD_WAITER;
@@ -258,7 +258,7 @@ process_lock(volatile uint64 *lock)
    }
 }
 
-static platform_status
+MIGHT_WAIT static platform_status
 ensure_xxxpid_is_setup(void)
 {
    pid_t myospid = getpid();
@@ -295,7 +295,7 @@ ensure_xxxpid_is_setup(void)
    return STATUS_OK;
 }
 
-static void
+MIGHT_WAIT static void
 decref_xxxpid(void)
 {
    process_lock(&id_alloc->pid_allocator.lock);
@@ -387,7 +387,7 @@ platform_deregister_thread()
    decref_xxxpid();
 }
 
-static void
+MIGHT_WAIT static void
 thread_registration_cleanup_function(void *arg)
 {
    (void)arg;
@@ -464,7 +464,7 @@ platform_register_thread(void)
  * Thread creation and joining.
  ******************************************************************************/
 
-static void *
+MIGHT_WAIT static void *
 thread_worker_function(void *arg)
 {
    pthread_cleanup_push(thread_registration_cleanup_function, NULL);

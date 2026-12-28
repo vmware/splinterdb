@@ -48,7 +48,7 @@ ondisk_ref_is_null(const ondisk_ref *ref);
 void
 ondisk_ref_init_null(ondisk_ref *ref);
 
-platform_status __attribute__((warn_unused_result))
+MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
 ondisk_ref_init(ondisk_ref *ref,
                 cache      *cc,
                 uint64      addr,
@@ -66,16 +66,16 @@ ondisk_ref_init_adopt(ondisk_ref *ref,
                       platform_status (*inc)(const ondisk_ref *ref),
                       void (*dec)(const ondisk_ref *ref));
 
-void
+MIGHT_WAIT void
 ondisk_ref_deinit(ondisk_ref *ref);
 
-platform_status __attribute__((warn_unused_result))
+MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
 ondisk_ref_copy(ondisk_ref *dst, const ondisk_ref *src);
 
-platform_status __attribute__((warn_unused_result))
+MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
 ondisk_ref_replace(ondisk_ref *dst, const ondisk_ref *src);
 
 /* Move an acquired owner without retaining again. Releases dst, consumes src,
  * and leaves src null. Self-move is a no-op. */
-void
+MIGHT_WAIT void
 ondisk_ref_move(ondisk_ref *dst, ondisk_ref *src);

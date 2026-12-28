@@ -259,46 +259,46 @@ typedef void (*cache_print_fn)(platform_log_handle *log_handle, cache *cc);
  * for a caching system.
  */
 typedef struct cache_ops {
-   page_alloc_fn     page_alloc;
-   extent_discard_fn extent_discard;
-   page_get_fn       page_get;
+   CALL_MIGHT_WAIT page_alloc_fn     page_alloc;
+   CALL_MIGHT_WAIT extent_discard_fn extent_discard;
+   CALL_MIGHT_WAIT page_get_fn       page_get;
 
-   page_get_async_state_init_fn   page_get_async_state_init;
-   page_get_async_fn              page_get_async;
-   page_get_async_state_result_fn page_get_async_result;
+   page_get_async_state_init_fn      page_get_async_state_init;
+   CALL_MIGHT_WAIT page_get_async_fn page_get_async;
+   page_get_async_state_result_fn    page_get_async_result;
 
-   page_generic_fn            page_unget;
-   page_try_claim_fn          page_try_claim;
-   page_generic_fn            page_unclaim;
-   page_generic_fn            page_lock;
-   page_generic_fn            page_unlock;
-   page_prefetch_fn           page_prefetch;
-   page_prefetch_fn           page_prefetch_page;
-   page_generic_fn            page_pin;
-   page_generic_fn            page_unpin;
-   page_writeback_fn          page_writeback;
-   extent_writeback_fn        extent_writeback;
-   writeback_get_status_fn    writeback_get_status;
-   cache_generic_void_fn      flush;
-   cache_generic_status_fn    writeback_dirty;
-   cache_generic_status_fn    durable_barrier;
-   evict_fn                   evict;
-   page_addr_pred_fn          in_use;
-   page_addr_fn               assert_ungot;
-   cache_generic_void_fn      assert_free;
-   validate_page_fn           validate_page;
-   cache_present_fn           cache_present;
-   cache_print_fn             print;
-   cache_print_fn             print_stats;
-   io_stats_fn                io_stats;
-   cache_generic_void_fn      reset_stats;
-   count_dirty_fn             count_dirty;
-   page_get_read_ref_fn       page_get_read_ref;
-   enable_sync_get_fn         enable_sync_get;
-   cache_range_is_readable_fn range_is_readable;
-   get_allocator_fn           get_allocator;
-   get_io_handle_fn           get_io_handle;
-   cache_config_fn            get_config;
+   page_generic_fn                            page_unget;
+   page_try_claim_fn                          page_try_claim;
+   page_generic_fn                            page_unclaim;
+   CALL_MIGHT_WAIT page_generic_fn            page_lock;
+   page_generic_fn                            page_unlock;
+   CALL_MIGHT_WAIT page_prefetch_fn           page_prefetch;
+   CALL_MIGHT_WAIT page_prefetch_fn           page_prefetch_page;
+   page_generic_fn                            page_pin;
+   page_generic_fn                            page_unpin;
+   CALL_MIGHT_WAIT page_writeback_fn          page_writeback;
+   CALL_MIGHT_WAIT extent_writeback_fn        extent_writeback;
+   writeback_get_status_fn                    writeback_get_status;
+   CALL_MIGHT_WAIT cache_generic_void_fn      flush;
+   CALL_MIGHT_WAIT cache_generic_status_fn    writeback_dirty;
+   CALL_MIGHT_WAIT cache_generic_status_fn    durable_barrier;
+   CALL_MIGHT_WAIT evict_fn                   evict;
+   page_addr_pred_fn                          in_use;
+   page_addr_fn                               assert_ungot;
+   cache_generic_void_fn                      assert_free;
+   CALL_MIGHT_WAIT validate_page_fn           validate_page;
+   cache_present_fn                           cache_present;
+   cache_print_fn                             print;
+   CALL_MIGHT_WAIT cache_print_fn             print_stats;
+   io_stats_fn                                io_stats;
+   cache_generic_void_fn                      reset_stats;
+   count_dirty_fn                             count_dirty;
+   page_get_read_ref_fn                       page_get_read_ref;
+   enable_sync_get_fn                         enable_sync_get;
+   CALL_MIGHT_SPIN cache_range_is_readable_fn range_is_readable;
+   get_allocator_fn                           get_allocator;
+   get_io_handle_fn                           get_io_handle;
+   cache_config_fn                            get_config;
 } cache_ops;
 
 // To sub-class cache, make a cache your first field;
@@ -331,7 +331,7 @@ struct cache {
  * wait_note_released() and wait_note_acquired().
  *----------------------------------------------------------------------
  */
-MAY_WAIT static inline page_handle *
+MIGHT_WAIT ENTERS_LOCK_SECTION static inline page_handle *
 cache_alloc(cache *cc, uint64 addr, page_type type, page_handle *page)
 {
    page_handle *result = cc->ops->page_alloc(cc, addr, type, page);
@@ -359,7 +359,7 @@ cache_alloc(cache *cc, uint64 addr, page_type type, page_handle *page)
  * for the same backing page.
  *----------------------------------------------------------------------
  */
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 cache_extent_discard(cache *cc, uint64 addr, page_type type)
 {
    cc->ops->extent_discard(cc, addr, type);
@@ -388,7 +388,7 @@ cache_extent_discard(cache *cc, uint64 addr, page_type type)
  * The asynchronous get API below reports the same address errors.
  *----------------------------------------------------------------------
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 cache_get(cache       *cc,
           uint64       addr,
           bool32       blocking,
@@ -415,7 +415,7 @@ cache_get_async_state_init(page_get_async_state_buffer *buffer,
       &buffer->payload, cc, addr, type, callback, callback_arg);
 }
 
-MAY_WAIT static inline async_status
+MIGHT_WAIT static inline async_status
 cache_get_async(page_get_async_state_buffer *buffer)
 {
    return buffer->cc->ops->page_get_async(&buffer->payload);
@@ -472,7 +472,7 @@ cache_unget(cache *cc, page_handle *page)
  * Does not block.
  *----------------------------------------------------------------------
  */
-static inline bool32
+ENTERS_LOCK_SECTION static inline bool32
 cache_try_claim(cache *cc, page_handle *page)
 {
    bool32 claimed = cc->ops->page_try_claim(cc, page);
@@ -493,7 +493,7 @@ cache_try_claim(cache *cc, page_handle *page)
  * Does not block.
  *----------------------------------------------------------------------
  */
-static inline void
+LEAVES_LOCK_SECTION static inline void
 cache_unclaim(cache *cc, page_handle *page)
 {
    cc->ops->page_unclaim(cc, page);
@@ -510,7 +510,7 @@ cache_unclaim(cache *cc, page_handle *page)
  * Returns what cache_get() returns. On failure the caller owns nothing.
  *----------------------------------------------------------------------
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT ENTERS_LOCK_SECTION static inline platform_status
 cache_get_claimed(cache *cc, uint64 addr, page_type type, page_handle *page)
 {
    // A claimant can do I/O while it holds the claim, so it can be suspended.
@@ -540,7 +540,7 @@ cache_get_claimed(cache *cc, uint64 addr, page_type type, page_handle *page)
  * Acquiring the write lock marks the page dirty.
  *----------------------------------------------------------------------
  */
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 cache_lock(cache *cc, page_handle *page)
 {
    return cc->ops->page_lock(cc, page);
@@ -574,7 +574,7 @@ cache_unlock(cache *cc, page_handle *page)
  *
  *----------------------------------------------------------------------
  */
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 cache_prefetch(cache *cc, uint64 addr, page_type type)
 {
    return cc->ops->page_prefetch(cc, addr, type);
@@ -592,7 +592,7 @@ cache_prefetch(cache *cc, uint64 addr, page_type type)
  *
  *----------------------------------------------------------------------
  */
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 cache_prefetch_page(cache *cc, uint64 addr, page_type type)
 {
    return cc->ops->page_prefetch_page(cc, addr, type);
@@ -659,7 +659,7 @@ cache_unpin(cache *cc, page_handle *page)
  * failure.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 cache_writeback_page(cache                   *cc,
                      page_handle             *page,
                      page_type                type,
@@ -691,7 +691,7 @@ cache_writeback_page(cache                   *cc,
  * both observe its completion.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 cache_writeback_extent(cache                   *cc,
                        uint64                   addr,
                        page_type                type,
@@ -731,7 +731,7 @@ cache_get_io_handle(const cache *cc)
  * status.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static inline cache_writeback_status
+MIGHT_WAIT static inline cache_writeback_status
 cache_wait_for_writeback(cache *cc, const cache_writeback_request *req)
 {
    might_wait_for_io();
@@ -754,7 +754,7 @@ cache_wait_for_writeback(cache *cc, const cache_writeback_request *req)
  * Asserts that there are no pins, read locks, claims or write locks.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static inline void
+MIGHT_WAIT static inline void
 cache_flush(cache *cc)
 {
    cc->ops->flush(cc);
@@ -768,7 +768,7 @@ cache_flush(cache *cc)
  * but not locked at the time of the call.  May writeback other pages, as well.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 cache_writeback_dirty(cache *cc)
 {
    return cc->ops->writeback_dirty(cc);
@@ -783,7 +783,7 @@ cache_writeback_dirty(cache *cc)
  * after publishing a checkpoint superblock.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 cache_durable_barrier(cache *cc)
 {
    return cc->ops->durable_barrier(cc);
@@ -807,7 +807,7 @@ cache_durable_barrier(cache *cc)
  * call again.
  *-----------------------------------------------------------------------------
  */
-MAY_WAIT static inline platform_status
+MIGHT_WAIT static inline platform_status
 cache_evict(cache *cc, bool32 ignore_pinned_pages)
 {
    return cc->ops->evict(cc, ignore_pinned_pages);
@@ -823,7 +823,7 @@ cache_evict(cache *cc, bool32 ignore_pinned_pages)
  *-----------------------------------------------------------------------------
  */
 BEGIN_RAW_WAITS
-RAW_WAIT static inline void
+MIGHT_WAIT RAW_WAIT static inline void
 cache_cleanup(cache *cc)
 {
    io_cleanup(cache_get_io_handle(cc), 1);
@@ -897,7 +897,7 @@ cache_print(platform_log_handle *log_handle, cache *cc)
  * Prints out performance statistics.
  *-----------------------------------------------------------------------------
  */
-static inline void
+MIGHT_WAIT static inline void
 cache_print_stats(platform_log_handle *log_handle, cache *cc)
 {
    return cc->ops->print_stats(log_handle, cc);
@@ -936,7 +936,7 @@ cache_io_stats(cache *cc, uint64 *read_bytes, uint64 *write_bytes)
  * This says only whether a strict read may be issued; callers must still
  * validate the page format and contents.
  */
-static inline platform_status
+MIGHT_SPIN static inline platform_status
 cache_range_is_readable(cache *cc, uint64 addr, uint64 bytes, bool32 *readable)
 {
    return cc->ops->range_is_readable(cc, addr, bytes, readable);
@@ -951,7 +951,7 @@ cache_range_is_readable(cache *cc, uint64 addr, uint64 bytes, bool32 *readable)
  * and that the page isn't free.
  *-----------------------------------------------------------------------------
  */
-static inline void
+MIGHT_WAIT static inline void
 cache_validate_page(cache *cc, page_handle *page, uint64 addr)
 {
    cc->ops->validate_page(cc, page, addr);

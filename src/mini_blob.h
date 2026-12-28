@@ -25,14 +25,14 @@ mini_blob_descriptor_size_bound(const mini_blob_config *cfg,
 /* Successful results are borrowed from mini. On failure any allocations or
  * already-adopted roots remain tracked by mini for bulk reclamation; all roots
  * not adopted by mini are released. */
-platform_status
+MIGHT_WAIT platform_status
 mini_blob_build(const mini_blob_config *cfg,
                 cache                  *cc,
                 mini_allocator         *mini,
                 slice                   data,
                 writable_buffer        *result);
 
-platform_status
+MIGHT_WAIT platform_status
 mini_blob_clone(const mini_blob_config *cfg,
                 cache                  *cc,
                 mini_allocator         *mini,
