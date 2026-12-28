@@ -160,7 +160,7 @@ function parallel_perf_test_3() {
 
 function parallel_perf_test_4() {
     # 115 sec each
-    run driver_test splinter_test --parallel-perf --max-async-inflight 10 --num-pthreads 20                              --tree-size-gib 5 --num-normal-bg-threads 20 --num-memtable-bg-threads 2 
+    run driver_test splinter_test --parallel-perf --max-async-inflight 10 --num-pthreads 20                              --tree-size-gib 5 --num-normal-bg-threads 20 --num-memtable-bg-threads 2 --use-shmem
 }
 
 
@@ -226,14 +226,17 @@ function filter_tests() {
 
 }
 
-function unit_tests() {
-    # 40 sec each
+function unit_tests_1() {
+    # 40 sec
     run unit_test
+}
+
+function unit_tests_2() {
+    # 40 sec
     run unit_test --use-shmem
 }
 
-# 8 minutes
-function misc_tests() {
+function btree_tests() {
     # 15 sec each
     #                                          default:  24
     run driver_test btree_test                            --seed 135
@@ -247,7 +250,9 @@ function misc_tests() {
     #                                               default: 1 (but --perf requires >= 4)
     run driver_test btree_test --perf --cache-capacity-gib 4 --seed 135
     run driver_test btree_test --perf --cache-capacity-gib 4 --seed 135 --use-shmem
+}
 
+function misc_tests() {
     # 1 sec each
     run driver_test log_test --seed 135
     run driver_test log_test --seed 135 --use-shmem
@@ -266,7 +271,7 @@ function misc_tests() {
 function check_coop_sim_build()
 {
     if [[ "$BINDIR" != *-coop* ]]; then
-        echo "FAILED: $TESTS_FUNCTION needs a build with BUILD_COOP_SIM=1"
+        echo "FAILED: ${FUNCNAME[1]} needs a build with BUILD_COOP_SIM=1"
         exit 1
     fi
     # On a busy machine, a long scan of cached pages, which need not yield, can
@@ -343,16 +348,19 @@ function all_tests() {
     large_insert_stress_tests_1
     large_insert_stress_tests_2
     large_insert_stress_tests_3
+    btree_tests
     misc_tests
     filter_tests
-    unit_tests
+    unit_tests_1
+    unit_tests_2
 }
 
+# TESTS_FUNCTION names the functions to run, separated by spaces.
 function main() {
-    if [ -z "$TESTS_FUNCTION" ]; then
-        TESTS_FUNCTION="all_tests"
-    fi
-    $TESTS_FUNCTION
+    local tests_function
+    for tests_function in ${TESTS_FUNCTION:-all_tests}; do
+        $tests_function
+    done
     cat_exec_log_file
 }
 
