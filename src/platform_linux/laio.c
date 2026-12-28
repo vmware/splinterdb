@@ -185,7 +185,10 @@ laio_cleanup_one(io_process_context *pctx, int mincnt)
    // Invoke the callback for the one event that completed.
    callback(pctx->ctx, event.obj, event.res, 0);
 
-   // Release one waiter if there is one
+   // io_getevents() made room in the kernel's queue, so release one waiter if
+   // there is one.  A system call need not be a memory barrier, so issue one.
+   // See the comment on wait queues in async.h.
+   __sync_synchronize();
    async_wait_queue_release_one(&pctx->submit_waiters);
 
    wait_note_released(WAIT_RESOURCE_IO_CALLBACK);
@@ -665,25 +668,10 @@ laio_async_run(io_async_state *gios)
    // the state, so we save it in a local variable, submit_status.  This is safe
    // because we never yield between writing and reading submit_status.
 
-   // The following code is equivalent to the commented out code below, but
-   // avoids a goto into a statement expression, which some compilers do not
-   // allow.
-
-   //
-   // async_wait_on_queue_until(
-   //    ({
-   //       async_yield_if(
-   //          ios,
-   //          (submit_status = io_submit(ios->pctx->ctx, 1, &req)) == 1);
-   //       submit_status != EAGAIN;
-   //    }),
-   //    ios,
-   //    &ios->pctx->submit_waiters,
-   //    &ios->waiter_node,
-   //    ios->callback,
-   //    ios->callback_arg);
-
-
+   // This takes the same steps as async_wait_on_queue_until().  We cannot use
+   // that, because we check for room in the kernel's queue by submitting the
+   // request, and must return as soon as that succeeds.  See the comment on
+   // wait queues in async.h.
    while (1) {
       ios->__async_state_stack[0] = &&io_has_completed;
 
@@ -714,6 +702,11 @@ laio_async_run(io_async_state *gios)
       }
 
       // Hard failure, which means we still own our state.  Bail out.
+
+      // If we were released from the queue, we did not use the room in the
+      // kernel's queue, so another waiter can.  Release all of them, because if
+      // each one that fails released only the next, this would recurse deeply.
+      async_wait_queue_release_all(&pctx->submit_waiters);
       __sync_fetch_and_sub(&pctx->io_count, 1);
       ios->status = submit_status - 1; // Don't set status to 0
       platform_error_log("%s(): OS-pid=%d, tid=%lu"
