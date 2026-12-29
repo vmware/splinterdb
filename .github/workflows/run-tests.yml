@@ -131,7 +131,7 @@ jobs:
         - parallel_perf_test_4 # 36
         - perf_tests_1 unit_tests_1 # 42
         - perf_tests_2 unit_tests_2 # 41
-        - fault_tests splinter_misc_tests_1 splinter_misc_tests_2 # 41
+        - fault_tests splinter_misc_tests_1 splinter_misc_tests_2 # 43
     name: *job-name
     runs-on: ubuntu-latest
     env: *test-env
