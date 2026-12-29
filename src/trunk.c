@@ -2330,7 +2330,7 @@ trunk_node_deserialize(const trunk_context *context,
    return trunk_node_deserialize_internal(context, addr, result, TRUE);
 }
 
-MIGHT_WAIT __attribute__((warn_unused_result)) static platform_status
+MIGHT_WAIT static platform_status
 bundle_inc_all_branch_refs(const trunk_context *context, bundle *bndl)
 {
    for (uint64 i = 0; i < vector_length(&bndl->branches); i++) {
@@ -2363,7 +2363,7 @@ bundle_dec_all_branch_refs(const trunk_context *context, bundle *bndl)
    }
 }
 
-MIGHT_WAIT __attribute__((warn_unused_result)) static platform_status
+MIGHT_WAIT static platform_status
 bundle_inc_all_refs(trunk_context *context, bundle *bndl)
 {
    bool32 has_maplet =
@@ -2695,19 +2695,19 @@ trunk_ondisk_node_dec_ref(trunk_context *context, uint64 addr)
       context, addr, TRUNK_HEIGHT_UNKNOWN);
 }
 
-MIGHT_WAIT __attribute__((warn_unused_result)) static platform_status
+MIGHT_WAIT static platform_status
 trunk_addr_inc_ref(allocator *al, uint64 addr)
 {
    return allocator_inc_ref(al, addr, NULL);
 }
 
-MIGHT_WAIT __attribute__((warn_unused_result)) static platform_status
+MIGHT_WAIT static platform_status
 trunk_ondisk_node_inc_ref(trunk_context *context, uint64 addr)
 {
    return trunk_addr_inc_ref(context->al, addr);
 }
 
-MIGHT_WAIT __attribute__((warn_unused_result)) static platform_status
+MIGHT_WAIT static platform_status
 trunk_node_inc_all_refs(trunk_context *context, trunk_node *node)
 {
    platform_status rc             = STATUS_OK;
@@ -2951,7 +2951,7 @@ trunk_recover_allocations(const trunk_config *cfg,
    return trunk_recover_node_refs(&context, root_addr, TRUNK_HEIGHT_UNKNOWN);
 }
 
-MIGHT_WAIT __attribute__((warn_unused_result)) static platform_status
+MIGHT_WAIT static platform_status
 trunk_ondisk_node_ref_inc(const ondisk_ref *ref)
 {
    trunk_context *context = (trunk_context *)ref->arg;
@@ -2968,7 +2968,7 @@ trunk_ondisk_node_ref_dec(const ondisk_ref *ref)
    trunk_record_allocator_cleanup_error(context, rc);
 }
 
-MIGHT_WAIT __attribute__((warn_unused_result)) static platform_status
+MIGHT_WAIT static platform_status
 trunk_ondisk_node_ref_create(trunk_context          *context,
                              key                     k,
                              uint64                  child_addr,
@@ -3383,7 +3383,7 @@ trunk_encode_blob_pivot(trunk_context    *context,
    return STATUS_OK;
 }
 
-MIGHT_WAIT __attribute__((warn_unused_result)) static platform_status
+MIGHT_WAIT static platform_status
 trunk_node_serialize(trunk_context          *context,
                      trunk_node             *node,
                      trunk_ondisk_node_ref **out)
@@ -3969,12 +3969,11 @@ trunk_branch_merger_build_merge_itor(trunk_branch_merger *merger,
                                 &merger->merge_itor);
 }
 
-static platform_status
+static void
 trunk_branch_merger_deinit(trunk_branch_merger *merger)
 {
-   platform_status rc = STATUS_OK;
    if (merger->merge_itor != NULL) {
-      rc = merge_iterator_destroy(merger->hid, &merger->merge_itor);
+      merge_iterator_destroy(merger->hid, &merger->merge_itor);
    }
 
    for (uint64 i = 0; i < vector_length(&merger->itors); i++) {
@@ -3984,8 +3983,6 @@ trunk_branch_merger_deinit(trunk_branch_merger *merger)
    }
    vector_deinit(&merger->itors);
    vector_deinit(&merger->branches);
-
-   return rc;
 }
 
 /*************************
@@ -4637,7 +4634,7 @@ trunk_pivot_state_append_compaction(trunk_pivot_state *state,
    trunk_pivot_state_unlock(state);
 }
 
-MIGHT_WAIT __attribute__((warn_unused_result)) static platform_status
+MIGHT_WAIT static platform_status
 trunk_pivot_state_prepare_maplet_compaction(
    trunk_pivot_state          *state,
    threadid                    tid,
@@ -4712,7 +4709,7 @@ trunk_pivot_state_count_compactions(trunk_pivot_state *state)
    return result;
 }
 
-MIGHT_WAIT __attribute__((warn_unused_result)) static platform_status
+MIGHT_WAIT static platform_status
 trunk_pivot_state_init_protected(trunk_pivot_state *state,
                                  trunk_context     *context,
                                  const bundle      *pivot_bundle)
@@ -4752,7 +4749,7 @@ trunk_pivot_state_print_protected(trunk_pivot_state   *state,
    trunk_pivot_state_unlock(state);
 }
 
-MIGHT_WAIT __attribute__((warn_unused_result)) static platform_status
+MIGHT_WAIT static platform_status
 bundle_compaction_create(trunk_context      *context,
                          trunk_node         *node,
                          uint64              pivot_num,
@@ -4975,7 +4972,7 @@ trunk_pivot_state_map_get_entry(trunk_context              *context,
 
 static uint64 pivot_state_creations = 0;
 
-MIGHT_WAIT __attribute__((warn_unused_result)) static platform_status
+MIGHT_WAIT static platform_status
 trunk_pivot_state_map_create_entry(trunk_context              *context,
                                    trunk_pivot_state_map      *map,
                                    const pivot_state_map_lock *lock,
@@ -5017,9 +5014,20 @@ trunk_pivot_state_map_create_entry(trunk_context              *context,
    }
    state->context = context;
    state->height  = height;
-   platform_spinlock_init(&state->lock);
+   rc             = platform_spinlock_init(&state->lock);
+   if (!SUCCESS(rc)) {
+      platform_error_log("%s():%d: platform_spinlock_init() failed: %s",
+                         __func__,
+                         __LINE__,
+                         platform_status_to_string(rc));
+      key_buffer_deinit(&state->ubkey);
+      key_buffer_deinit(&state->key);
+      platform_free(context->hid, state);
+      return rc;
+   }
    rc = trunk_pivot_state_init_protected(state, context, pivot_bundle);
    if (!SUCCESS(rc)) {
+      platform_spinlock_destroy(&state->lock);
       key_buffer_deinit(&state->ubkey);
       key_buffer_deinit(&state->key);
       platform_free(context->hid, state);
@@ -5056,7 +5064,7 @@ trunk_pivot_state_map_remove(trunk_pivot_state_map *map,
    }
 }
 
-MIGHT_WAIT __attribute__((warn_unused_result)) static platform_status
+MIGHT_WAIT static platform_status
 trunk_pivot_state_map_get_or_create_entry(trunk_context         *context,
                                           trunk_pivot_state_map *map,
                                           key                    pivot_key,
@@ -6444,17 +6452,15 @@ leaf_split_select_pivots(trunk_context     *context,
       goto cleanup;
    }
 
-   platform_status deinit_rc;
 cleanup:
    platform_trace_end("leaf_pivots", trace_start, trace_height, trace_entries);
-   deinit_rc = trunk_branch_merger_deinit(&merger);
+   trunk_branch_merger_deinit(&merger);
    if (!SUCCESS(rc)) {
       for (uint64 i = 0; i < vector_length(pivots); i++) {
          key_buffer_deinit(vector_get_ptr(pivots, i));
       }
-      return rc;
    }
-   return deinit_rc;
+   return rc;
 }
 
 MIGHT_WAIT static platform_status

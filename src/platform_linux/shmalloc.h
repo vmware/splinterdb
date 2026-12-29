@@ -5,7 +5,7 @@
 
 typedef struct shmallocator shmallocator;
 
-int
+__attribute__((warn_unused_result)) int
 shmallocator_init(shmallocator *shmallocator,
                   uint64_t      chunk_table_size,
                   size_t        size);

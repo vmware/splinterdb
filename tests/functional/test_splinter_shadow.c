@@ -262,7 +262,7 @@ void
 test_splinter_shadow_destroy(platform_heap_id           hid,
                              test_splinter_shadow_tree *tree)
 {
-   platform_buffer_deinit(&tree->nodes_buffer);
+   platform_assert_status_ok(platform_buffer_deinit(&tree->nodes_buffer));
    tree->numKeys = 0;
    platform_free(hid, tree);
 }

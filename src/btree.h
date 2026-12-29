@@ -344,7 +344,7 @@ btree_create(cache              *cc,
 platform_status
 btree_validate_root(uint64 root_addr, btree_format format, page_type type);
 
-MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT platform_status
 btree_inc_ref(cache *cc, const btree_config *cfg, uint64 root_addr);
 
 MIGHT_WAIT bool32
@@ -664,7 +664,7 @@ btree_print_lookup(cache        *cc,
                    page_type     type,
                    key           target);
 
-MIGHT_WAIT bool32
+MIGHT_WAIT __attribute__((warn_unused_result)) bool32
 btree_verify_tree(cache *cc, btree_config *cfg, uint64 addr, page_type type);
 
 uint64

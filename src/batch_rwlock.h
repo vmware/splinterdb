@@ -71,7 +71,7 @@ batch_rwlock_unget(batch_rwlock *lock, uint64 lock_idx);
  * Callers still hold a shared lock after a failed claim attempt.
  * Callers _must_ release their shared lock after a failed claim attempt.
  */
-bool32
+__attribute__((warn_unused_result)) bool32
 batch_rwlock_try_claim(batch_rwlock *lock, uint64 lock_idx);
 
 /* shared-lock -> claim, BUT(!) may temporarily release the shared-lock in the

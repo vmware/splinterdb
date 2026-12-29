@@ -20,14 +20,17 @@ platform_mutex_init(platform_mutex    *mu,
                     platform_module_id module_id,
                     platform_heap_id   heap_id);
 
-platform_status
+// After initialization, a mutex operation fails only if the caller misuses the
+// mutex. So these assert success instead of returning a status.
+void
 platform_mutex_destroy(platform_mutex *mu);
 
-MIGHT_WAIT ENTERS_LOCK_SECTION static inline platform_status
+MIGHT_WAIT ENTERS_LOCK_SECTION static inline void
 platform_mutex_lock(platform_mutex *lock)
 {
    might_yield();
-   int ret = pthread_mutex_lock(&lock->mutex);
+   int rc = pthread_mutex_lock(&lock->mutex);
+   platform_assert(rc == 0, "pthread_mutex_lock failed with error %d", rc);
    platform_assert(lock->owner == INVALID_TID,
                    "Found an unlocked a mutex with an existing owner:\n"
                    "lock: %p, tid: %lu, owner: %lu\n",
@@ -36,10 +39,9 @@ platform_mutex_lock(platform_mutex *lock)
                    lock->owner);
    lock->owner = platform_get_tid();
    wait_note_acquired(WAIT_RESOURCE_MUTEX);
-   return CONST_STATUS(ret);
 }
 
-LEAVES_LOCK_SECTION static inline platform_status
+LEAVES_LOCK_SECTION static inline void
 platform_mutex_unlock(platform_mutex *lock)
 {
    platform_assert(lock->owner == platform_get_tid(),
@@ -49,7 +51,7 @@ platform_mutex_unlock(platform_mutex *lock)
                    platform_get_tid(),
                    lock->owner);
    lock->owner = INVALID_TID;
-   int ret     = pthread_mutex_unlock(&lock->mutex);
+   int rc      = pthread_mutex_unlock(&lock->mutex);
+   platform_assert(rc == 0, "pthread_mutex_unlock failed with error %d", rc);
    wait_note_released(WAIT_RESOURCE_MUTEX);
-   return CONST_STATUS(ret);
 }

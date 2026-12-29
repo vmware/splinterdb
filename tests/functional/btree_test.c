@@ -503,7 +503,7 @@ test_btree_tuple(test_memtable_context *ctxt,
                  uint64                 thread_id)
 {
    test_btree_config *cfg = ctxt->cfg;
-   key_buffer_resize(keybuf, cfg->key_size);
+   platform_assert_status_ok(key_buffer_resize(keybuf, cfg->key_size));
    test_key(keybuf,
             cfg->type,
             seq,
@@ -598,7 +598,8 @@ test_btree_perf(cache             *cc,
    }
 
    for (uint64 thread_no = 0; thread_no < num_threads; thread_no++) {
-      platform_thread_join(&params[thread_no].thread);
+      platform_assert_status_ok(
+         platform_thread_join(&params[thread_no].thread));
    }
 
    for (uint64 thread_no = 0; thread_no < num_threads; thread_no++) {
@@ -1915,7 +1916,7 @@ test_btree_basic(cache             *cc,
                         platform_timestamp_elapsed(start_time) / num_inserts);
 
    cache_assert_free(cc);
-   memtable_verify(cc, mt);
+   platform_assert(memtable_verify(cc, mt));
 
    btree_config *btree_cfg = test_memtable_context_btree_config(ctxt);
    uint64        root_addr = memtable_root_addr(mt);
@@ -2324,7 +2325,8 @@ test_btree_merge_basic(cache             *cc,
       pivot[pivot_no] = pivot_no * (max_key / arity + 1);
       test_int_to_key(&pivot_key[pivot_no], pivot[pivot_no], cfg->key_size);
    }
-   key_buffer_init_from_key(&pivot_key[arity], hid, POSITIVE_INFINITY_KEY);
+   platform_assert_status_ok(
+      key_buffer_init_from_key(&pivot_key[arity], hid, POSITIVE_INFINITY_KEY));
 
    btree_iterator *btree_itor_arr =
       TYPED_ARRAY_MALLOC(hid, btree_itor_arr, arity);
@@ -2367,7 +2369,7 @@ test_btree_merge_basic(cache             *cc,
       btree_pack_req req;
       rc = btree_pack_req_init(&req, cc, btree_cfg, &merge_itor->super, 0, hid);
       platform_assert_status_ok(rc);
-      btree_pack(&req);
+      platform_assert_status_ok(btree_pack(&req));
       output_addr[pivot_no] = req.root_addr;
       btree_pack_req_deinit(&req, hid);
 
@@ -2633,8 +2635,7 @@ test_btree_rough_iterator(cache             *cc,
    ////memmove(pivot[0].k, min_key, btree_key_size(btree_cfg));
    // memmove(pivot[num_pivots].k, max_key, btree_key_size(btree_cfg));
 
-   rc = merge_iterator_destroy(hid, &rough_merge_itor);
-   platform_assert_status_ok(rc);
+   merge_iterator_destroy(hid, &rough_merge_itor);
    // for (uint64 tree_no = 0; tree_no < num_trees; tree_no++) {
    //   btree_iterator_deinit(&rough_btree_itor[tree_no]);
    //}
@@ -2712,7 +2713,8 @@ test_btree_merge_perf(cache             *cc,
       pivot[pivot_no] = pivot_no * (max_key / arity + 1);
       test_int_to_key(&pivot_key[pivot_no], pivot[pivot_no], cfg->key_size);
    }
-   key_buffer_init_from_key(&pivot_key[arity], hid, POSITIVE_INFINITY_KEY);
+   platform_assert_status_ok(
+      key_buffer_init_from_key(&pivot_key[arity], hid, POSITIVE_INFINITY_KEY));
 
    btree_iterator *btree_itor_arr =
       TYPED_ARRAY_MALLOC(hid, btree_itor_arr, arity);
@@ -2759,7 +2761,7 @@ test_btree_merge_perf(cache             *cc,
             &req, cc, btree_cfg, &merge_itor->super, 0, hid);
          platform_assert_status_ok(rc);
 
-         btree_pack(&req);
+         platform_assert_status_ok(btree_pack(&req));
          output_addr[merge_no * num_merges + pivot_no] = req.root_addr;
          btree_pack_req_deinit(&req, hid);
          for (uint64 tree_no = 0; tree_no < arity; tree_no++) {
@@ -3088,8 +3090,8 @@ btree_test(int argc, char *argv[])
    }
 
    rc_allocator al;
-   rc_allocator_init(
-      &al, &system_cfg.allocator_cfg, io, hid, platform_get_module_id());
+   platform_assert_status_ok(rc_allocator_init(
+      &al, &system_cfg.allocator_cfg, io, hid, platform_get_module_id()));
 
    clockcache *cc = TYPED_MALLOC(hid, cc);
    rc             = clockcache_init(cc,
@@ -3148,7 +3150,7 @@ btree_test(int argc, char *argv[])
       }
    }
 
-   task_perform_until_quiescent(&ts);
+   platform_assert_status_ok(task_perform_until_quiescent(&ts));
    io_wait_all(io);
    clockcache_deinit(cc);
    platform_free(hid, cc);

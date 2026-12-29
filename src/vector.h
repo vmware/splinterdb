@@ -490,7 +490,7 @@ _Static_assert(!__builtin_types_compatible_p(platform_status, void), "Uhoh");
       __builtin_choose_expr(                                                   \
          __builtin_types_compatible_p(void, typeof(func(__VA_ARGS__))),        \
          ({                                                                    \
-            func(__VA_ARGS__);                                                 \
+            (void)func(__VA_ARGS__); /* only runs if func returns void */      \
             STATUS_OK;                                                         \
          }),                                                                   \
          ({ func(__VA_ARGS__); }));                                            \
@@ -575,7 +575,9 @@ _Static_assert(!__builtin_types_compatible_p(platform_status, void), "Uhoh");
                break;                                                          \
             }                                                                  \
          }                                                                     \
-         writable_buffer_resize(&(dst)->wb, __idx *vector_elt_size(dst));      \
+         platform_status __resize_rc =                                         \
+            writable_buffer_resize(&(dst)->wb, __idx * vector_elt_size(dst));  \
+         platform_assert_status_ok(__resize_rc);                               \
       }                                                                        \
       __rc;                                                                    \
    })

@@ -196,8 +196,8 @@ key_buffer_init(key_buffer *kb, platform_heap_id hid)
    kb->kind         = USER_KEY;
    kb->is_query_key = FALSE;
    kb->is_blob      = FALSE;
-   writable_buffer_init(&kb->wb, hid);
-   writable_buffer_resize(&kb->wb, 0);
+   // An empty buffer, not a null one.
+   writable_buffer_init_with_buffer(&kb->wb, hid, 0, NULL, 0);
 }
 
 static inline platform_status
@@ -630,7 +630,7 @@ merge_accumulator_to_value(const merge_accumulator *ma)
 }
 
 /* Initialize an uninitialized merge_accumulator and copy msg into it. */
-static inline bool32
+__attribute__((warn_unused_result)) static inline bool32
 merge_accumulator_init_from_message(merge_accumulator *ma,
                                     platform_heap_id   heap_id,
                                     message            msg)
@@ -722,12 +722,12 @@ data_key_hash(const data_config *cfg, key k, uint32 seed)
    }
 }
 
-MIGHT_WAIT static inline int
+MIGHT_WAIT __attribute__((warn_unused_result)) static inline int
 data_merge_tuples_final(const data_config *cfg,
                         key                tuple_key,
                         merge_accumulator *oldest_message);
 
-MIGHT_WAIT static inline int
+MIGHT_WAIT __attribute__((warn_unused_result)) static inline int
 data_merge_tuples(const data_config *cfg,
                   key                tuple_key,
                   message            old_raw_message,
@@ -769,10 +769,11 @@ data_merge_tuples(const data_config *cfg,
       cfg, tuple_key.user_slice, old_materialized_message, new_message);
    message_dematerialize_if_needed(old_raw_message, &old_tmp);
 
-   if (result
+   if (result == 0
        && merge_accumulator_message_class(new_message) == MESSAGE_TYPE_DELETE)
    {
-      merge_accumulator_resize(new_message, 0);
+      bool32 success = merge_accumulator_resize(new_message, 0);
+      platform_assert(success);
    }
    return result;
 }
@@ -800,11 +801,12 @@ data_merge_tuples_final(const data_config *cfg,
 
    int result =
       cfg->merge_tuples_final(cfg, tuple_key.user_slice, oldest_message);
-   if (result
+   if (result == 0
        && merge_accumulator_message_class(oldest_message)
              == MESSAGE_TYPE_DELETE)
    {
-      merge_accumulator_resize(oldest_message, 0);
+      bool32 success = merge_accumulator_resize(oldest_message, 0);
+      platform_assert(success);
    }
    return result;
 }

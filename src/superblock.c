@@ -268,7 +268,8 @@ void
 superblock_context_deinit(superblock_context *ctx)
 {
    if (ctx->image != NULL) {
-      platform_buffer_deinit(&ctx->image_buffer);
+      platform_status rc = platform_buffer_deinit(&ctx->image_buffer);
+      platform_assert_status_ok(rc);
       ctx->image = NULL;
    }
 }

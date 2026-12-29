@@ -813,7 +813,8 @@ split_blob_exercise(trunk_context *context, uint64 length, bool32 custom)
    ASSERT_TRUE(SUCCESS(trunk_snapshot_release(context, &snapshot)));
    ASSERT_EQUAL(AL_FREE, allocator_get_refcount(context->al, old_root));
    cache_flush(context->cc);
-   cache_evict(context->cc, FALSE);
+   // The open database keeps a few pages pinned.
+   ASSERT_TRUE(SUCCESS(cache_evict(context->cc, TRUE)));
    split_blob_check(context, length);
    ASSERT_TRUE(SUCCESS(task_perform_until_quiescent(context->ts)));
    ASSERT_TRUE(SUCCESS(context->allocator_cleanup_status));
@@ -874,7 +875,7 @@ CTEST2(trunk_split, blob_pivots_recovery_rebuild)
    }
    uint64 allocated = allocator_in_use(al);
    for (uint64 round = 0; round < 2; round++) {
-      cache_evict(cc, FALSE);
+      ASSERT_TRUE(SUCCESS(cache_evict(cc, FALSE)));
       ASSERT_TRUE(SUCCESS(allocator_recovery_begin(al)));
       ASSERT_TRUE(SUCCESS(trunk_recover_allocations(
          cfg.trunk_node_cfg, cc, hid, record.root_addr)));

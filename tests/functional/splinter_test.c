@@ -858,10 +858,10 @@ splinter_perf_inserts(platform_heap_id             hid,
    }
 
    for (uint64 i = 0; i < num_insert_threads; i++) {
-      platform_thread_join(&params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&params[i].thread));
    }
 
-   task_perform_until_quiescent(ts);
+   platform_assert_status_ok(task_perform_until_quiescent(ts));
 
    uint64    total_time         = platform_timestamp_elapsed(start_time);
    timestamp insert_latency_max = 0;
@@ -953,7 +953,7 @@ splinter_perf_lookups(platform_heap_id             hid,
    }
 
    for (uint64 i = 0; i < num_lookup_threads; i++) {
-      platform_thread_join(&params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&params[i].thread));
    }
 
    uint64 total_time = platform_timestamp_elapsed(start_time);
@@ -1088,7 +1088,7 @@ splinter_perf_range_lookups(platform_heap_id             hid,
    }
 
    for (uint64 i = 0; i < num_range_threads; i++) {
-      platform_thread_join(&params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&params[i].thread));
    }
 
    uint64 total_time = platform_timestamp_elapsed(start_time);
@@ -1329,10 +1329,10 @@ test_splinter_periodic(system_config   *cfg,
       }
    }
    for (uint64 i = 0; i < num_insert_threads; i++) {
-      platform_thread_join(&params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&params[i].thread));
    }
 
-   task_perform_until_quiescent(ts);
+   platform_assert_status_ok(task_perform_until_quiescent(ts));
 
    uint64    total_time         = platform_timestamp_elapsed(start_time);
    timestamp insert_latency_max = 0;
@@ -1392,10 +1392,10 @@ test_splinter_periodic(system_config   *cfg,
          }
       }
       for (uint64 i = 0; i < num_insert_threads; i++) {
-         platform_thread_join(&params[i].thread);
+         platform_assert_status_ok(platform_thread_join(&params[i].thread));
       }
 
-      task_perform_until_quiescent(ts);
+      platform_assert_status_ok(task_perform_until_quiescent(ts));
 
       total_time         = platform_timestamp_elapsed(start_time);
       insert_latency_max = 0;
@@ -1458,7 +1458,7 @@ test_splinter_periodic(system_config   *cfg,
          }
       }
       for (uint64 i = 0; i < num_lookup_threads; i++) {
-         platform_thread_join(&params[i].thread);
+         platform_assert_status_ok(platform_thread_join(&params[i].thread));
       }
 
       total_time = platform_timestamp_elapsed(start_time);
@@ -1528,7 +1528,7 @@ test_splinter_periodic(system_config   *cfg,
          }
       }
       for (uint64 i = 0; i < num_range_threads; i++) {
-         platform_thread_join(&params[i].thread);
+         platform_assert_status_ok(platform_thread_join(&params[i].thread));
       }
 
       total_time = platform_timestamp_elapsed(start_time);
@@ -1572,7 +1572,7 @@ test_splinter_periodic(system_config   *cfg,
          }
       }
       for (uint64 i = 0; i < num_range_threads; i++)
-         platform_thread_join(&params[i].thread);
+         platform_assert_status_ok(platform_thread_join(&params[i].thread));
 
       total_time = platform_timestamp_elapsed(start_time);
 
@@ -1615,7 +1615,7 @@ test_splinter_periodic(system_config   *cfg,
          }
       }
       for (uint64 i = 0; i < num_range_threads; i++)
-         platform_thread_join(&params[i].thread);
+         platform_assert_status_ok(platform_thread_join(&params[i].thread));
 
       total_time = platform_timestamp_elapsed(start_time);
 
@@ -1742,7 +1742,7 @@ test_splinter_parallel_perf(system_config   *cfg,
 
    // Wait-for threads to finish ...
    for (uint64 i = 0; i < num_threads; i++) {
-      platform_thread_join(&params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&params[i].thread));
    }
 
    uint64    total_time                = platform_timestamp_elapsed(start_time);
@@ -1757,7 +1757,7 @@ test_splinter_parallel_perf(system_config   *cfg,
    do_n_async_ctxt_deinits(hid, num_threads, params);
 
    // Otherwise the statistics can change while we print them.
-   task_perform_until_quiescent(ts);
+   platform_assert_status_ok(task_perform_until_quiescent(ts));
 
    for (uint64 i = 0; i < num_threads; i++) {
       insert_latency_max =
@@ -1897,13 +1897,13 @@ test_splinter_delete(system_config   *cfg,
       }
    }
    for (uint64 i = 0; i < num_insert_threads; i++) {
-      platform_thread_join(&params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&params[i].thread));
    }
 
    total_time = platform_timestamp_elapsed(start_time);
 
    // Otherwise the statistics can change while we print them.
-   task_perform_until_quiescent(ts);
+   platform_assert_status_ok(task_perform_until_quiescent(ts));
 
    platform_default_log(
       "\nper-splinter per-thread insert time per tuple %lu ns\n",
@@ -1937,10 +1937,10 @@ test_splinter_delete(system_config   *cfg,
       }
    }
    for (uint64 i = 0; i < num_insert_threads; i++)
-      platform_thread_join(&params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&params[i].thread));
 
    total_time = platform_timestamp_elapsed(start_time);
-   task_perform_until_quiescent(ts);
+   platform_assert_status_ok(task_perform_until_quiescent(ts));
 
    platform_default_log(
       "\nper-splinter per-thread delete time per tuple %lu ns\n",
@@ -1973,13 +1973,13 @@ test_splinter_delete(system_config   *cfg,
          &params[i].thread, FALSE, test_trunk_lookup_thread, &params[i], hid);
       if (!SUCCESS(rc)) {
          for (uint64 j = 0; j < i; j++) {
-            platform_thread_join(&params[i].thread);
+            platform_assert_status_ok(platform_thread_join(&params[i].thread));
          }
          goto destroy_splinter;
       }
    }
    for (uint64 i = 0; i < num_lookup_threads; i++) {
-      platform_thread_join(&params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&params[i].thread));
    }
 
    total_time = platform_timestamp_elapsed(start_time);
@@ -2372,8 +2372,8 @@ splinter_test(int argc, char *argv[])
    }
 
    rc_allocator al;
-   rc_allocator_init(
-      &al, &system_cfg->allocator_cfg, io, hid, platform_get_module_id());
+   platform_assert_status_ok(rc_allocator_init(
+      &al, &system_cfg->allocator_cfg, io, hid, platform_get_module_id()));
 
    clockcache *cc = TYPED_ZALLOC(hid, cc);
    platform_assert(cc != NULL);

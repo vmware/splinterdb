@@ -110,7 +110,7 @@ test_key(key_buffer   *keywb,
          uint64        key_size,
          uint64        period)
 {
-   key_buffer_resize(keywb, key_size);
+   platform_assert_status_ok(key_buffer_resize(keywb, key_size));
    char *keybuffer = key_buffer_data(keywb);
    memset(keybuffer, 0, key_size);
    switch (key_type) {
@@ -158,7 +158,7 @@ test_range(uint64 idx, uint64 range_min, uint64 range_max)
 static inline void
 test_int_to_key(key_buffer *kb, uint64 idx, uint64 key_size)
 {
-   key_buffer_resize(kb, key_size);
+   platform_assert_status_ok(key_buffer_resize(kb, key_size));
    uint64 *keybytes = key_buffer_data(kb);
    memset(keybytes, 0, key_size);
    *keybytes = htobe64(idx);

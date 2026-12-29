@@ -35,7 +35,9 @@ test_data_generate_message(const data_config *cfg,
                      % tdcfg->payload_size_limit;
    }
    merge_accumulator_set_class(msg, type);
-   merge_accumulator_resize(msg, sizeof(data_handle) + payload_size);
+   bool32 success =
+      merge_accumulator_resize(msg, sizeof(data_handle) + payload_size);
+   platform_assert(success);
    data_handle *dh = merge_accumulator_data(msg);
    dh->ref_count   = ref_count;
    memset(dh->data, ref_count, payload_size);

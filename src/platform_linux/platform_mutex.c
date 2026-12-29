@@ -33,11 +33,11 @@ platform_mutex_init(platform_mutex    *lock,
    return status;
 }
 
-platform_status
+void
 platform_mutex_destroy(platform_mutex *lock)
 {
    // Cannot call destroy on a locked lock
    platform_assert(lock->owner == INVALID_TID);
-   int ret = pthread_mutex_destroy(&lock->mutex);
-   return CONST_STATUS(ret);
+   int rc = pthread_mutex_destroy(&lock->mutex);
+   platform_assert(rc == 0, "pthread_mutex_destroy failed with error %d", rc);
 }

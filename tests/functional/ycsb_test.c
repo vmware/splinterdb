@@ -755,7 +755,7 @@ load_ycsb_logs(int          argc,
    platform_assert(start_line == num_lines);
 
    for (uint64 i = 0; i < num_threads; i++) {
-      platform_thread_join(&params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&params[i].thread));
       if (params[i].ycsb_ops == NULL) {
          platform_error_log("Bad log file: %s\n", params[i].filename);
          goto bad_params;
@@ -1281,8 +1281,8 @@ ycsb_test(int argc, char *argv[])
    core_handle  spl;
 
    if (use_existing) {
-      rc_allocator_mount(
-         &al, &system_cfg->allocator_cfg, io, hid, platform_get_module_id());
+      platform_assert_status_ok(rc_allocator_mount(
+         &al, &system_cfg->allocator_cfg, io, hid, platform_get_module_id()));
       rc = clockcache_init(cc,
                            &system_cfg->cache_cfg,
                            io,
@@ -1301,8 +1301,8 @@ ycsb_test(int argc, char *argv[])
                       hid);
       platform_assert_status_ok(rc);
    } else {
-      rc_allocator_init(
-         &al, &system_cfg->allocator_cfg, io, hid, platform_get_module_id());
+      platform_assert_status_ok(rc_allocator_init(
+         &al, &system_cfg->allocator_cfg, io, hid, platform_get_module_id()));
       rc = clockcache_init(cc,
                            &system_cfg->cache_cfg,
                            io,

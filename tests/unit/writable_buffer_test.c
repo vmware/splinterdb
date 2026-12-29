@@ -71,7 +71,7 @@ CTEST2(writable_buffer, test_resize_empty_buffer)
 
    writable_buffer_init(wb, data->hid);
    uint64 new_length = 20;
-   writable_buffer_resize(wb, new_length);
+   ASSERT_TRUE(SUCCESS(writable_buffer_resize(wb, new_length)));
 
    ASSERT_EQUAL(new_length, writable_buffer_length(wb));
    ASSERT_NOT_NULL(writable_buffer_data(wb));
@@ -89,12 +89,12 @@ CTEST2(writable_buffer, test_resize_empty_buffer_to_smaller)
 
    writable_buffer_init(wb, data->hid);
    uint64 new_length = 20;
-   writable_buffer_resize(wb, new_length);
+   ASSERT_TRUE(SUCCESS(writable_buffer_resize(wb, new_length)));
 
    void *vdatap = writable_buffer_data(wb);
 
    new_length = (new_length - 5);
-   writable_buffer_resize(wb, new_length);
+   ASSERT_TRUE(SUCCESS(writable_buffer_resize(wb, new_length)));
 
    // Data ptr handle should not change for resize reduction
    ASSERT_TRUE(vdatap == writable_buffer_data(wb));
@@ -111,10 +111,10 @@ CTEST2(writable_buffer, test_resize_empty_buffer_to_larger)
 
    writable_buffer_init(wb, data->hid);
    uint64 new_length = 20;
-   writable_buffer_resize(wb, new_length);
+   ASSERT_TRUE(SUCCESS(writable_buffer_resize(wb, new_length)));
 
    new_length = (new_length + 50);
-   writable_buffer_resize(wb, new_length);
+   ASSERT_TRUE(SUCCESS(writable_buffer_resize(wb, new_length)));
 
    /*
     * We cannot really assert that the data ptr will change following a realloc,
@@ -193,7 +193,7 @@ CTEST2(writable_buffer, test_resize_user_buffer_to_same_length)
    writable_buffer_init_with_buffer(wb, data->hid, sizeof(buf), (void *)buf, 0);
 
    uint64 new_length = sizeof(buf);
-   writable_buffer_resize(wb, new_length);
+   ASSERT_TRUE(SUCCESS(writable_buffer_resize(wb, new_length)));
 
    ASSERT_EQUAL(new_length, writable_buffer_length(wb));
    ASSERT_TRUE((void *)buf == writable_buffer_data(wb));
@@ -215,7 +215,7 @@ CTEST2(writable_buffer, test_resize_user_buffer_to_smaller)
    writable_buffer_init_with_buffer(wb, data->hid, sizeof(buf), (void *)buf, 0);
 
    uint64 new_length = (sizeof(buf) - 5);
-   writable_buffer_resize(wb, new_length);
+   ASSERT_TRUE(SUCCESS(writable_buffer_resize(wb, new_length)));
    ASSERT_EQUAL(new_length, writable_buffer_length(wb));
 
    ASSERT_TRUE((void *)buf == writable_buffer_data(wb));
@@ -243,7 +243,7 @@ CTEST2(writable_buffer, test_resize_user_buffer_to_larger)
    writable_buffer_init_with_buffer(wb, data->hid, sizeof(buf), (void *)buf, 0);
 
    uint64 new_length = (writable_buffer_length(wb) + 5);
-   writable_buffer_resize(wb, new_length);
+   ASSERT_TRUE(SUCCESS(writable_buffer_resize(wb, new_length)));
    ASSERT_EQUAL(new_length, writable_buffer_length(wb));
 
    void *old_datap_before_resize = writable_buffer_data(wb);
@@ -252,7 +252,7 @@ CTEST2(writable_buffer, test_resize_user_buffer_to_larger)
    // Do a hard resize to some really bigger value
    new_length = (sizeof(buf) * 4);
 
-   writable_buffer_resize(wb, new_length);
+   ASSERT_TRUE(SUCCESS(writable_buffer_resize(wb, new_length)));
 
    // We should have allocated memory, so data ptr should change.
    ASSERT_TRUE(old_datap_before_resize != writable_buffer_data(wb));
@@ -344,12 +344,14 @@ CTEST2(writable_buffer, test_writable_buffer_append)
    writable_buffer_init(wb, data->hid);
 
    const char *input_str = "Hello World!";
-   writable_buffer_append(wb, strlen(input_str), (const void *)input_str);
+   ASSERT_TRUE(SUCCESS(
+      writable_buffer_append(wb, strlen(input_str), (const void *)input_str)));
    ASSERT_EQUAL(writable_buffer_length(wb), strlen(input_str));
    ASSERT_STREQN(writable_buffer_data(wb), input_str, strlen(input_str));
 
    input_str = "Another Hello World!";
-   writable_buffer_append(wb, strlen(input_str), (const void *)input_str);
+   ASSERT_TRUE(SUCCESS(
+      writable_buffer_append(wb, strlen(input_str), (const void *)input_str)));
 
    const char *exp_str = "Hello World!Another Hello World!";
    ASSERT_EQUAL(writable_buffer_length(wb), strlen(exp_str));
@@ -407,7 +409,8 @@ CTEST2(writable_buffer, test_writable_buffer_append_beyond_orig_length)
    const void *old_data = writable_buffer_data(wb);
 
    // Should have re-allocated a new buffer
-   writable_buffer_append(wb, strlen(newmsg), (const void *)newmsg);
+   ASSERT_TRUE(SUCCESS(
+      writable_buffer_append(wb, strlen(newmsg), (const void *)newmsg)));
    const void *new_data = writable_buffer_data(wb);
    ASSERT_TRUE((old_data != new_data));
 

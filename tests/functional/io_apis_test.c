@@ -262,8 +262,10 @@ splinter_io_apis_test(int argc, char *argv[])
     * Basic exercise of sync write / read APIs, from main thread.
     * NOTE: The same functions will also be executed by thread's worker fns.
     */
-   test_sync_writes(hid, &io_cfg, io_hdl, start_addr, end_addr, 'a');
-   test_sync_reads(hid, &io_cfg, io_hdl, start_addr, end_addr, 'a');
+   platform_assert_status_ok(
+      test_sync_writes(hid, &io_cfg, io_hdl, start_addr, end_addr, 'a'));
+   platform_assert_status_ok(
+      test_sync_reads(hid, &io_cfg, io_hdl, start_addr, end_addr, 'a'));
 
    /*
     * Setup the task system which is needed for testing with threads.
@@ -384,7 +386,8 @@ splinter_io_apis_test(int argc, char *argv[])
          }
       }
 
-      test_sync_write_reads_by_threads(&io_test_fn_arg, NUM_THREADS, whoami);
+      platform_assert_status_ok(test_sync_write_reads_by_threads(
+         &io_test_fn_arg, NUM_THREADS, whoami));
 
       /*
        * Exercise Async reads followed by async writes for main / child thread.
@@ -393,7 +396,8 @@ splinter_io_apis_test(int argc, char *argv[])
       rc = test_async_reads(hid, &io_cfg, io_hdl, start_addr, 'A', whoami);
       platform_assert_status_ok(rc);
 
-      test_async_reads_by_threads(&io_test_fn_arg, NUM_THREADS, whoami);
+      platform_assert_status_ok(
+         test_async_reads_by_threads(&io_test_fn_arg, NUM_THREADS, whoami));
    }
 
 io_free:
@@ -478,7 +482,7 @@ test_concurrent_readable_ranges(io_handle       *io,
    }
    __atomic_store_n(&race.done, TRUE, __ATOMIC_RELEASE);
    for (uint64 i = 0; i < NUM_THREADS; i++) {
-      platform_thread_join(&readers[i]);
+      platform_assert_status_ok(platform_thread_join(&readers[i]));
    }
 }
 
@@ -700,12 +704,12 @@ test_sync_writes_worker(void *arg)
 {
    io_test_fn_args *argp = (io_test_fn_args *)arg;
 
-   test_sync_writes(argp->hid,
-                    argp->io_cfgp,
-                    argp->io_hdlp,
-                    argp->start_addr,
-                    argp->end_addr,
-                    argp->stamp_char);
+   platform_assert_status_ok(test_sync_writes(argp->hid,
+                                              argp->io_cfgp,
+                                              argp->io_hdlp,
+                                              argp->start_addr,
+                                              argp->end_addr,
+                                              argp->stamp_char));
 }
 
 /*
@@ -799,12 +803,12 @@ test_sync_reads_worker(void *arg)
 {
    io_test_fn_args *argp = (io_test_fn_args *)arg;
 
-   test_sync_reads(argp->hid,
-                   argp->io_cfgp,
-                   argp->io_hdlp,
-                   argp->start_addr,
-                   argp->end_addr,
-                   argp->stamp_char);
+   platform_assert_status_ok(test_sync_reads(argp->hid,
+                                             argp->io_cfgp,
+                                             argp->io_hdlp,
+                                             argp->start_addr,
+                                             argp->end_addr,
+                                             argp->stamp_char));
 }
 
 /*
@@ -852,7 +856,7 @@ test_sync_write_reads_by_threads(io_test_fn_args *io_test_param,
    }
 
    for (int i = 0; i < nthreads; i++) {
-      platform_thread_join(&thread_params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&thread_params[i].thread));
    }
 
    platform_default_log(
@@ -870,7 +874,7 @@ test_sync_write_reads_by_threads(io_test_fn_args *io_test_param,
    }
 
    for (int i = 0; i < nthreads; i++) {
-      platform_thread_join(&thread_params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&thread_params[i].thread));
    }
 
    platform_default_log(
@@ -1000,11 +1004,10 @@ read_async_callback(void *arg)
    // Expected contents passed-in via metadata when async-read was issued.
    int page_size = (4 * KiB);
 
+   platform_assert_status_ok(io_async_state_get_result(state->iostate));
    int rv = memcmp(state->expected, buf_addr, page_size);
-   if (rv != 0) {
-      platform_error_log("Page IO read at address=%p is incorrect.\n",
-                         buf_addr);
-   }
+   platform_assert(
+      rv == 0, "Page IO read at address=%p is incorrect.\n", buf_addr);
 
    platform_free(state->hid, state);
 }
@@ -1057,13 +1060,14 @@ test_async_reads(platform_heap_id hid,
       state->lock     = 0;
       state->expected = exp;
       state->hid      = hid;
-      io_async_state_init_page(state->iostate,
-                               ioh,
-                               io_async_preadv,
-                               this_addr,
-                               read_async_callback,
-                               state);
-      io_async_state_append_page(state->iostate, buf_addr);
+      platform_assert_status_ok(io_async_state_init_page(state->iostate,
+                                                         ioh,
+                                                         io_async_preadv,
+                                                         this_addr,
+                                                         read_async_callback,
+                                                         state));
+      platform_assert_status_ok(
+         io_async_state_append_page(state->iostate, buf_addr));
 
       async_read_state_lock(state);
       io_async_run(state->iostate);
@@ -1129,7 +1133,7 @@ test_async_reads_by_threads(io_test_fn_args *io_test_param,
    }
 
    for (int i = 0; i < nthreads; i++) {
-      platform_thread_join(&thread_params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&thread_params[i].thread));
    }
 
    platform_default_log(
@@ -1150,12 +1154,12 @@ test_async_reads_worker(void *arg)
 {
    io_test_fn_args *argp = (io_test_fn_args *)arg;
 
-   test_async_reads(argp->hid,
-                    argp->io_cfgp,
-                    argp->io_hdlp,
-                    argp->start_addr,
-                    argp->stamp_char,
-                    argp->whoami);
+   platform_assert_status_ok(test_async_reads(argp->hid,
+                                              argp->io_cfgp,
+                                              argp->io_hdlp,
+                                              argp->start_addr,
+                                              argp->stamp_char,
+                                              argp->whoami));
 }
 
 /*

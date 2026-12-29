@@ -791,8 +791,9 @@ CTEST_SETUP(splinter)
               "Failed to init splinter state: %s\n",
               platform_status_to_string(rc));
 
-   rc_allocator_init(&data->al, &data->system_cfg->allocator_cfg, data->io, data->hid,
-                     platform_get_module_id());
+   rc = rc_allocator_init(&data->al, &data->system_cfg->allocator_cfg, data->io, data->hid,
+                          platform_get_module_id());
+   ASSERT_TRUE(SUCCESS(rc));
 
    data->clock_cache = TYPED_MALLOC(data->hid, data->clock_cache);
    ASSERT_TRUE((data->clock_cache != NULL));

@@ -81,7 +81,7 @@ superblock_test_corrupt_slot(io_handle *io, uint64 page_size, uint64 slot)
    rc = io_durable_barrier(io);
    platform_assert_status_ok(rc);
 
-   platform_buffer_deinit(&buffer);
+   ASSERT_TRUE(SUCCESS(platform_buffer_deinit(&buffer)));
 }
 
 typedef struct superblock_read_fault {
