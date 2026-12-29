@@ -168,8 +168,8 @@ typedef struct memtable_context {
    platform_mutex  incorporation_mutex;
    volatile uint64 generation_to_incorporate;
 
-   // Protected by the MEMTABLE_LOOKUP_LOCK_IDX'th lock of rwlock. Must hold
-   // read lock to read and write lock to modify.
+   // Protected by the MEMTABLE_LOOKUP_LOCK_IDX'th lock of rwlock. Can read
+   // without lock. Must get read lock to freeze and write lock to modify.
    volatile uint64 generation_retired;
 
    // Advisory snapshot; concurrent readers and writers use atomic accesses.
@@ -334,7 +334,7 @@ memtable_root_addr(memtable *mt)
 static inline uint64
 memtable_generation(memtable_context *ctxt)
 {
-   return ctxt->generation;
+   return __atomic_load_n(&ctxt->generation, __ATOMIC_ACQUIRE);
 }
 
 static inline uint64
@@ -346,7 +346,17 @@ memtable_generation_to_incorporate(memtable_context *ctxt)
 static inline uint64
 memtable_generation_retired(memtable_context *ctxt)
 {
-   return ctxt->generation_retired;
+   return __atomic_load_n(&ctxt->generation_retired, __ATOMIC_ACQUIRE);
+}
+
+/*
+ * Must hold write lock on insert_lock
+ */
+static inline void
+memtable_increment_generation(memtable_context *ctxt)
+{
+   // Only we can write this, but others can read it without the lock.
+   __atomic_store_n(&ctxt->generation, ctxt->generation + 1, __ATOMIC_RELEASE);
 }
 
 /*
@@ -369,8 +379,8 @@ memtable_increment_to_generation_retired(memtable_context *ctxt,
                                          uint64            generation)
 {
    platform_assert(ctxt->generation_retired + 1 == generation);
-   // protected by lookup_lock, so don't need atomics
-   ctxt->generation_retired++;
+   // Only we can write this, but others can read it without the lock.
+   __atomic_store_n(&ctxt->generation_retired, generation, __ATOMIC_RELEASE);
 }
 
 MIGHT_WAIT ENTERS_LOCK_SECTION static inline void

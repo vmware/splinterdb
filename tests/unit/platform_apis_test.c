@@ -395,37 +395,39 @@ CTEST2(platform_api, test_async_write_does_not_initialize_source)
 
 #if !PLATFORM_COOP_SIM // There, a completion callback must not block.
 
-typedef struct queued_read {
+typedef struct queued_write {
    io_async_state_page_buffer state;
-   volatile bool32            in_callback;
-   volatile bool32            may_finish;
-   volatile bool32            done;
-} queued_read;
+   // The test and the thread which runs the callback share these.
+   bool32 in_callback;
+   bool32 may_finish;
+   bool32 done;
+} queued_write;
 
 static void
-queued_read_callback(void *arg)
+queued_write_callback(void *arg)
 {
-   queued_read *read = arg;
-   read->in_callback = TRUE;
-   while (!read->may_finish) {
+   queued_write *write = arg;
+   __atomic_store_n(&write->in_callback, TRUE, __ATOMIC_RELEASE);
+   while (!__atomic_load_n(&write->may_finish, __ATOMIC_ACQUIRE)) {
       platform_sleep_ns(USEC_TO_NSEC(100));
    }
-   if (io_async_resume(read->state) == ASYNC_STATUS_DONE) {
-      read->done = TRUE;
+   if (io_async_resume(write->state) == ASYNC_STATUS_DONE) {
+      __atomic_store_n(&write->done, TRUE, __ATOMIC_RELEASE);
    }
 }
 
 static void
-queued_read_start(queued_read *read,
-                  io_handle   *io,
-                  char        *buffer,
-                  bool32       may_finish)
+queued_write_start(queued_write *write,
+                   io_handle    *io,
+                   char         *buffer,
+                   uint64        addr,
+                   bool32        may_finish)
 {
-   read->may_finish = may_finish;
+   write->may_finish = may_finish;
    platform_assert_status_ok(io_async_state_init_page(
-      read->state, io, io_async_preadv, 0, queued_read_callback, read));
-   platform_assert_status_ok(io_async_state_append_page(read->state, buffer));
-   platform_assert(io_async_run(read->state) == ASYNC_STATUS_RUNNING);
+      write->state, io, io_async_pwritev, addr, queued_write_callback, write));
+   platform_assert_status_ok(io_async_state_append_page(write->state, buffer));
+   platform_assert(io_async_run(write->state) == ASYNC_STATUS_RUNNING);
 }
 
 /*
@@ -458,51 +460,54 @@ CTEST2(platform_api, test_failed_async_submission_does_not_strand_waiters)
    ASSERT_TRUE(SUCCESS(platform_buffer_init(&buffer, IO_DEFAULT_PAGE_SIZE)));
    char *bytes = platform_buffer_getaddr(&buffer);
    memset(bytes, 0x5a, IO_DEFAULT_PAGE_SIZE);
-   ASSERT_TRUE(SUCCESS(io_write(io, bytes, IO_DEFAULT_PAGE_SIZE, 0)));
-   // The kernel rejects this address when it is asked to read into it.
-   char *bad_address = (char *)0xffff800000000000UL;
+   // The kernel does not accept a write to this address.
+   const uint64 bad_addr = UINT64_MAX;
 
-   const uint64 max_reads = 16 * KiB;
-   queued_read *reads     = TYPED_ARRAY_ZALLOC(data->hid, reads, max_reads);
-   ASSERT_NOT_NULL(reads);
+   const uint64  max_writes = 16 * KiB;
+   queued_write *writes     = TYPED_ARRAY_ZALLOC(data->hid, writes, max_writes);
+   ASSERT_NOT_NULL(writes);
 
-   // Block the thread which processes completions in the first read's callback.
-   uint64 num_reads = 0;
-   queued_read_start(&reads[num_reads++], io, bytes, FALSE);
-   while (!reads[0].in_callback) {
+   // Block the thread which processes completions in the first write's
+   // callback.
+   uint64 num_writes = 0;
+   queued_write_start(&writes[num_writes++], io, bytes, 0, FALSE);
+   while (!__atomic_load_n(&writes[0].in_callback, __ATOMIC_ACQUIRE)) {
       platform_sleep_ns(USEC_TO_NSEC(100));
    }
 
-   // Fill the kernel's queue, until a read has to wait.
+   // Fill the kernel's queue, until a write has to wait.
    while (waiters->head == NULL) {
-      ASSERT_TRUE(num_reads < max_reads / 2 - 1, "the queue is too long");
-      queued_read_start(&reads[num_reads++], io, bytes, TRUE);
+      ASSERT_TRUE(num_writes < max_writes / 2 - 1, "the queue is too long");
+      queued_write_start(&writes[num_writes++], io, bytes, 0, TRUE);
    }
 
-   // Every read so far will complete, and release one waiter. Queue as many
+   // Every write so far will complete, and release one waiter. Queue as many
    // which will fail, and then one more good one.
-   uint64 num_good = num_reads;
+   uint64 num_good = num_writes;
    for (uint64 i = 0; i < num_good; i++) {
-      queued_read_start(&reads[num_reads++], io, bad_address, TRUE);
+      queued_write_start(&writes[num_writes++], io, bytes, bad_addr, TRUE);
    }
-   queued_read *last = &reads[num_reads++];
-   queued_read_start(last, io, bytes, TRUE);
+   queued_write *last = &writes[num_writes++];
+   queued_write_start(last, io, bytes, 0, TRUE);
 
-   reads[0].may_finish = TRUE;
-   timestamp start     = platform_get_timestamp();
-   while (!last->done && platform_timestamp_elapsed(start) < SEC_TO_NSEC(10)) {
+   __atomic_store_n(&writes[0].may_finish, TRUE, __ATOMIC_RELEASE);
+   timestamp start = platform_get_timestamp();
+   while (!__atomic_load_n(&last->done, __ATOMIC_ACQUIRE)
+          && platform_timestamp_elapsed(start) < SEC_TO_NSEC(10))
+   {
       platform_sleep_ns(USEC_TO_NSEC(100));
    }
-   ASSERT_TRUE(last->done);
+   ASSERT_TRUE(__atomic_load_n(&last->done, __ATOMIC_ACQUIRE));
    io_wait_all(io);
 
-   for (uint64 i = 0; i < num_reads; i++) {
-      bool32 is_good = i < num_good || &reads[i] == last;
-      ASSERT_TRUE(reads[i].done);
-      ASSERT_EQUAL(is_good, SUCCESS(io_async_state_get_result(reads[i].state)));
-      io_async_state_deinit(reads[i].state);
+   for (uint64 i = 0; i < num_writes; i++) {
+      bool32 is_good = i < num_good || &writes[i] == last;
+      ASSERT_TRUE(writes[i].done);
+      ASSERT_EQUAL(is_good,
+                   SUCCESS(io_async_state_get_result(writes[i].state)));
+      io_async_state_deinit(writes[i].state);
    }
-   platform_free(data->hid, reads);
+   platform_free(data->hid, writes);
    ASSERT_TRUE(SUCCESS(platform_buffer_deinit(&buffer)));
    io_handle_destroy(io);
 }

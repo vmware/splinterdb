@@ -288,5 +288,11 @@ CTEST_TEARDOWN(shmalloc) {}
 
 CTEST2(shmalloc, stress_test)
 {
+#if PLATFORM_TSAN
+   // ThreadSanitizer cannot see how other processes synchronize. It also needs
+   // several times as much memory.
+   stress_test(16, 12, 18, 0, 30, 1, 16);
+#else
    stress_test(18, 16, 22, 0, 32, 4, 4);
+#endif
 }

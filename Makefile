@@ -111,7 +111,7 @@ help::
 	@echo Environment variables controlling the build:
 	@echo '  BUILD_ROOT: Base dir name for build outputs (Default: "build").'
 	@echo '              Build artifacts are created in '
-	@echo '                  $$(BUILD_ROOT)/$$(BUILD_MODE)[-asan][-msan]'
+	@echo '                  $$(BUILD_ROOT)/$$(BUILD_MODE)[-coop][-asan][-msan][-tsan]'
 	@echo
 
 ifndef BUILD_ROOT
@@ -232,6 +232,27 @@ endif
 help::
 	@echo '  BUILD_MSAN={0,1}: Disable/enable memory-sanitizer (Default: disabled)'
 	@echo '                    Use clang for MSAN-builds.'
+
+# ************************************************************************
+# Thread sanitizer
+#   - Builds will fail with gcc due to a false warning. Use clang instead.
+#   - Tests will run even slower in thread sanitizer builds.
+#   - See docs/testing.md for what to do about a report.
+ifndef BUILD_TSAN
+   BUILD_TSAN=0
+endif
+
+ifeq "$(BUILD_TSAN)" "1"
+   CFLAGS  += -DPLATFORM_TSAN=1 -fsanitize=thread
+   LDFLAGS += -fsanitize=thread
+   BUILD_DIR:=$(BUILD_DIR)-tsan
+else ifneq "$(BUILD_TSAN)" "0"
+   $(error Unknown BUILD_TSAN mode "$(BUILD_TSAN)".  Valid values are "0" or "1". Default is "0")
+endif
+
+help::
+	@echo '  BUILD_TSAN={0,1}: Disable/enable thread-sanitizer (Default: disabled)'
+	@echo '                    Use clang for TSAN-builds.'
 
 #
 # Verbosity

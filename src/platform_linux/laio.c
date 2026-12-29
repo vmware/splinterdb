@@ -40,6 +40,15 @@
 #endif
 #include <string.h>
 
+#if PLATFORM_TSAN
+#   include <sanitizer/tsan_interface.h>
+// Its header does not declare these.
+void
+__tsan_read_range(void *addr, unsigned long size);
+void
+__tsan_write_range(void *addr, unsigned long size);
+#endif
+
 #define LAIO_CLEANER_TERMINATE_CALLBACK NULL
 
 static inline process_context_state
@@ -76,13 +85,25 @@ laio_io_count_store(io_process_context *pctx, uint64 count)
    __atomic_store_n(&pctx->io_count, count, __ATOMIC_RELAXED);
 }
 
+/* All threads of a process share its context, and so these statistics. */
 static inline void
 laio_record_submit_depth(io_process_context *pctx, uint64 depth)
 {
    uint64 bucket = MIN(depth, (uint64)LAIO_QD_HIST_BUCKETS - 1);
-   pctx->io_submit_hist[bucket]++;
-   pctx->io_submit_count++;
-   pctx->max_observed_io_count = MAX(pctx->max_observed_io_count, depth);
+   __atomic_fetch_add(&pctx->io_submit_hist[bucket], 1, __ATOMIC_RELAXED);
+   __atomic_fetch_add(&pctx->io_submit_count, 1, __ATOMIC_RELAXED);
+
+   uint64 max_count =
+      __atomic_load_n(&pctx->max_observed_io_count, __ATOMIC_RELAXED);
+   while (max_count < depth
+          && !__atomic_compare_exchange_n(&pctx->max_observed_io_count,
+                                          &max_count,
+                                          depth,
+                                          TRUE,
+                                          __ATOMIC_RELAXED,
+                                          __ATOMIC_RELAXED))
+   {
+   }
 }
 
 static void
@@ -91,11 +112,15 @@ laio_reset_stats(io_handle *ioh)
    laio_handle *io = (laio_handle *)ioh;
 
    for (uint64 i = 0; i < MAX_THREADS; i++) {
-      io_process_context *pctx    = &io->ctx[i];
-      pctx->io_submit_count       = 0;
-      pctx->io_submit_eagain      = 0;
-      pctx->max_observed_io_count = laio_io_count_load(pctx);
-      memset(pctx->io_submit_hist, 0, sizeof(pctx->io_submit_hist));
+      io_process_context *pctx = &io->ctx[i];
+      __atomic_store_n(&pctx->io_submit_count, 0, __ATOMIC_RELAXED);
+      __atomic_store_n(&pctx->io_submit_eagain, 0, __ATOMIC_RELAXED);
+      __atomic_store_n(&pctx->max_observed_io_count,
+                       laio_io_count_load(pctx),
+                       __ATOMIC_RELAXED);
+      for (uint64 bucket = 0; bucket < LAIO_QD_HIST_BUCKETS; bucket++) {
+         __atomic_store_n(&pctx->io_submit_hist[bucket], 0, __ATOMIC_RELAXED);
+      }
    }
 }
 
@@ -110,11 +135,16 @@ laio_print_stats(io_handle *ioh, platform_log_handle *log_handle)
 
    for (uint64 i = 0; i < MAX_THREADS; i++) {
       io_process_context *pctx = &io->ctx[i];
-      total_submit_count += pctx->io_submit_count;
-      total_submit_eagain += pctx->io_submit_eagain;
-      max_observed_depth = MAX(max_observed_depth, pctx->max_observed_io_count);
+      total_submit_count +=
+         __atomic_load_n(&pctx->io_submit_count, __ATOMIC_RELAXED);
+      total_submit_eagain +=
+         __atomic_load_n(&pctx->io_submit_eagain, __ATOMIC_RELAXED);
+      uint64 max_count =
+         __atomic_load_n(&pctx->max_observed_io_count, __ATOMIC_RELAXED);
+      max_observed_depth = MAX(max_observed_depth, max_count);
       for (uint64 bucket = 0; bucket < LAIO_QD_HIST_BUCKETS; bucket++) {
-         hist[bucket] += pctx->io_submit_hist[bucket];
+         hist[bucket] +=
+            __atomic_load_n(&pctx->io_submit_hist[bucket], __ATOMIC_RELAXED);
       }
    }
 
@@ -579,11 +609,51 @@ laio_async_state_get_iovec(io_async_state *ios, uint64 *iovlen)
    return lios->iovs;
 }
 
+/*
+ * ThreadSanitizer does not see what the kernel does. The kernel passes a
+ * request from the thread which submits it to the thread which gets its
+ * completion, and uses the buffers in between. Report that as if these threads
+ * did it. Then any other use of the buffers in between is a race with one of
+ * them.
+ */
+#if PLATFORM_TSAN
+static void
+laio_tsan_use_buffers(laio_async_state *ios)
+{
+   for (uint64 i = 0; i < ios->iovlen; i++) {
+      if (ios->cmd == io_async_preadv) {
+         __tsan_write_range(ios->iovs[i].iov_base, ios->iovs[i].iov_len);
+      } else {
+         __tsan_read_range(ios->iovs[i].iov_base, ios->iovs[i].iov_len);
+      }
+   }
+}
+#endif
+
+static inline void
+laio_tsan_submitting(laio_async_state *ios)
+{
+#if PLATFORM_TSAN
+   laio_tsan_use_buffers(ios);
+   __tsan_release(&ios->req);
+#endif
+}
+
+static inline void
+laio_tsan_completed(laio_async_state *ios)
+{
+#if PLATFORM_TSAN
+   __tsan_acquire(&ios->req);
+   laio_tsan_use_buffers(ios);
+#endif
+}
+
 static void
 laio_async_callback(io_context_t ctx, struct iocb *iocb, long res, long res2)
 {
    laio_async_state *ios =
       (laio_async_state *)((char *)iocb - offsetof(laio_async_state, req));
+   laio_tsan_completed(ios);
    ios->status = res;
 #if defined(__has_feature)
 #   if __has_feature(memory_sanitizer)
@@ -619,12 +689,13 @@ laio_async_callback(io_context_t ctx, struct iocb *iocb, long res, long res2)
 static inline int
 laio_submit(io_process_context *pctx, laio_async_state *ios)
 {
+   laio_tsan_submitting(ios);
    struct iocb *req    = &ios->req;
    int          status = io_submit(pctx->ctx, 1, &req);
    if (status == 1) {
       laio_record_submit_depth(pctx, laio_io_count_load(pctx));
    } else if (status == -EAGAIN) {
-      pctx->io_submit_eagain++;
+      __atomic_fetch_add(&pctx->io_submit_eagain, 1, __ATOMIC_RELAXED);
    }
    return status;
 }

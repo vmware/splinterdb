@@ -217,10 +217,8 @@ memtable_maybe_rotate_and_begin_insert(memtable_context *ctxt,
             memtable_transition(
                current_mt, MEMTABLE_STATE_READY, MEMTABLE_STATE_FINALIZED);
 
-            // Safe to increment non-atomically because we have a lock on
-            // the insert lock
-            ctxt->generation++;
-            platform_assert(ctxt->generation - ctxt->generation_retired
+            memtable_increment_generation(ctxt);
+            platform_assert(ctxt->generation - memtable_generation_retired(ctxt)
                                <= ctxt->cfg.max_memtables,
                             "ctxt->generation: %lu, "
                             "ctxt->generation_retired: %lu, "
@@ -386,8 +384,8 @@ memtable_force_rotation_if(memtable_context              *ctxt,
    uint64    mt_no = generation % ctxt->cfg.max_memtables;
    memtable *mt    = &ctxt->mt[mt_no];
    memtable_transition(mt, MEMTABLE_STATE_READY, MEMTABLE_STATE_FINALIZED);
-   uint64 current_generation = ctxt->generation++;
-   platform_assert(ctxt->generation - ctxt->generation_retired
+   memtable_increment_generation(ctxt);
+   platform_assert(ctxt->generation - memtable_generation_retired(ctxt)
                    <= ctxt->cfg.max_memtables);
    memtable_mark_empty(ctxt);
 
@@ -398,17 +396,17 @@ memtable_force_rotation_if(memtable_context              *ctxt,
     * is the one safe point to swap the checkpoint's live log.
     */
    if (ctxt->rotate != NULL) {
-      ctxt->rotate(ctxt->process_ctxt, current_generation);
+      ctxt->rotate(ctxt->process_ctxt, generation);
    }
 
    memtable_unblock_inserts(ctxt);
 
    // Dispatch the rotated memtable, outside the critical section, exactly as
    // the natural rotation path does.
-   memtable_process(ctxt, current_generation);
+   memtable_process(ctxt, generation);
 
    if (generation_out != NULL) {
-      *generation_out = current_generation;
+      *generation_out = generation;
    }
    return STATUS_OK;
 }

@@ -93,3 +93,38 @@ These can be found using:
  An example usage of performance tests that are executed in our CI runs can be found
  [here in test.sh](../test.sh#:~:text=%2D%2Dperf%20%2D%2Dmax%2Dasync%2Dinflight)
 
+## Finding Data Races
+
+[ThreadSanitizer](https://clang.llvm.org/docs/ThreadSanitizer.html) reports
+data races: two threads use the same memory, at least one of them writes to it,
+and neither a lock nor an atomic operation puts one before the other. It can find
+a race even if nothing goes wrong, but only in code which several threads run
+during the test.
+
+```shell
+$ make BUILD_TSAN=1 CC=clang
+```
+
+This builds the library and all tests into `build/release-tsan`. A test which
+finds a race prints it, and fails with exit status 66 at the end. The tests are
+about 10 times slower, so CI runs the smaller `tsan_*` groups of `test.sh`:
+
+```shell
+$ BUILD_TSAN=1 CC=clang TESTS_FUNCTION=tsan_unit_tests make run-tests
+```
+
+If threads are meant to share the data without a lock, read and write it with
+`__atomic_load_n()`, `__atomic_store_n()` and the like. `volatile` is not enough.
+
+ThreadSanitizer does not know about
+
+- I/O which the kernel does. `laio.c` tells it when the kernel uses which
+  buffers. So it also reports a thread which changes a page while the kernel
+  writes that page to disk, or uses a page which the kernel is still reading.
+- memory fences such as `__sync_synchronize()`. It can then report a race which
+  is not there. Use an acquire load and a release store instead.
+- other processes. Tests in which several of them share memory can report races
+  which are not there, too.
+
+It does not report mistakes in the order of atomic operations, or in the order
+in which threads take page locks.

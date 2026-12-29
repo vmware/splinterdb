@@ -80,10 +80,11 @@ static const release_fn release_fns[] = {async_wait_queue_release_one,
 typedef struct queue_test {
    async_wait_queue queue;
    release_fn       release;
-   volatile uint64  condition;
-   volatile uint64  num_callbacks;
-   volatile uint64  started_round;
-   volatile uint64  released_round;
+   uint64           num_callbacks;
+   // One thread writes these while the other reads them.
+   uint64 condition;
+   uint64 started_round;
+   uint64 released_round;
 } queue_test;
 
 static void
@@ -126,7 +127,7 @@ CTEST2(wait, test_release_sees_waiter_getting_on_queue)
 
       async_wait_queue_lock(&test.queue);
       platform_assert(pthread_create(&thread, NULL, release_once, &test) == 0);
-      while (!test.condition) {
+      while (!__atomic_load_n(&test.condition, __ATOMIC_ACQUIRE)) {
          usleep(100);
       }
       // The thread looks at the queue in the meantime.
@@ -153,24 +154,24 @@ static async_status
 wait_for_condition(wait_for_condition_state *state)
 {
    async_begin(state, 0);
-   async_wait_on_queue_until(state->test->condition,
-                             state,
-                             &state->test->queue,
-                             &state->waiter,
-                             state->callback,
-                             state->callback_arg);
+   async_wait_on_queue_until(
+      __atomic_load_n(&state->test->condition, __ATOMIC_ACQUIRE),
+      state,
+      &state->test->queue,
+      &state->waiter,
+      state->callback,
+      state->callback_arg);
    async_return(state);
 }
 
 static void
-wait_for_round(volatile uint64 *round, uint64 value)
+wait_for_round(uint64 *round, uint64 value)
 {
-   for (uint64 i = 1; *round != value; i++) {
+   for (uint64 i = 1; __atomic_load_n(round, __ATOMIC_ACQUIRE) != value; i++) {
       if (i % 1000 == 0) {
          sched_yield();
       }
    }
-   __sync_synchronize();
 }
 
 /* Moves the threads against each other, to try different interleavings. */
@@ -192,8 +193,7 @@ release_in_rounds(void *arg)
       }
       delay(round / 64 % 64);
       make_true_and_release(test);
-      __sync_synchronize();
-      test->released_round = round;
+      __atomic_store_n(&test->released_round, round, __ATOMIC_RELEASE);
    }
 }
 
@@ -220,8 +220,7 @@ CTEST2(wait, test_queue_loses_no_wakeup)
          test.num_callbacks = 0;
          wait_for_condition_state_init(&state, &test, count_callback, &test);
          async_waiter_init(&state.waiter);
-         __sync_synchronize();
-         test.started_round = round;
+         __atomic_store_n(&test.started_round, round, __ATOMIC_RELEASE);
          delay(round % 64);
          async_status status = wait_for_condition(&state);
          wait_for_round(&test.released_round, round);
@@ -232,8 +231,7 @@ CTEST2(wait, test_queue_loses_no_wakeup)
 
       // Stop the thread.
       test.release = NULL;
-      __sync_synchronize();
-      test.started_round = round;
+      __atomic_store_n(&test.started_round, round, __ATOMIC_RELEASE);
       platform_assert(pthread_join(thread, NULL) == 0);
       ASSERT_FALSE(lost, "release function %lu, round %lu\n", i, round - 1);
    }

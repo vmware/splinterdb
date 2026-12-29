@@ -1145,11 +1145,17 @@ hold_write(io_handle *io)
 }
 
 static void
-release_write(io_handle *io)
+release_write(void)
 {
-   io->ops         = held_saved_ops;
    held_state->ops = held_saved_state_ops;
    held_callback(held_callback_arg);
+}
+
+/* No other thread may be doing I/O, as in hold_write(). */
+static void
+stop_holding_writes(io_handle *io)
+{
+   io->ops = held_saved_ops;
 }
 
 typedef struct waiting_writer {
@@ -1201,12 +1207,16 @@ CTEST2(writeback_set, test_extent_with_write_locked_page)
    {
       platform_sleep_ns(USEC_TO_NSEC(50));
    }
-   bool32          locked = (data->cc.entry[entry].status & write_locked) != 0;
+   bool32 locked =
+      (__atomic_load_n(&data->cc.entry[entry].status, __ATOMIC_SEQ_CST)
+       & write_locked)
+      != 0;
    platform_status rc =
       cache_writeback_extent(cc, addr, PAGE_TYPE_MISC, &extent_req);
    cache_writeback_status status = cache_writeback_get_status(cc, &extent_req);
-   release_write(data->io);
+   release_write();
    ASSERT_TRUE(SUCCESS(platform_thread_join(&thread)));
+   stop_holding_writes(data->io);
    ASSERT_TRUE(locked);
    ASSERT_TRUE(SUCCESS(rc));
    ASSERT_EQUAL(CACHE_WRITEBACK_PENDING, status);

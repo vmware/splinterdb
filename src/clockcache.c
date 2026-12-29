@@ -445,7 +445,7 @@ clockcache_try_lookup(const clockcache *cc, uint64 addr, uint32 *entry_number)
    if (!clockcache_try_lookup_number(cc, addr, &lookup_no)) {
       return FALSE;
    }
-   *entry_number = cc->lookup[lookup_no];
+   *entry_number = __atomic_load_n(&cc->lookup[lookup_no], __ATOMIC_ACQUIRE);
 
    debug_assert(((*entry_number < cc->cfg->page_capacity)
                  || (*entry_number == CC_UNMAPPED_ENTRY)),

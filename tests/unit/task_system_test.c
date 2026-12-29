@@ -35,17 +35,17 @@ typedef struct {
    task_system    *tasks;
    platform_thread this_thread_id; // OS-generated thread ID
    threadid        exp_thread_idx; // Splinter-generated expected thread index
-   uint64         *done;
+   uint64         *done;           // Shared by the threads
 } thread_config;
 
 // Configuration for worker threads used in lock-step testing exercise
 typedef struct {
    task_system *tasks;
-   threadid     exp_thread_idx; // Splinter-generated expected thread index
-   threadid     exp_max_tid;    // After this thread gets created
-   bool32       stop_thread;
-   bool32       waitfor_stop_signal;
-   int          line; // Thread created on / around this line #
+   threadid     exp_thread_idx;      // Splinter-generated expected thread index
+   threadid     exp_max_tid;         // After this thread gets created
+   bool32       stop_thread;         // Set by the main thread
+   bool32       waitfor_stop_signal; // Set by the new thread
+   int          line;                // Thread created on / around this line #
 } thread_config_lockstep;
 
 #define TEST_MAX_KEY_SIZE 13
@@ -397,7 +397,9 @@ CTEST2(task_system, test_use_all_but_one_threads_for_bg_threads)
    ASSERT_TRUE(SUCCESS(rc));
 
    // Wait till 1st user-thread gets to its wait-for-stop loop
-   while (!thread_cfg[0].waitfor_stop_signal) {
+   while (
+      !__atomic_load_n(&thread_cfg[0].waitfor_stop_signal, __ATOMIC_ACQUIRE))
+   {
       platform_sleep_ns(USEC_TO_NSEC(100000)); // 100 msec.
    }
    thread_cfg[1].tasks          = &data->tasks;
@@ -416,7 +418,7 @@ CTEST2(task_system, test_use_all_but_one_threads_for_bg_threads)
                 platform_num_threads());
 
    // Stop the running user-thread now that our test is done.
-   thread_cfg[0].stop_thread = TRUE;
+   __atomic_store_n(&thread_cfg[0].stop_thread, TRUE, __ATOMIC_RELEASE);
 
    for (uint64 tctr = 0; tctr < ARRAY_SIZE(new_thread); tctr++) {
       if (new_thread[tctr]) {
@@ -563,13 +565,13 @@ exec_one_of_n_threads(void *arg)
                this_threads_index);
 
    if (platform_num_threads() == MAX_THREADS) {
-      *thread_cfg->done = 1;
+      __atomic_store_n(thread_cfg->done, 1, __ATOMIC_RELEASE);
       return;
    }
 
    // Test case is carefully constructed to fire-up n-threads. Wait for
    // them to all start-up.
-   while (*thread_cfg->done == 0) {
+   while (__atomic_load_n(thread_cfg->done, __ATOMIC_ACQUIRE) == 0) {
       platform_sleep_ns(USEC_TO_NSEC(100000)); // 100 msec.
    }
 }
@@ -597,8 +599,8 @@ exec_user_thread_loop_for_stop(void *arg)
    // The calling interface has already registered this thread. All we do
    // here is sit in a loop, pretending to do some Splinter work, while waiting
    // for a notification to stop ourselves.
-   thread_cfg->waitfor_stop_signal = TRUE;
-   while (!thread_cfg->stop_thread) {
+   __atomic_store_n(&thread_cfg->waitfor_stop_signal, TRUE, __ATOMIC_RELEASE);
+   while (!__atomic_load_n(&thread_cfg->stop_thread, __ATOMIC_ACQUIRE)) {
       platform_sleep_ns(USEC_TO_NSEC(100000)); // 100 msec.
    }
    CTEST_LOG_INFO("Last user thread ID=%lu, created on line=%d exiting ...\n",
