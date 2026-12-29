@@ -1,4 +1,3 @@
-
 name: Splinter Tests
 
 permissions:
@@ -7,80 +6,66 @@ permissions:
 on:
   pull_request:
 
+# Each job runs some of the test functions in test.sh. The number after a list is
+# how many minutes the job usually takes, including 2 to 5 for setup and build.
+# We fill the jobs up to about 45 minutes, because some single tests with MSan
+# take that long, too.
+#
+# Every build must run every test function. ci/check-test-jobs.py checks this.
 jobs:
 
-  format-check:
+  quick-checks:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
-    - uses: awalsh128/cache-apt-pkgs-action@latest
+    - &install-packages
+      uses: awalsh128/cache-apt-pkgs-action@latest
       with:
         packages: libxxhash-dev libaio-dev libconfig-dev gcc clang-19 clang-format-19
     - name: format-check
       run: ./format-check.sh
+    - name: Check that every build runs every test function
+      if: ${{ !cancelled() }}
+      run: ci/check-test-jobs.py
+    # Debug builds with a sanitizer must compile, but are too slow to test.
+    - name: make all with ASan
+      if: ${{ !cancelled() }}
+      run: make all
+      env:
+        CC: gcc
+        LD: gcc
+        BUILD_MODE: debug
+        BUILD_ASAN: 1
+    - name: make all with MSan
+      if: ${{ !cancelled() }}
+      run: make all
+      env:
+        CC: clang-19
+        LD: clang-19
+        BUILD_MODE: debug
+        BUILD_MSAN: 1
 
-  run-test-matrix:
+  release-tests:
     strategy:
       matrix:
-        compiler_mode: [clang-msan, gcc-asan, clang, gcc]
-        build_mode: [debug, release]
-        target: [run-tests]
-        tests_function: [cache_tests_1, cache_tests_2, cache_tests_3, checkpoint_tests_1, checkpoint_tests_2, checkpoint_tests_3, functionality_tests, parallel_perf_test_1, parallel_perf_test_2, parallel_perf_test_3, parallel_perf_test_4, perf_tests_1, perf_tests_2, splinter_misc_tests_1, splinter_misc_tests_2, large_insert_stress_tests_1, large_insert_stress_tests_2, large_insert_stress_tests_3, misc_tests, filter_tests, unit_tests]
-        exclude:
-          - compiler_mode: gcc-asan
-            build_mode: debug
-            target: run-tests
-          - compiler_mode: clang-msan
-            build_mode: debug
-            target: run-tests
-          # The following tests are excluded because they take too long to run with sanitizers
-          - build_mode: debug
-            tests_function: large_insert_stress_tests_2
-          - build_mode: debug
-            tests_function: large_insert_stress_tests_3
-          - compiler_mode: gcc-asan
-            tests_function: large_insert_stress_tests_2
-          - compiler_mode: gcc-asan
-            tests_function: large_insert_stress_tests_3
-          - compiler_mode: clang-msan
-            tests_function: large_insert_stress_tests_2
-          - compiler_mode: clang-msan
-            tests_function: large_insert_stress_tests_3
-        include:
-          - compiler_mode: gcc-asan
-            build_mode: debug
-            target: all
-          - compiler_mode: clang-msan
-            build_mode: debug
-            target: all
-          # Tests on the cooperative-scheduler simulation. See docs/waiting.md.
-          - compiler_mode: gcc-coop-sim
-            build_mode: debug
-            target: run-tests
-            tests_function: coop_sim_unit_tests
-          - compiler_mode: gcc-coop-sim
-            build_mode: debug
-            target: run-tests
-            tests_function: coop_sim_module_tests
-          - compiler_mode: gcc-coop-sim
-            build_mode: debug
-            target: run-tests
-            tests_function: coop_sim_splinter_tests
-          - compiler_mode: gcc-coop-sim
-            build_mode: debug
-            target: run-tests
-            tests_function: coop_sim_stress_tests
-    name: ${{ matrix.compiler_mode }} ${{ matrix.build_mode }} ${{ matrix.target }} ${{ matrix.tests_function }}
+        compiler_mode: [gcc, clang]
+        build_mode: [release]
+        tests:
+        - btree_tests perf_tests_1 perf_tests_2 splinter_misc_tests_1 splinter_misc_tests_2 # 39
+        - cache_tests_1 cache_tests_2 cache_tests_3 parallel_perf_test_3 unit_tests_1 unit_tests_2 # 41
+        - checkpoint_tests_1 checkpoint_tests_2 checkpoint_tests_3 misc_tests parallel_perf_test_1 parallel_perf_test_2 parallel_perf_test_4 # 41
+        - filter_tests functionality_tests large_insert_stress_tests_1 large_insert_stress_tests_2 large_insert_stress_tests_3 # 39
+    name: &job-name ${{ matrix.compiler_mode }} ${{ matrix.build_mode }} ${{ matrix.tests }}
     runs-on: ubuntu-latest
-    env:
+    env: &test-env
       CC:         ${{ startsWith(matrix.compiler_mode, 'gcc') && 'gcc' || 'clang-19' }}
       LD:         ${{ startsWith(matrix.compiler_mode, 'gcc') && 'gcc' || 'clang-19' }}
       BUILD_MODE: ${{ matrix.build_mode }}
       BUILD_ASAN: ${{ endsWith(matrix.compiler_mode, 'asan') && 1 || 0 }}
       BUILD_MSAN: ${{ endsWith(matrix.compiler_mode, 'msan') && 1 || 0 }}
       BUILD_COOP_SIM: ${{ endsWith(matrix.compiler_mode, 'coop-sim') && 1 || 0 }}
-      TESTS_FUNCTION: ${{ matrix.tests_function }}
-    steps:
+      TESTS_FUNCTION: ${{ matrix.tests }}
+    steps: &test-steps
     # - name: Free Runner Space
     #   # NOTE: Use a specific tag or commit shasum for immutability
     #   uses: justinthelaw/maximize-github-runner-space@v0.9.0
@@ -96,16 +81,97 @@ jobs:
         remove-codeql: true
         remove-docker-images: true
     - uses: actions/checkout@v4
-    - uses: awalsh128/cache-apt-pkgs-action@latest
-      with:
-        packages: libxxhash-dev libaio-dev libconfig-dev gcc clang-19 clang-format-19
-    - name: make ${{ matrix.target }}
-      run: df -h; make ${{ matrix.target }}
+    - *install-packages
+    - name: make run-tests
+      run: df -h; make run-tests
+
+  # The remaining builds leave out large_insert_stress_tests_2 and _3, which take
+  # too long there.
+  debug-tests:
+    strategy:
+      matrix:
+        compiler_mode: [gcc, clang]
+        build_mode: [debug]
+        tests:
+        - btree_tests cache_tests_2 cache_tests_3 unit_tests_2 # 44
+        - cache_tests_1 large_insert_stress_tests_1 misc_tests # 44
+        - checkpoint_tests_1 checkpoint_tests_2 checkpoint_tests_3 filter_tests functionality_tests # 43
+        - parallel_perf_test_1 parallel_perf_test_2 unit_tests_1 # 44
+        - parallel_perf_test_3 splinter_misc_tests_2 # 43
+        - parallel_perf_test_4 splinter_misc_tests_1 # 44
+        - perf_tests_1 perf_tests_2 # 44
+    name: *job-name
+    runs-on: ubuntu-latest
+    env: *test-env
+    steps: *test-steps
+
+  asan-tests:
+    strategy:
+      matrix:
+        compiler_mode: [gcc-asan]
+        build_mode: [release]
+        tests:
+        - btree_tests parallel_perf_test_1 # 44
+        - cache_tests_1 cache_tests_2 cache_tests_3 functionality_tests misc_tests # 40
+        - checkpoint_tests_1 checkpoint_tests_2 checkpoint_tests_3 parallel_perf_test_2 # 42
+        - filter_tests large_insert_stress_tests_1 # 45
+        - parallel_perf_test_3 # 35
+        - parallel_perf_test_4 # 36
+        - perf_tests_1 unit_tests_1 # 42
+        - perf_tests_2 unit_tests_2 # 41
+        - splinter_misc_tests_1 splinter_misc_tests_2 # 36
+    name: *job-name
+    runs-on: ubuntu-latest
+    env: *test-env
+    steps: *test-steps
+
+  msan-tests:
+    strategy:
+      matrix:
+        compiler_mode: [clang-msan]
+        build_mode: [release]
+        tests:
+        - btree_tests # 40
+        - cache_tests_1 cache_tests_2 cache_tests_3 misc_tests # 38
+        - checkpoint_tests_1 checkpoint_tests_2 checkpoint_tests_3 functionality_tests # 36
+        - filter_tests # 44
+        - large_insert_stress_tests_1 # 40
+        - parallel_perf_test_1 # 36
+        - parallel_perf_test_2 # 45
+        - parallel_perf_test_3 # 45
+        - parallel_perf_test_4 # 35
+        - perf_tests_1 # 47
+        - perf_tests_2 # 45
+        - splinter_misc_tests_1 splinter_misc_tests_2 # 45
+        - unit_tests_1 # 39
+        - unit_tests_2 # 39
+    name: *job-name
+    runs-on: ubuntu-latest
+    env: *test-env
+    steps: *test-steps
+
+  # Tests on the cooperative-scheduler simulation. See docs/waiting.md.
+  coop-sim-tests:
+    strategy:
+      matrix:
+        compiler_mode: [gcc-coop-sim]
+        build_mode: [debug]
+        tests:
+        - coop_sim_unit_tests coop_sim_module_tests coop_sim_splinter_tests coop_sim_stress_tests # 46
+    name: *job-name
+    runs-on: ubuntu-latest
+    env: *test-env
+    steps: *test-steps
 
   all-tests-passed:
-    runs-on: ubuntu-latest
     name: All tests passed
-    needs: [format-check, run-test-matrix]
+    needs: [quick-checks, release-tests, debug-tests, asan-tests, msan-tests, coop-sim-tests]
+    # The main branch requires this job. Without always(), a failure above would
+    # skip it, and GitHub accepts a skipped job as passed.
+    if: always()
+    runs-on: ubuntu-latest
     steps:
     - name: All tests passed
-      run: echo "All tests passed"
+      run: jq -e 'map_values(.result), all(.[]; .result == "success")' <<< "$NEEDS"
+      env:
+        NEEDS: ${{ toJSON(needs) }}

@@ -16,11 +16,13 @@ To execute a smaller set of tests, you can do the following:
 ```shell
 $ TESTS_FUNCTION=<func> make <test-results | run-tests>
 ```
-See `test.sh` for valid values for `TESTS_FUNCTION`.
+See `test.sh` for valid values for `TESTS_FUNCTION`. It can also name several
+functions, separated by spaces.
 
 In CI, all test execution is driven by the top-level [test.sh](../test.sh)
 script, which exercises individual build artifacts produced for testing, as
-described below.
+described below. Each CI job runs some of its functions.
+[run-tests.yml](../.github/workflows/run-tests.yml) lists them for each build.
 
 ### Testing Artifacts
 
