@@ -134,8 +134,7 @@ check_direction_change(bool32 forwards, int failing_child)
          ASSERT_EQUAL(1, children[i].steps);
       }
    }
-   ASSERT_TRUE(
-      SUCCESS(merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge)));
+   merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge);
    platform_deregister_thread();
 }
 
@@ -186,8 +185,7 @@ CTEST(merge, failed_direction_change_preserves_iterator_ownership)
       platform_status rc =
          forwards ? iterator_next(&merge->super) : iterator_prev(&merge->super);
       ASSERT_EQUAL(STATUS_NO_MEMORY.r, rc.r);
-      ASSERT_TRUE(
-         SUCCESS(merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge)));
+      merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge);
    }
    platform_deregister_thread();
 }
@@ -238,8 +236,7 @@ CTEST(merge, maximum_arity_is_accepted)
                                               &merge);
    ASSERT_TRUE(SUCCESS(rc));
    ASSERT_NOT_NULL(merge);
-   ASSERT_TRUE(
-      SUCCESS(merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge)));
+   merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge);
 
    rc = merge_iterator_create(PROCESS_PRIVATE_HEAP_ID,
                               &cfg,
@@ -347,8 +344,7 @@ CTEST(merge, direction_change_clears_stale_equal_key_flag)
    merge_test_check_curr(merge, 'a', NULL);
    ASSERT_TRUE(SUCCESS(iterator_prev(&merge->super)));
    merge_test_check_curr(merge, 0, NULL);
-   ASSERT_TRUE(
-      SUCCESS(merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge)));
+   merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge);
    platform_deregister_thread();
 }
 
@@ -399,8 +395,7 @@ CTEST(merge, direction_change_at_duplicate_key_moves_to_adjacent_key)
    merge_test_check_curr(merge, 'b', "12");
    ASSERT_TRUE(SUCCESS(iterator_next(&merge->super)));
    merge_test_check_curr(merge, 'c', "3");
-   ASSERT_TRUE(
-      SUCCESS(merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge)));
+   merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge);
    platform_deregister_thread();
 }
 
@@ -490,8 +485,7 @@ CTEST(merge, random_direction_changes_match_merged_sequence)
          ASSERT_TRUE(SUCCESS(rc), "forest %lu step %lu", f, step);
          pos += forwards ? 1 : -1;
       }
-      ASSERT_TRUE(
-         SUCCESS(merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge)));
+      merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge);
    }
    platform_deregister_thread();
 }
@@ -547,8 +541,7 @@ CTEST(merge, filtering_does_not_eagerly_drain_nonmatching_sources)
       ASSERT_TRUE(SUCCESS(forwards ? iterator_prev(&merge->super)
                                    : iterator_next(&merge->super)));
       merge_test_check_curr(merge, selected, "v");
-      ASSERT_TRUE(
-         SUCCESS(merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge)));
+      merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge);
    }
    platform_deregister_thread();
 }
@@ -589,8 +582,7 @@ CTEST(merge, filtering_propagates_errors_while_skipping_rejected_keys)
       ASSERT_EQUAL(STATUS_IO_ERROR.r, rc.r);
       ASSERT_TRUE(child.failed);
       ASSERT_EQUAL_U(2, child.steps);
-      ASSERT_TRUE(
-         SUCCESS(merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge)));
+      merge_iterator_destroy(PROCESS_PRIVATE_HEAP_ID, &merge);
 
       /* The same error during initialization must leave ownership with the
        * caller and destroy any filter wrappers already allocated. */
@@ -613,4 +605,49 @@ CTEST(merge, filtering_propagates_errors_while_skipping_rejected_keys)
       ASSERT_EQUAL_U(2, child.steps);
    }
    platform_deregister_thread();
+}
+
+// Turn any update into a DELETE, and leave its payload behind.
+static int
+merge_test_delete(const data_config *cfg,
+                  slice              k,
+                  message            old_message,
+                  merge_accumulator *new_message)
+{
+   merge_accumulator_set_class(new_message, MESSAGE_TYPE_DELETE);
+   return 0;
+}
+
+static int
+merge_test_delete_final(const data_config *cfg,
+                        slice              k,
+                        merge_accumulator *oldest_message)
+{
+   merge_accumulator_set_class(oldest_message, MESSAGE_TYPE_DELETE);
+   return 0;
+}
+
+CTEST(merge, merged_delete_has_no_payload)
+{
+   data_config cfg;
+   default_data_config_init(&cfg);
+   cfg.merge_tuples       = merge_test_delete;
+   cfg.merge_tuples_final = merge_test_delete_final;
+
+   key     k      = key_create(FALSE, 1, "k");
+   slice   value  = slice_create(5, "value");
+   message insert = message_create_internal(MESSAGE_TYPE_INSERT, NULL, value);
+   message update = message_create_internal(MESSAGE_TYPE_UPDATE, NULL, value);
+   for (uint64 is_final = 0; is_final < 2; is_final++) {
+      merge_accumulator merged;
+      ASSERT_TRUE(merge_accumulator_init_from_message(
+         &merged, PROCESS_PRIVATE_HEAP_ID, update));
+      int rc = is_final ? data_merge_tuples_final(&cfg, k, &merged)
+                        : data_merge_tuples(&cfg, k, insert, &merged);
+      ASSERT_EQUAL(0, rc);
+      ASSERT_EQUAL(MESSAGE_TYPE_DELETE,
+                   merge_accumulator_message_class(&merged));
+      ASSERT_EQUAL(0, merge_accumulator_length(&merged));
+      merge_accumulator_deinit(&merged);
+   }
 }

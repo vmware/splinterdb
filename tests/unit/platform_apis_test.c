@@ -623,8 +623,7 @@ CTEST2(platform_api, test_platform_spinlock_init_destroy)
    platform_status rc = platform_spinlock_init(&slock);
    ASSERT_TRUE(SUCCESS(rc));
 
-   rc = platform_spinlock_destroy(&slock);
-   ASSERT_TRUE(SUCCESS(rc));
+   platform_spinlock_destroy(&slock);
 }
 /*
  * Exercise platform_mutex_init() to ensure that changes basically work.
@@ -650,8 +649,7 @@ CTEST2(platform_api, test_platform_mutex_init_destroy)
    ASSERT_TRUE(SUCCESS(rc));
    ASSERT_EQUAL(INVALID_TID, lock.owner);
 
-   rc = platform_mutex_destroy(&lock);
-   ASSERT_TRUE(SUCCESS(rc));
+   platform_mutex_destroy(&lock);
    set_log_streams_for_tests(MSG_LEVEL_INFO);
 }
 

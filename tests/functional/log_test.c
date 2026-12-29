@@ -415,7 +415,7 @@ test_log_pipelined_groups(clockcache             *cc,
    bool32 writer_reserved = test_log_wait_for_flag(&writer.reserved);
    if (!writer_reserved) {
       __atomic_store_n(&writer.release, TRUE, __ATOMIC_RELEASE);
-      platform_thread_join(&writer.thread);
+      platform_assert_status_ok(platform_thread_join(&writer.thread));
    }
    platform_assert(writer_reserved,
                    "reserved writer did not publish its reservation");
@@ -423,7 +423,7 @@ test_log_pipelined_groups(clockcache             *cc,
    platform_assert_status_ok(log_make_durable_begin(log, &first_ticket));
    platform_assert(first_ticket != 0);
    __atomic_store_n(&writer.release, TRUE, __ATOMIC_RELEASE);
-   platform_thread_join(&writer.thread);
+   platform_assert_status_ok(platform_thread_join(&writer.thread));
    platform_assert(writer.append_rc == 0);
 
    test_log_write_range(log, gen, hid, key_size, per_group, per_group);
@@ -534,7 +534,7 @@ test_log_concurrent_begin_round(log_handle      *log,
 
    __atomic_store_n(&release, TRUE, __ATOMIC_RELEASE);
    for (uint64 i = 0; i < num_threads; i++) {
-      platform_thread_join(&params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&params[i].thread));
    }
 
    platform_assert(all_began, "concurrent durability begin timed out");
@@ -769,7 +769,7 @@ test_log_begin_loses_install_claim(clockcache             *cc,
    if (!loser_began) {
       /* Let a broken implementation escape its retry loop before asserting. */
       __atomic_store_n(&slog->install.state, target, __ATOMIC_SEQ_CST);
-      platform_thread_join(&loser.thread);
+      platform_assert_status_ok(platform_thread_join(&loser.thread));
    }
    platform_assert(loser_began,
                    "begin retried after losing the installation claim");
@@ -799,7 +799,7 @@ test_log_begin_loses_install_claim(clockcache             *cc,
    platform_assert(publisher_ticket == target);
    platform_assert_status_ok(log_make_durable_wait(log, publisher_ticket));
 
-   platform_thread_join(&loser.thread);
+   platform_assert_status_ok(platform_thread_join(&loser.thread));
    test_log_assert_begin_actor(&loser);
    platform_assert(loser.ticket == target);
 
@@ -979,11 +979,11 @@ test_log_late_conservative_reservation(clockcache             *cc,
       "writer did not expose the drained group's id as its lower bound");
 
    __atomic_store_n(&hook.release_graduation, TRUE, __ATOMIC_RELEASE);
-   platform_thread_join(&barrier.thread);
+   platform_assert_status_ok(platform_thread_join(&barrier.thread));
    test_log_assert_begin_actor(&barrier);
 
    __atomic_store_n(&hook.release_lower_refine, TRUE, __ATOMIC_RELEASE);
-   platform_thread_join(&writer.thread);
+   platform_assert_status_ok(platform_thread_join(&writer.thread));
    platform_assert(writer.rc == 0);
    slog->test_hook     = NULL;
    slog->test_hook_arg = NULL;
@@ -1116,8 +1116,8 @@ test_log_nested_cutter_publication_handoff(clockcache             *cc,
                    == initial_id);
 
    __atomic_store_n(&hook.release_successor, TRUE, __ATOMIC_RELEASE);
-   platform_thread_join(&first.thread);
-   platform_thread_join(&second.thread);
+   platform_assert_status_ok(platform_thread_join(&first.thread));
+   platform_assert_status_ok(platform_thread_join(&second.thread));
    test_log_assert_begin_actor(&first);
    test_log_assert_begin_actor(&second);
    platform_assert(first.ticket == initial_id);
@@ -1205,8 +1205,8 @@ test_log_begin_claim_precedes_seal(clockcache             *cc,
                    == initial_id);
 
    __atomic_store_n(&hook.release_successor, TRUE, __ATOMIC_RELEASE);
-   platform_thread_join(&begin.thread);
-   platform_thread_join(&seal.thread);
+   platform_assert_status_ok(platform_thread_join(&begin.thread));
+   platform_assert_status_ok(platform_thread_join(&seal.thread));
    test_log_assert_begin_actor(&begin);
    platform_assert(__atomic_load_n(&seal.done, __ATOMIC_ACQUIRE));
    platform_assert_status_ok(seal.rc);
@@ -1264,7 +1264,7 @@ test_log_seal_claim_precedes_begin(clockcache             *cc,
    bool32 writer_reserved = test_log_wait_for_flag(&writer.reserved);
    if (!writer_reserved) {
       __atomic_store_n(&writer.release, TRUE, __ATOMIC_RELEASE);
-      platform_thread_join(&writer.thread);
+      platform_assert_status_ok(platform_thread_join(&writer.thread));
    }
    platform_assert(writer_reserved,
                    "writer did not publish its reservation before seal");
@@ -1285,8 +1285,8 @@ test_log_seal_claim_precedes_begin(clockcache             *cc,
       test_log_wait_for_install_state(slog, terminal_state, TRUE);
    if (!seal_claimed) {
       __atomic_store_n(&writer.release, TRUE, __ATOMIC_RELEASE);
-      platform_thread_join(&writer.thread);
-      platform_thread_join(&seal.thread);
+      platform_assert_status_ok(platform_thread_join(&writer.thread));
+      platform_assert_status_ok(platform_thread_join(&seal.thread));
    }
    platform_assert(seal_claimed,
                    "seal did not publish its terminal installation claim");
@@ -1309,9 +1309,9 @@ test_log_seal_claim_precedes_begin(clockcache             *cc,
                    "begin wait ignored an outstanding write reservation");
 
    __atomic_store_n(&writer.release, TRUE, __ATOMIC_RELEASE);
-   platform_thread_join(&writer.thread);
-   platform_thread_join(&begin.thread);
-   platform_thread_join(&seal.thread);
+   platform_assert_status_ok(platform_thread_join(&writer.thread));
+   platform_assert_status_ok(platform_thread_join(&begin.thread));
+   platform_assert_status_ok(platform_thread_join(&seal.thread));
    platform_assert(writer.append_rc == 0);
    test_log_assert_begin_actor(&begin);
    platform_assert(__atomic_load_n(&seal.done, __ATOMIC_ACQUIRE));
@@ -2149,7 +2149,7 @@ test_log_recovery_at_eof(clockcache        *cc,
    memset(platform_buffer_getaddr(&zeros), 0, empty_page_size);
    platform_assert_status_ok(io_write(
       io, platform_buffer_getaddr(&zeros), empty_page_size, empty.addr));
-   platform_buffer_deinit(&zeros);
+   platform_assert_status_ok(platform_buffer_deinit(&zeros));
    bool32 readable;
    platform_assert_status_ok(cache_range_is_readable(
       (cache *)cc, empty.addr, empty_page_size, &readable));
@@ -2704,10 +2704,10 @@ test_log_concurrent_durability(clockcache             *cc,
    __atomic_store_n(&start, TRUE, __ATOMIC_RELEASE);
 
    for (uint64 i = 0; i < NUM_WRITERS; i++) {
-      platform_thread_join(&writers[i].thread);
+      platform_assert_status_ok(platform_thread_join(&writers[i].thread));
    }
    for (uint64 i = 0; i < NUM_WAITERS; i++) {
-      platform_thread_join(&waiters[i].thread);
+      platform_assert_status_ok(platform_thread_join(&waiters[i].thread));
       platform_assert_status_ok(waiters[i].status);
    }
 
@@ -2775,13 +2775,13 @@ test_log_perf(cache                  *cc,
       if (!SUCCESS(ret)) {
          // Wait for existing threads to quit
          for (uint64 j = 0; j < i; j++) {
-            platform_thread_join(&params[j].thread);
+            platform_assert_status_ok(platform_thread_join(&params[j].thread));
          }
          goto cleanup;
       }
    }
    for (uint64 i = 0; i < num_threads; i++) {
-      platform_thread_join(&params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&params[i].thread));
    }
 
    platform_default_log("log insertion rate: %luM insertions/second\n",

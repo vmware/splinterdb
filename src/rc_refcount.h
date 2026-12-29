@@ -94,7 +94,7 @@ bool32
 rc_refcount_is_allocated(rc_refcount *map, uint64 extent);
 
 /* Atomically claim a free extent, changing raw count 0 to AL_ONE_REF (2). */
-bool32
+__attribute__((warn_unused_result)) bool32
 rc_refcount_try_claim(rc_refcount *map, uint64 extent);
 
 /* Concurrent increment. On failure this operation does not change the
@@ -102,7 +102,7 @@ rc_refcount_try_claim(rc_refcount *map, uint64 extent);
  * NO_MEMORY for an overflow-table growth failure, INVALID_STATE for a free
  * extent, and LIMIT_EXCEEDED for UINT64_MAX. Other threads may still update the
  * extent. */
-MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT platform_status
 rc_refcount_try_inc(rc_refcount *map, uint64 extent, refcount *new_value);
 
 /* Concurrent, allocation-free decrement. A zero input is a caller error. */

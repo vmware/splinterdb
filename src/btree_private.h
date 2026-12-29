@@ -197,7 +197,7 @@ btree_create_leaf_incorporate_spec(const btree_config    *cfg,
                                    const message         *message,
                                    leaf_incorporate_spec *spec);
 
-bool32
+__attribute__((warn_unused_result)) bool32
 btree_try_perform_leaf_incorporate_spec(const btree_config          *cfg,
                                         btree_hdr                   *hdr,
                                         const leaf_incorporate_spec *spec,
@@ -221,7 +221,7 @@ typedef struct leaf_splitting_plan {
  * functions defined below may call these extern functions.
  * *************************************************************************
  */
-bool32
+__attribute__((warn_unused_result)) bool32
 btree_set_index_entry(const btree_config *cfg,
                       btree_hdr          *hdr,
                       table_index         k,
@@ -229,7 +229,7 @@ btree_set_index_entry(const btree_config *cfg,
                       uint64              new_addr,
                       btree_pivot_stats   stats);
 
-bool32
+__attribute__((warn_unused_result)) bool32
 btree_set_leaf_entry(const btree_config *cfg,
                      btree_hdr          *hdr,
                      table_index         k,

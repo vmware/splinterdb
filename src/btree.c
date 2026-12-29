@@ -278,7 +278,7 @@ btree_set_index_entry(const btree_config *cfg,
    return TRUE;
 }
 
-static inline bool32
+__attribute__((warn_unused_result)) static inline bool32
 btree_insert_index_entry(const btree_config *cfg,
                          btree_hdr          *hdr,
                          uint32              k,
@@ -396,7 +396,7 @@ btree_set_leaf_entry(const btree_config *cfg,
    return TRUE;
 }
 
-static bool32
+__attribute__((warn_unused_result)) static bool32
 btree_copy_leaf_entry(const btree_config *cfg,
                       btree_hdr          *hdr,
                       table_index         k,
@@ -408,7 +408,7 @@ btree_copy_leaf_entry(const btree_config *cfg,
    return btree_set_leaf_entry(cfg, hdr, k, entry_key, entry_msg);
 }
 
-static inline bool32
+__attribute__((warn_unused_result)) static inline bool32
 btree_insert_leaf_entry(const btree_config *cfg,
                         btree_hdr          *hdr,
                         table_index         k,
@@ -1074,8 +1074,10 @@ btree_split_leaf_build_right_node(const btree_config    *cfg,       // IN
       if (spec->old_entry_state == ENTRY_STILL_EXISTS && i == spec->idx) {
          spec->old_entry_state = ENTRY_HAS_BEEN_REMOVED;
       } else {
-         leaf_entry *entry = btree_get_leaf_entry(cfg, left_hdr, i);
-         btree_copy_leaf_entry(cfg, right_hdr, dst_idx, entry);
+         leaf_entry       *entry = btree_get_leaf_entry(cfg, left_hdr, i);
+         debug_only bool32 success =
+            btree_copy_leaf_entry(cfg, right_hdr, dst_idx, entry);
+         debug_assert(success);
          dst_idx++;
       }
    }
@@ -2013,7 +2015,7 @@ btree_node_check_expected_height(const btree_node *node,
    return STATUS_OK;
 }
 
-ENTERS_LOCK_SECTION static inline bool32
+ENTERS_LOCK_SECTION __attribute__((warn_unused_result)) static inline bool32
 btree_node_claim(cache              *cc,  // IN
                  const btree_config *cfg, // IN
                  btree_node         *node)        // IN
@@ -2584,13 +2586,14 @@ btree_split_child_index(cache              *cc,
       /* limit the scope of pivot_key, since subsequent mutations of the nodes
        * may invalidate the memory it points to.
        */
-      key pivot_key = btree_get_pivot(cfg, child->hdr, idx);
-      btree_insert_index_entry(cfg,
-                               parent->hdr,
-                               index_of_child_in_parent + 1,
-                               pivot_key,
-                               right_child.addr,
-                               BTREE_PIVOT_STATS_UNKNOWN);
+      key    pivot_key = btree_get_pivot(cfg, child->hdr, idx);
+      bool32 success   = btree_insert_index_entry(cfg,
+                                                parent->hdr,
+                                                index_of_child_in_parent + 1,
+                                                pivot_key,
+                                                right_child.addr,
+                                                BTREE_PIVOT_STATS_UNKNOWN);
+      platform_assert(success);
    }
    btree_node_full_unlock(cc, cfg, parent);
 

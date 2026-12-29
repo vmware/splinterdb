@@ -316,8 +316,8 @@ DOES_NOT_WAIT static void
 take_a_second_spin_lock(void *arg)
 {
    platform_spinlock first, second;
-   platform_spinlock_init(&first);
-   platform_spinlock_init(&second);
+   platform_assert_status_ok(platform_spinlock_init(&first));
+   platform_assert_status_ok(platform_spinlock_init(&second));
    platform_spin_lock(&first);
    platform_spin_lock(&second);
 }
@@ -326,7 +326,7 @@ DOES_NOT_WAIT static void
 help_with_a_condvar_locked(void *arg)
 {
    platform_condvar cv;
-   platform_condvar_init(&cv, FALSE);
+   platform_assert_status_ok(platform_condvar_init(&cv, FALSE));
    platform_condvar_lock(&cv);
    might_help();
 }

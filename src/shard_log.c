@@ -1704,11 +1704,9 @@ shard_log_graduate_through(shard_log *log, log_durable_ticket target)
       return STATUS_OK;
    }
 
-   platform_status rc = platform_mutex_lock(&log->graduate_lock);
-   if (!SUCCESS(rc)) {
-      return rc;
-   }
+   platform_mutex_lock(&log->graduate_lock);
 
+   platform_status    rc        = STATUS_OK;
    log_durable_ticket graduated = shard_log_graduated_ticket_load(log);
    shard_log_group   *group     = NULL;
    if (graduated < target) {
@@ -1731,10 +1729,7 @@ shard_log_graduate_through(shard_log *log, log_durable_ticket target)
           */
          platform_mutex_unlock(&log->graduate_lock);
          shard_log_wait_for_operations(log, next_ticket);
-         rc = platform_mutex_lock(&log->graduate_lock);
-         if (!SUCCESS(rc)) {
-            return rc;
-         }
+         platform_mutex_lock(&log->graduate_lock);
          graduated = shard_log_graduated_ticket_load(log);
          group     = graduated < target
                         ? shard_log_find_next_group_to_graduate(log, graduated + 1)
@@ -1763,10 +1758,7 @@ shard_log_graduate_through(shard_log *log, log_durable_ticket target)
       group     = group->next;
    }
 
-   platform_status unlock_rc = platform_mutex_unlock(&log->graduate_lock);
-   if (SUCCESS(rc) && !SUCCESS(unlock_rc)) {
-      rc = unlock_rc;
-   }
+   platform_mutex_unlock(&log->graduate_lock);
    return rc;
 }
 
@@ -1829,10 +1821,7 @@ shard_log_wait_for_ticket_to_be_durable(shard_log         *log,
       return STATUS_OK;
    }
 
-   rc = platform_mutex_lock(&log->durability_lock);
-   if (!SUCCESS(rc)) {
-      return rc;
-   }
+   platform_mutex_lock(&log->durability_lock);
 
    platform_status    result  = STATUS_OK;
    log_durable_ticket durable = shard_log_durable_ticket_load(log);
@@ -1885,10 +1874,7 @@ shard_log_wait_for_ticket_to_be_durable(shard_log         *log,
       }
    }
 
-   platform_status unlock_rc = platform_mutex_unlock(&log->durability_lock);
-   if (SUCCESS(result) && !SUCCESS(unlock_rc)) {
-      result = unlock_rc;
-   }
+   platform_mutex_unlock(&log->durability_lock);
    return result;
 }
 
@@ -2116,12 +2102,9 @@ shard_log_destroy(shard_log *log)
       group = next;
    }
 
-   platform_status rc = platform_mutex_destroy(&log->durability_lock);
-   platform_assert_status_ok(rc);
-   rc = platform_mutex_destroy(&log->graduate_lock);
-   platform_assert_status_ok(rc);
-   rc = platform_mutex_destroy(&log->group_pool_lock);
-   platform_assert_status_ok(rc);
+   platform_mutex_destroy(&log->durability_lock);
+   platform_mutex_destroy(&log->graduate_lock);
+   platform_mutex_destroy(&log->group_pool_lock);
 
    /*
     * The handle's mini-allocator reference is dropped last. If the owner has

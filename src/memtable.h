@@ -41,7 +41,7 @@ typedef struct memtable {
    platform_status         incorporation_status;
 } PLATFORM_CACHELINE_ALIGNED memtable;
 
-static inline bool32
+__attribute__((warn_unused_result)) static inline bool32
 memtable_try_transition(memtable      *mt,
                         memtable_state old_state,
                         memtable_state new_state)
@@ -202,7 +202,7 @@ memtable_block_lookups(memtable_context *ctxt);
 void
 memtable_unblock_lookups(memtable_context *ctxt);
 
-MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT platform_status
 memtable_root_inc_ref(memtable_context *ctxt, uint64 root_addr);
 
 MIGHT_WAIT bool32
@@ -416,7 +416,7 @@ memtable_is_empty(memtable_context *mt_ctxt);
 bool32
 memtable_is_full(const memtable_config *cfg, memtable *mt);
 
-MIGHT_WAIT static inline bool32
+MIGHT_WAIT __attribute__((warn_unused_result)) static inline bool32
 memtable_verify(cache *cc, memtable *mt)
 {
    return btree_verify_tree(cc, mt->cfg, mt->root_addr, PAGE_TYPE_MEMTABLE);

@@ -71,14 +71,14 @@ test_cache_page_pin(cache *cc, uint64 *addrs, uint64 page_capacity)
    for (uint64 i = 0; i < page_capacity; i++) {
       page_handle page =
          test_cache_get_page(cc, addrs[i], TRUE, PAGE_TYPE_MISC);
-      cache_try_claim(cc, &page);
+      platform_assert(cache_try_claim(cc, &page));
       cache_lock(cc, &page);
       cache_pin(cc, &page);
       cache_unlock(cc, &page);
       cache_unclaim(cc, &page);
       cache_unget(cc, &page);
    }
-   cache_evict(cc, TRUE /* ignore pinned pages */);
+   platform_assert_status_ok(cache_evict(cc, TRUE /* ignore pinned pages */));
    for (uint64 i = 0; i < page_capacity; i++) {
       page_handle     page;
       platform_status get_rc =
@@ -1083,7 +1083,7 @@ cache_test_hammer_thread(void *arg)
          cache_unlock(ctxt->cc, page);
          cache_unclaim(ctxt->cc, page);
          // Other threads race us for these pages, so STATUS_BUSY is expected.
-         cache_writeback_page(ctxt->cc, page, PAGE_TYPE_MISC, NULL);
+         (void)cache_writeback_page(ctxt->cc, page, PAGE_TYPE_MISC, NULL);
       }
       cache_unget(ctxt->cc, page);
       i++;
@@ -1988,7 +1988,7 @@ test_cache_async(cache             *cc,
    platform_default_log("cache_test: %lu pages allocated\n", pages_to_allocate);
    // Start cache with a clean slate
    cache_flush(cc);
-   cache_evict(cc, TRUE);
+   platform_assert_status_ok(cache_evict(cc, TRUE));
    cache_reset_stats(cc);
    for (i = 0; i < total_threads; i++) {
       const bool32 is_reader = i < num_reader_threads ? TRUE : FALSE;
@@ -2034,7 +2034,7 @@ test_cache_async(cache             *cc,
    }
    // Wait for test threads
    for (i = 0; i < total_threads; i++) {
-      platform_thread_join(&params[i].thread);
+      platform_assert_status_ok(platform_thread_join(&params[i].thread));
    }
 
    for (i = 0; i < pages_to_allocate; i++) {
@@ -2638,7 +2638,7 @@ test_cache_prefetch_unpublished_admission(clockcache      *main_cc,
       platform_assert(allocator_dec_ref(clock.al, extents[i], PAGE_TYPE_MISC)
                       == AL_FREE);
    }
-   platform_buffer_deinit(&buffer);
+   platform_assert_status_ok(platform_buffer_deinit(&buffer));
    clockcache_deinit(&clock);
    platform_default_log(
       "cache_test: unpublished prefetch admission race passed\n");
@@ -2764,8 +2764,8 @@ cache_test(int argc, char *argv[])
    }
 
    rc_allocator al;
-   rc_allocator_init(
-      &al, &system_cfg.allocator_cfg, io, hid, platform_get_module_id());
+   platform_assert_status_ok(rc_allocator_init(
+      &al, &system_cfg.allocator_cfg, io, hid, platform_get_module_id()));
    test_rc_allocator_bounded_scan(&al);
 
    clockcache *cc = TYPED_MALLOC(hid, cc);

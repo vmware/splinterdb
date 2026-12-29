@@ -169,7 +169,7 @@ struct task_system {
    bool32 blocking_wait_active[MAX_THREADS];
 };
 
-static inline bool32
+__attribute__((warn_unused_result)) static inline bool32
 task_try_begin_blocking_wait(task_system *ts)
 {
    threadid tid = platform_get_tid();

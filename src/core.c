@@ -66,9 +66,7 @@ core_locks_init(core_handle *spl)
    rc = platform_mutex_init(
       &spl->checkpoint_state_lock, platform_get_module_id(), spl->heap_id);
    if (!SUCCESS(rc)) {
-      platform_status destroy_rc =
-         platform_mutex_destroy(&spl->superblock_lock);
-      platform_assert_status_ok(destroy_rc);
+      platform_mutex_destroy(&spl->superblock_lock);
       return rc;
    }
 
@@ -79,10 +77,8 @@ core_locks_init(core_handle *spl)
 static void
 core_locks_deinit(core_handle *spl)
 {
-   platform_status rc = platform_mutex_destroy(&spl->checkpoint_state_lock);
-   platform_assert_status_ok(rc);
-   rc = platform_mutex_destroy(&spl->superblock_lock);
-   platform_assert_status_ok(rc);
+   platform_mutex_destroy(&spl->checkpoint_state_lock);
+   platform_mutex_destroy(&spl->superblock_lock);
 }
 
 /*
@@ -292,10 +288,7 @@ core_checkpoint_commit_current_root(core_handle *spl)
     * The snapshot cut, durable record write, and old-root release are one
     * publication transaction; serialize against any concurrent publisher.
     */
-   rc = platform_mutex_lock(&spl->superblock_lock);
-   if (!SUCCESS(rc)) {
-      return rc;
-   }
+   platform_mutex_lock(&spl->superblock_lock);
 
    rc = core_checkpoint_capture_cut(
       spl, &snapshot, &first_unincorporated_generation);
@@ -393,10 +386,7 @@ release_snapshot:
 }
 
 unlock_superblock:
-{
-   platform_status unlock_rc = platform_mutex_unlock(&spl->superblock_lock);
-   platform_assert_status_ok(unlock_rc);
-}
+   platform_mutex_unlock(&spl->superblock_lock);
    return rc;
 }
 
@@ -544,23 +534,19 @@ core_saturating_add(uint64 lhs, uint64 rhs)
 MIGHT_WAIT static platform_status
 core_checkpoint_publish_log_cut(core_handle *spl, superblock_log_head live)
 {
-   platform_status rc = platform_mutex_lock(&spl->superblock_lock);
-   if (!SUCCESS(rc)) {
-      return rc;
-   }
+   platform_mutex_lock(&spl->superblock_lock);
 
    superblock saved_superblock;
    core_superblock_save_image(spl, &saved_superblock);
    /* The current image still names the retiring stream as live. */
    superblock_log_cut(&spl->superblock, live);
-   rc = superblock_make_durable(&spl->superblock);
+   platform_status rc = superblock_make_durable(&spl->superblock);
    if (!SUCCESS(rc)) {
       /* A retry must start from the last confirmed image. */
       core_superblock_restore_image(spl, &saved_superblock);
    }
 
-   platform_status unlock_rc = platform_mutex_unlock(&spl->superblock_lock);
-   platform_assert_status_ok(unlock_rc);
+   platform_mutex_unlock(&spl->superblock_lock);
    return rc;
 }
 
@@ -3006,7 +2992,8 @@ core_insert(core_handle   *spl,
       lookup_result_deinit(&base_result);
    }
 
-   task_perform_one_if_needed(spl->ts, spl->cfg.queue_scale_percent);
+   // There may be no task to perform.
+   (void)task_perform_one_if_needed(spl->ts, spl->cfg.queue_scale_percent);
    // The insert lock is released by here, so this may force a rotation.
    core_maybe_cut_oversized_log(spl);
 
@@ -4767,7 +4754,12 @@ core_destroy(core_handle *spl)
    memtable_context_deinit(&spl->mt_ctxt);
    cache_flush(spl->cc);
    shard_log_dec_ref(spl->cc, &live_log);
-   trunk_context_deinit(&spl->trunk_context);
+   platform_status trunk_rc = trunk_context_deinit(&spl->trunk_context);
+   if (!SUCCESS(trunk_rc)) {
+      platform_error_log("core_destroy: trunk reference cleanup was "
+                         "incomplete: %s\n",
+                         platform_status_to_string(trunk_rc));
+   }
 
    /*
     * A destroyed instance must not be reopened.  The mount-time mark-dirty

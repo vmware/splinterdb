@@ -242,7 +242,7 @@ log_group_size_reached(log_handle *log)
 }
 
 /* Convenience for callers whose three phases are adjacent. */
-MIGHT_WAIT static inline int
+MIGHT_WAIT __attribute__((warn_unused_result)) static inline int
 log_write(log_handle *log,
           key         tuple_key,
           message     data,

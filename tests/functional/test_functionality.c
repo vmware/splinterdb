@@ -20,7 +20,7 @@
 void
 destroy_test_splinter_shadow_array(test_splinter_shadow_array *sharr)
 {
-   platform_buffer_deinit(&sharr->buffer);
+   platform_assert_status_ok(platform_buffer_deinit(&sharr->buffer));
    sharr->nkeys = 0;
 }
 
@@ -33,8 +33,8 @@ search_for_key_via_iterator(core_handle *spl, key target)
 {
    core_range_iterator iter;
 
-   core_range_iterator_init(
-      spl, &iter, &(const core_range_iterator_init_options){0});
+   platform_assert_status_ok(core_range_iterator_init(
+      spl, &iter, &(const core_range_iterator_init_options){0}));
    uint64 count = 0;
    while (iterator_can_curr((iterator *)&iter)) {
       key     curr_key;
@@ -361,7 +361,8 @@ choose_key(uint64                      key_size,    // IN
       case VERIFY_RANGE_ENDPOINT_EQUAL:
          platform_assert(!is_start && !key_is_null(startkey));
          *index = start_index;
-         key_buffer_copy_slice(keybuf, FALSE, key_slice(startkey));
+         platform_assert_status_ok(
+            key_buffer_copy_slice(keybuf, FALSE, key_slice(startkey)));
          break;
       case VERIFY_RANGE_ENDPOINT_LESS:
          platform_assert(!is_start && !key_is_null(startkey));
