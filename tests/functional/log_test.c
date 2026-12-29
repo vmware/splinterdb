@@ -1418,6 +1418,78 @@ test_log_prepare_failure_does_not_poison(clockcache             *cc,
    return 0;
 }
 
+#if PLATFORM_MEMORY_FAULT_INJECTION
+/*
+ * A write fails if the full page before it cannot be enrolled for writeback.
+ * Its thread then keeps that page, and closing the group must finish it, even
+ * if this is thread 0, whose buffer is needed for the group's final page.
+ */
+static int
+test_log_closes_group_after_failed_write(clockcache        *cc,
+                                         clockcache_config *cache_cfg,
+                                         io_handle         *io,
+                                         allocator         *al,
+                                         shard_log_config  *cfg,
+                                         platform_heap_id   hid)
+{
+   log_handle *log;
+   platform_assert_status_ok(shard_log_create((cache *)cc, cfg, hid, &log));
+   log_head segment = log_get_head(log);
+
+   platform_memory_fault_config saved;
+   platform_memory_fault_config_get(&saved);
+   platform_memory_fault_config fault = {.mode = PLATFORM_MEMORY_FAULT_RANGE,
+                                         .range_start  = 1,
+                                         .range_count  = UINT64_MAX,
+                                         .max_failures = UINT64_MAX};
+   platform_memory_fault_config_set(&fault);
+   platform_memory_fault_enable();
+   char    data[100] = {0};
+   key     tuple_key = key_create(FALSE, sizeof(data), data);
+   message msg       = message_create_internal(
+      MESSAGE_TYPE_INSERT, NULL, slice_create(sizeof(data), data));
+   uint64 num_entries = 0;
+   int    log_rc      = 0;
+   while (log_rc == 0) {
+      log_rc = log_write(log, tuple_key, msg, num_entries, 0);
+      num_entries += log_rc == 0;
+   }
+   platform_memory_fault_disable();
+   platform_memory_fault_config_set(&saved);
+   platform_assert(log_rc == STATUS_NO_MEMORY.r);
+   platform_assert(platform_get_tid() == 0);
+   platform_assert(((shard_log *)log)->groups_head->thread_data[0].state
+                   == SHARD_LOG_BUFFER_INCACHE);
+
+   log_durable_ticket ticket;
+   platform_assert_status_ok(log_make_durable_begin(log, &ticket));
+   platform_assert_status_ok(log_make_durable_wait(log, ticket));
+   platform_assert_status_ok(log_seal(log));
+   log_deinit(log);
+
+   // Read the log from disk. It must have exactly the successful writes.
+   clockcache_deinit(cc);
+   platform_assert_status_ok(clockcache_init(
+      cc, cache_cfg, io, al, "failed-write", hid, platform_get_module_id()));
+   log_iterator *itor;
+   platform_assert_status_ok(
+      shard_log_iterator_create((cache *)cc, cfg, hid, segment, 0, &itor));
+   platform_assert(log_iterator_stream_complete(itor));
+   for (uint64 i = 0; i < num_entries; i++) {
+      platform_assert(log_iterator_can_next(itor));
+      uint64 memtable_generation, leaf_generation;
+      log_iterator_curr_generations(
+         itor, &memtable_generation, &leaf_generation);
+      platform_assert(memtable_generation == i);
+      platform_assert_status_ok(log_iterator_next(itor));
+   }
+   platform_assert(!log_iterator_can_next(itor));
+   log_iterator_deinit(itor);
+   shard_log_dec_ref((cache *)cc, &segment);
+   return 0;
+}
+#endif
+
 /*
  * A begin ticket pins the handle, whose persistent mini-allocator reference
  * also pins the stream's allocations. The owner may retire the handle and
@@ -3087,6 +3159,16 @@ log_test(int argc, char *argv[])
                                                  &gen,
                                                  workload_cfg.key_size);
    platform_assert(rc == 0);
+
+#if PLATFORM_MEMORY_FAULT_INJECTION
+   rc = test_log_closes_group_after_failed_write(cc,
+                                                 &system_cfg.cache_cfg,
+                                                 io,
+                                                 (allocator *)&al,
+                                                 &system_cfg.log_cfg,
+                                                 hid);
+   platform_assert(rc == 0);
+#endif
 
    rc = test_log_ticket_lifetime(
       (cache *)cc, &system_cfg.log_cfg, hid, &gen, workload_cfg.key_size);

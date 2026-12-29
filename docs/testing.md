@@ -93,6 +93,32 @@ These can be found using:
  An example usage of performance tests that are executed in our CI runs can be found
  [here in test.sh](../test.sh#:~:text=%2D%2Dperf%20%2D%2Dmax%2Dasync%2Dinflight)
 
+## Failing Memory Allocations
+
+In a build with fault injection, tests can make chosen memory allocations fail,
+to check that the library copes. Only allocations of the library itself fail,
+not those of the tests.
+
+```shell
+$ make BUILD_MEMORY_FAULT_INJECTION=1 BUILD_ASAN=1
+```
+
+`unit/allocation_failure_test` updates, reads and reopens a small database again
+and again, and each time makes another allocation fail. After a failure, the
+library must not crash, leak memory or lose data, and must report every
+operation which failed. If run 1234 breaks that promise, repeat it with
+
+```shell
+$ ./bin/unit/allocation_failure_test --fault-alloc-range 1234 1 <test>
+```
+
+Other tests take the same options. See the `--fault-alloc-*` options in the
+output of `--help`. But most of these tests do not expect any operation to fail.
+So check whether the library reported an error, or mishandled one.
+
+CI does this in the `gcc-asan` builds, where the `fault_tests` group of `test.sh`
+needs it.
+
 ## Finding Data Races
 
 [ThreadSanitizer](https://clang.llvm.org/docs/ThreadSanitizer.html) reports

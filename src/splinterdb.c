@@ -1495,6 +1495,10 @@ splinterdb_iterator_can_next(splinterdb_iterator *kvi)
 MIGHT_WAIT void
 splinterdb_iterator_next(splinterdb_iterator *kvi)
 {
+   // Keep an error, such as that of splinterdb_iterator_get_current().
+   if (!SUCCESS(kvi->last_rc)) {
+      return;
+   }
    kvi->last_rc = platform_ensure_thread_registered();
    if (!SUCCESS(kvi->last_rc)) {
       return;
@@ -1510,6 +1514,10 @@ splinterdb_iterator_next(splinterdb_iterator *kvi)
 MIGHT_WAIT void
 splinterdb_iterator_prev(splinterdb_iterator *kvi)
 {
+   // Keep an error, such as that of splinterdb_iterator_get_current().
+   if (!SUCCESS(kvi->last_rc)) {
+      return;
+   }
    kvi->last_rc = platform_ensure_thread_registered();
    if (!SUCCESS(kvi->last_rc)) {
       return;
@@ -1546,9 +1554,9 @@ splinterdb_iterator_get_current(splinterdb_iterator *iter,   // IN
    *outkey = key_slice(result_key);
    if (message_is_blob(msg)) {
       iter->last_rc = message_materialize(msg, &iter->materialized_message);
-      if (SUCCESS(iter->last_rc)) {
-         *value = merge_accumulator_to_value(&iter->materialized_message);
-      }
+      *value        = SUCCESS(iter->last_rc)
+                         ? merge_accumulator_to_value(&iter->materialized_message)
+                         : NULL_SLICE;
    } else {
       *value = message_slice(msg);
    }

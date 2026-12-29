@@ -705,3 +705,55 @@ CTEST2(splinterdb_blob, test_same_message_for_insert_and_update)
       }
    }
 }
+
+#if PLATFORM_MEMORY_FAULT_INJECTION
+/* An iterator which cannot read a value must say so, and not move on. */
+CTEST2(splinterdb_blob, test_iterator_keeps_failure_to_read_value)
+{
+   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->db));
+   char value[2 * 4096];
+   memset(value, 0x39, sizeof(value));
+   slice expected = slice_create(sizeof(value), value);
+   for (uint64 i = 0; i < 2; i++) {
+      ASSERT_EQUAL(0,
+                   splinterdb_insert(data->db,
+                                     slice_create(sizeof(i), &i),
+                                     message_create(sizeof(value), value),
+                                     NULL));
+   }
+   splinterdb_iterator *it;
+   ASSERT_EQUAL(0, splinterdb_iterator_init(data->db, &it));
+   ASSERT_TRUE(splinterdb_iterator_valid(it));
+
+   platform_memory_fault_config saved;
+   platform_memory_fault_config_get(&saved);
+   platform_memory_fault_config fault = {.mode = PLATFORM_MEMORY_FAULT_RANGE,
+                                         .range_start  = 1,
+                                         .range_count  = 1,
+                                         .max_failures = 1};
+   platform_memory_fault_config_set(&fault);
+   platform_memory_fault_enable();
+   slice key;
+   slice actual = expected;
+   splinterdb_iterator_get_current(it, &key, &actual);
+   platform_memory_fault_disable();
+   uint64 num_failures = platform_memory_fault_get_counters().failure_count;
+   platform_memory_fault_config_set(&saved);
+
+   ASSERT_EQUAL(1, num_failures);
+   ASSERT_TRUE(slice_is_null(actual));
+   ASSERT_FALSE(splinterdb_iterator_valid(it));
+   ASSERT_EQUAL(ENOMEM, splinterdb_iterator_status(it));
+   splinterdb_iterator_next(it);
+   ASSERT_EQUAL(ENOMEM, splinterdb_iterator_status(it));
+   splinterdb_iterator_prev(it);
+   ASSERT_EQUAL(ENOMEM, splinterdb_iterator_status(it));
+   splinterdb_iterator_deinit(it);
+
+   ASSERT_EQUAL(0, splinterdb_iterator_init(data->db, &it));
+   ASSERT_TRUE(splinterdb_iterator_valid(it));
+   splinterdb_iterator_get_current(it, &key, &actual);
+   ASSERT_EQUAL(0, slice_lex_cmp(expected, actual));
+   splinterdb_iterator_deinit(it);
+}
+#endif

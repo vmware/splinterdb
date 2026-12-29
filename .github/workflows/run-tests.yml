@@ -73,6 +73,7 @@ jobs:
       BUILD_MSAN: ${{ endsWith(matrix.compiler_mode, 'msan') && 1 || 0 }}
       BUILD_TSAN: ${{ endsWith(matrix.compiler_mode, 'tsan') && 1 || 0 }}
       BUILD_COOP_SIM: ${{ endsWith(matrix.compiler_mode, 'coop-sim') && 1 || 0 }}
+      BUILD_MEMORY_FAULT_INJECTION: ${{ endsWith(matrix.compiler_mode, 'asan') && 1 || 0 }}
       TESTS_FUNCTION: ${{ matrix.tests }}
     steps: &test-steps
     # - name: Free Runner Space
@@ -114,6 +115,8 @@ jobs:
     env: *test-env
     steps: *test-steps
 
+  # These also check what happens when memory allocations fail. See
+  # docs/testing.md.
   asan-tests:
     strategy:
       matrix:
@@ -128,7 +131,7 @@ jobs:
         - parallel_perf_test_4 # 36
         - perf_tests_1 unit_tests_1 # 42
         - perf_tests_2 unit_tests_2 # 41
-        - splinter_misc_tests_1 splinter_misc_tests_2 # 36
+        - fault_tests splinter_misc_tests_1 splinter_misc_tests_2 # 43
     name: *job-name
     runs-on: ubuntu-latest
     env: *test-env

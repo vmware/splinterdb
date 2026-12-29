@@ -30,7 +30,7 @@ tsan_tests = set(re.findall(r"^function (tsan_\w+)", script, re.M))
 builds = {
     "release-tests": all_tests,
     "debug-tests": all_tests - RELEASE_ONLY,
-    "asan-tests": all_tests - RELEASE_ONLY,
+    "asan-tests": all_tests - RELEASE_ONLY | {"fault_tests"},
     "msan-tests": all_tests - RELEASE_ONLY,
     "coop-sim-tests": coop_sim_tests,
     "tsan-tests": tsan_tests,
