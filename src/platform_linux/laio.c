@@ -610,10 +610,11 @@ laio_async_state_get_iovec(io_async_state *ios, uint64 *iovlen)
 }
 
 /*
- * ThreadSanitizer does not see what the kernel does. It passes a request from
- * the thread which submits it to the thread which gets its completion, and uses
- * the buffers in between. So report that as if these threads did it. Then any
- * other use of the buffers in between is a race with one of them.
+ * ThreadSanitizer does not see what the kernel does. The kernel passes a
+ * request from the thread which submits it to the thread which gets its
+ * completion, and uses the buffers in between. Report that as if these threads
+ * did it. Then any other use of the buffers in between is a race with one of
+ * them.
  */
 #if PLATFORM_TSAN
 static void

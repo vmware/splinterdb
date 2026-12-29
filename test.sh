@@ -364,11 +364,11 @@ function tsan_splinter_tests() {
     run_checkpointed driver_test splinter_test --functionality 200000 100 --use-shmem --seed 135 --log $CHECKPOINT_OFTEN --stats --num-normal-bg-threads 4 --num-memtable-bg-threads 2
 
     # A small cache, so that threads wait for free pages and for I/O.
-    run_checkpointed driver_test splinter_test --perf          --max-async-inflight  0 --num-insert-threads 4 --num-lookup-threads 4 --num-range-lookup-threads 4 --num-inserts 300000 --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats --num-normal-bg-threads 2 --num-memtable-bg-threads 2
+    run_checkpointed driver_test splinter_test --perf          --max-async-inflight  0 --num-insert-threads 4 --num-lookup-threads 4 --num-range-lookup-threads 4 --num-inserts 300000 --memtable-capacity-mib 4 --cache-capacity-mib 48 --log $CHECKPOINT_OFTEN --stats --num-normal-bg-threads 2 --num-memtable-bg-threads 2
     run_checkpointed driver_test splinter_test --parallel-perf --max-async-inflight 10 --num-pthreads 8 --tree-size-mib 128                              --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats --num-normal-bg-threads 4 --num-memtable-bg-threads 2
     run_checkpointed driver_test splinter_test --parallel-perf --max-async-inflight  0 --num-pthreads 8 --lookup-positive-percent 10 --tree-size-mib 128 --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats
     run_checkpointed driver_test splinter_test --delete        --tree-size-mib 128 --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats
-    run_checkpointed driver_test splinter_test --periodic      --tree-size-mib 32 --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats
+    run_checkpointed driver_test splinter_test --periodic      --tree-size-mib 32 --memtable-capacity-mib 4 --cache-capacity-mib 48 --log $CHECKPOINT_OFTEN --stats
 }
 
 function tsan_stress_tests() {

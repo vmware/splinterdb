@@ -47,8 +47,8 @@ pcq_alloc(platform_heap_id hid, size_t num_elems)
 static inline uint32
 pcq_count(const pcq *q)
 {
-   return __atomic_load_n(&q->tail.v, __ATOMIC_RELAXED)
-          - __atomic_load_n(&q->head.v, __ATOMIC_RELAXED);
+   return __atomic_load_n(&q->tail.v, __ATOMIC_ACQUIRE)
+          - __atomic_load_n(&q->head.v, __ATOMIC_ACQUIRE);
 }
 
 // Return TRUE if PCQ is empty, FALSE otherwise
@@ -84,7 +84,7 @@ pcq_enqueue(pcq *q, void *elem)
     * than num_elems. But if any user needed this, we could return
     * STATUS_NO_SPACE here.
     */
-   debug_assert(old - __atomic_load_n(&q->head.v, __ATOMIC_RELAXED)
+   debug_assert(old - __atomic_load_n(&q->head.v, __ATOMIC_ACQUIRE)
                 <= q->num_elems);
    old %= q->num_elems;
    debug_assert(q->elems[old] == NULL);
@@ -123,7 +123,8 @@ pcq_dequeue(pcq   *q,    // IN
    *elem = next;
    __atomic_store_n(slot, NULL, __ATOMIC_RELAXED);
    debug_assert(!pcq_is_empty(q));
-   __atomic_store_n(&q->head.v, head + 1, __ATOMIC_RELAXED);
+   // A producer which sees this also sees that the slot is free.
+   __atomic_store_n(&q->head.v, head + 1, __ATOMIC_RELEASE);
 
    return STATUS_OK;
 }
