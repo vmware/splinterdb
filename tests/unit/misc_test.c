@@ -111,7 +111,7 @@ CTEST2(misc, test_histogram_bucket_boundaries)
 CTEST2(misc, test_assert_basic_msg)
 {
    platform_stream_handle stream;
-   platform_open_log_stream(&stream);
+   ASSERT_TRUE(SUCCESS(platform_open_log_stream(&stream)));
    platform_log_handle *log_handle = platform_log_stream_to_log_handle(&stream);
    int                  lineno     = __LINE__ + 1;
    test_platform_assert(log_handle, 1 == 2, MISC_MSG_WITH_NO_ARGS);
@@ -144,7 +144,7 @@ CTEST2(misc, test_assert_msg_with_args)
    char *arg_name = "Some-name-string";
 
    platform_stream_handle stream;
-   platform_open_log_stream(&stream);
+   ASSERT_TRUE(SUCCESS(platform_open_log_stream(&stream)));
    platform_log_handle *log_handle = platform_log_stream_to_log_handle(&stream);
    int                  lineno     = __LINE__ + 2;
    // clang-format off
@@ -181,7 +181,7 @@ CTEST2(misc, test_ctest_assert_prints_user_msg_with_params)
    char *some_string = "This is an expected failure message string.";
 
    platform_stream_handle stream;
-   platform_open_log_stream(&stream);
+   ASSERT_TRUE(SUCCESS(platform_open_log_stream(&stream)));
    platform_log_handle *log_handle = platform_log_stream_to_log_handle(&stream);
    test_assert_usermsg(
       log_handle, "Unexpected failure, value=%d, msg='%s'", value, some_string);

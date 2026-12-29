@@ -472,7 +472,7 @@ cache_unget(cache *cc, page_handle *page)
  * Does not block.
  *----------------------------------------------------------------------
  */
-ENTERS_LOCK_SECTION static inline bool32
+ENTERS_LOCK_SECTION __attribute__((warn_unused_result)) static inline bool32
 cache_try_claim(cache *cc, page_handle *page)
 {
    bool32 claimed = cc->ops->page_try_claim(cc, page);

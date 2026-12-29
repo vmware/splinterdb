@@ -312,7 +312,11 @@ platform_heap_create(platform_module_id UNUSED_PARAM(module_id),
       if (shm == MAP_FAILED) {
          return STATUS_NO_MEMORY;
       }
-      shmallocator_init(shm, max / 4096, max);
+      if (shmallocator_init(shm, max / 4096, max) != 0) {
+         // The segment is too small.
+         munmap(shm, max);
+         return STATUS_BAD_PARAM;
+      }
       *heap_id = (platform_heap_id)shm;
 
    } else {

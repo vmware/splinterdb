@@ -92,7 +92,8 @@ CTEST2(vector, truncate)
 
 CTEST2(vector, copy)
 {
-   vector_copy(&data->one, &data->ten);
+   platform_status rc = vector_copy(&data->one, &data->ten);
+   ASSERT_TRUE(SUCCESS(rc));
 
    ASSERT_EQUAL(10, vector_length(&data->one));
 

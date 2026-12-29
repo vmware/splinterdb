@@ -116,7 +116,7 @@ merge_iterator_create_full(platform_heap_id              hid,
                            merge_iterator              **out_itor,
                            const merge_iterator_options *options);
 
-platform_status
+void
 merge_iterator_destroy(platform_heap_id hid, merge_iterator **merge_itor);
 
 MIGHT_WAIT void

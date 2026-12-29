@@ -257,7 +257,7 @@ trunk_context_deinit(trunk_context *context);
 
 /* Capture an owned reference to the current COW root without reading it.
  * Failure leaves snapshot empty and does not change the root's ownership. */
-MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT platform_status
 trunk_snapshot_create(trunk_context *context, trunk_snapshot *snapshot);
 
 /*
@@ -268,7 +268,7 @@ trunk_snapshot_create(trunk_context *context, trunk_snapshot *snapshot);
  * null root_addr (0) produces a null snapshot without touching the allocator.
  * Failure leaves snapshot empty and does not change the caller's ownership.
  */
-MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT platform_status
 trunk_snapshot_create_from_addr(allocator      *al,
                                 uint64          root_addr,
                                 trunk_snapshot *snapshot);
@@ -307,7 +307,7 @@ trunk_recover_allocations(const trunk_config *cfg,
 
 // Build a new trunk with the branch incorporated.  The new trunk is not yet
 // visible to queriers.
-MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT platform_status
 trunk_incorporate_prepare(trunk_context *context, uint64 branch);
 
 // Must be called iff trunk_incorporate_prepare returned SUCCESS
@@ -360,7 +360,7 @@ typedef struct trunk_branch_info {
 
 // On failure, releases every reference acquired by this call and restores
 // *num_branches. Entries in the caller's original prefix are never modified.
-MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT platform_status
 trunk_collect_branches(const trunk_context            *context,
                        const trunk_ondisk_node_handle *handle,
                        key                             tgt,

@@ -9,8 +9,12 @@
 
 typedef typeof(EINVAL) internal_platform_status;
 
-// Platform status
-typedef struct {
+/*
+ * Platform status. A call which ignores one does not compile, because of
+ * [[nodiscard]]. If a failure is impossible, assert that. If it does not
+ * matter, say why, and cast the call to void.
+ */
+typedef struct [[nodiscard]] {
    internal_platform_status r;
 } platform_status;
 

@@ -246,8 +246,7 @@ rc_refcount_deinit(rc_refcount *map)
       if (map->shards[shard].entries != NULL) {
          platform_free(map->heap_id, map->shards[shard].entries);
       }
-      platform_status status = platform_mutex_destroy(&map->shards[shard].lock);
-      platform_assert_status_ok(status);
+      platform_mutex_destroy(&map->shards[shard].lock);
    }
    if (map->words != NULL) {
       platform_free(map->heap_id, map->words);

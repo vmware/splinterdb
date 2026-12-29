@@ -1070,7 +1070,7 @@ test_filter_basic(cache           *cc,
    uint32 *num_input_keys = TYPED_ARRAY_ZALLOC(hid, num_input_keys, num_values);
 
    auto_writable_buffer keywb = NULL_WRITABLE_BUFFER(hid);
-   writable_buffer_resize(&keywb, key_size);
+   platform_assert_status_ok(writable_buffer_resize(&keywb, key_size));
    writable_buffer_memset(&keywb, 0);
    uint64 *keybuf = writable_buffer_data(&keywb);
    key     target = key_create(TRUE, key_size, keybuf);
@@ -1201,7 +1201,7 @@ test_filter_perf(cache           *cc,
       return STATUS_NO_MEMORY;
    }
    auto_writable_buffer keywb = NULL_WRITABLE_BUFFER(hid);
-   writable_buffer_resize(&keywb, key_size);
+   platform_assert_status_ok(writable_buffer_resize(&keywb, key_size));
    writable_buffer_memset(&keywb, 0);
    uint64 *keybuf = writable_buffer_data(&keywb);
    key     target = key_create(TRUE, key_size, keybuf);
@@ -1254,7 +1254,8 @@ test_filter_perf(cache           *cc,
                k,
                found_values);
 
-            routing_filter_lookup(cc, cfg, &filter[k], target, &found_values);
+            platform_assert_status_ok(routing_filter_lookup(
+               cc, cfg, &filter[k], target, &found_values));
             platform_assert(0);
             rc = STATUS_NOT_FOUND;
             goto out;

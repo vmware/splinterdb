@@ -818,7 +818,7 @@ CTEST2(btree_stress, test_random_inserts_concurrent)
    }
 
    for (uint64 thread_no = 0; thread_no < nthreads; thread_no++) {
-      platform_thread_join(&threads[thread_no]);
+      platform_assert_status_ok(platform_thread_join(&threads[thread_no]));
    }
 
    int rc = query_tests((cache *)&data->cc,
@@ -1140,13 +1140,13 @@ query_tests(cache           *cc,
    lookup_result_init(&result, cfg->data_cfg, SPLINTERDB_LOOKUP_VALUE, 0, NULL);
 
    for (uint64 i = 0; i < nkvs; i++) {
-      btree_lookup(cc,
-                   cfg,
-                   root_addr,
-                   BTREE_DEFAULT_FORMAT,
-                   type,
-                   gen_key(cfg, i, keybuf, bt_page_size),
-                   &result);
+      ASSERT_TRUE(SUCCESS(btree_lookup(cc,
+                                       cfg,
+                                       root_addr,
+                                       BTREE_DEFAULT_FORMAT,
+                                       type,
+                                       gen_key(cfg, i, keybuf, bt_page_size),
+                                       &result)));
       if (!btree_found(&result)
           || message_lex_cmp(
              merge_accumulator_to_message(lookup_result_accumulator(&result)),
@@ -1252,16 +1252,16 @@ iterator_tests(cache           *cc,
    iterator *iter = (iterator *)&dbiter;
 
    if (0 < nkvs && !start_front) {
-      iterator_prev(iter);
+      ASSERT_TRUE(SUCCESS(iterator_prev(iter)));
    }
    bool32 nonempty = iterator_can_curr(iter);
 
    ASSERT_EQUAL(nkvs, iterator_test(hid, cfg, nkvs, iter, start_front));
    if (nonempty) {
       if (start_front) {
-         iterator_prev(iter);
+         ASSERT_TRUE(SUCCESS(iterator_prev(iter)));
       } else {
-         iterator_next(iter);
+         ASSERT_TRUE(SUCCESS(iterator_next(iter)));
       }
    }
    ASSERT_EQUAL(nkvs, iterator_test(hid, cfg, nkvs, iter, !start_front));
@@ -1302,10 +1302,10 @@ iterator_seek_tests(cache           *cc,
    uint64 found_down = iterator_test(hid, cfg, nkvs, iter, FALSE);
 
    // seek back to start_key
-   iterator_seek(iter, greater_than_or_equal, start_key);
+   ASSERT_TRUE(SUCCESS(iterator_seek(iter, greater_than_or_equal, start_key)));
 
    // skip start_key
-   iterator_next(iter);
+   ASSERT_TRUE(SUCCESS(iterator_next(iter)));
 
    // go up
    uint64 found_up = iterator_test(hid, cfg, nkvs, iter, TRUE);

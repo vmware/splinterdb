@@ -1331,7 +1331,7 @@ assert_on_disk(cache *cc, uint64 addr, int byte)
    for (uint64 i = 0; i < page_size; i++) {
       ASSERT_EQUAL(byte, bytes[i], "addr %lu byte %lu", addr, i);
    }
-   platform_buffer_deinit(&buffer);
+   ASSERT_TRUE(SUCCESS(platform_buffer_deinit(&buffer)));
 }
 
 /* Page 1 of an extent is dirty, and page `neighbor` of it is clean. */

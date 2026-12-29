@@ -80,7 +80,7 @@ rc_allocator_init(rc_allocator      *al,
 void
 rc_allocator_deinit(rc_allocator *al);
 
-MIGHT_WAIT __attribute__((warn_unused_result)) platform_status
+MIGHT_WAIT platform_status
 rc_allocator_inc_ref(rc_allocator *al, uint64 addr, refcount *new_count);
 
 /*

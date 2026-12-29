@@ -253,7 +253,8 @@ task_group_stop_and_wait_for_threads(task_group *group)
 
    // Allow all background threads to wrap up their work.
    for (uint64 i = 0; i < num_threads; i++) {
-      platform_thread_join(&group->bg.threads[i]);
+      platform_status rc = platform_thread_join(&group->bg.threads[i]);
+      platform_assert_status_ok(rc);
       group->bg.num_threads--;
    }
 }
