@@ -666,7 +666,7 @@ test_functionality(allocator            *al,
    if (!SUCCESS(status)) {
       platform_error_log("Failed to init shadow for splinter: %s\n",
                          platform_status_to_string(status));
-      goto cleanup;
+      goto cleanup_shadow;
    }
 
    status = core_mkfs(spl,
@@ -680,7 +680,7 @@ test_functionality(allocator            *al,
    if (!SUCCESS(status)) {
       platform_error_log("core_mkfs() failed: %s\n",
                          platform_status_to_string(status));
-      goto cleanup;
+      goto cleanup_shadow;
    }
 
    // Validate the tree against an empty shadow.
@@ -805,10 +805,9 @@ test_functionality(allocator            *al,
    }
 
 cleanup:
-   if (spl->cc != NULL) {
-      core_print_insertion_stats(Platform_default_log_handle, spl);
-      core_destroy(spl);
-   }
+   core_print_insertion_stats(Platform_default_log_handle, spl);
+   core_destroy(spl);
+cleanup_shadow:
    if (shadow != NULL) {
       test_splinter_shadow_destroy(hid, shadow);
    }

@@ -329,6 +329,22 @@ function coop_sim_stress_tests() {
     COOP_SIM_SEED=135 run unit/large_inserts_stress_test --num-inserts 1000000 --num-normal-bg-threads 4 --num-memtable-bg-threads 3
 }
 
+# This group needs a build with BUILD_MEMORY_FAULT_INJECTION=1, in which memory
+# allocations can fail. See docs/testing.md. It is not in all_tests.
+function fault_tests() {
+    if [[ "$BINDIR" != *-fault* ]]; then
+        echo "FAILED: fault_tests needs a build with BUILD_MEMORY_FAULT_INJECTION=1"
+        exit 1
+    fi
+    run unit/allocation_failure_test
+    run unit/allocation_failure_test --use-shmem
+
+    # Once it is set up, which takes fewer than 100 allocations, the cache must
+    # work even if all others fail.
+    run driver_test cache_test --seed 135 --fault-alloc-range 100 1000000000
+    run driver_test cache_test --async    --fault-alloc-range 100 1000000000
+}
+
 # The tsan_* groups need a build with BUILD_TSAN=1, which reports data races but
 # is about 10 times slower. So they are small, and mostly use several threads.
 # See docs/testing.md. They are not in all_tests.

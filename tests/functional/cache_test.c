@@ -2848,6 +2848,9 @@ cache_test(int argc, char *argv[])
                             0,   // num writers
                             96); // per-thread working set
       platform_assert(SUCCESS(rc));
+      // The next test needs a prefetch, but the cache may skip one if it cannot
+      // allocate memory for it.
+      platform_memory_fault_disable();
       test_cache_prefetch_early_wakeup(cc);
       test_cache_idle_batches(cc, hid);
    } else {

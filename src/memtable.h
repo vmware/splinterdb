@@ -88,17 +88,9 @@ memtable_try_transition(memtable      *mt,
    memtable_state actual_old_state =
       __sync_val_compare_and_swap(&mt->state, old_state, new_state);
    if (actual_old_state != old_state) {
-      switch (old_state) {
-         case MEMTABLE_STATE_COMPACTED:
-            debug_assert(actual_old_state
-                         != MEMTABLE_STATE_INCORPORATION_ASSIGNED);
-            debug_assert(actual_old_state
-                         != MEMTABLE_STATE_INCORPORATION_FAILED);
-            debug_assert(actual_old_state != MEMTABLE_STATE_INCORPORATING);
-            break;
-         default:
-            platform_assert(0);
-      }
+      // Only assigning the incorporation may fail: maybe the compaction is not
+      // done, or has failed, or another thread already has the assignment.
+      platform_assert(old_state == MEMTABLE_STATE_COMPACTED);
    }
    return actual_old_state == old_state;
 }

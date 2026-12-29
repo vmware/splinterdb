@@ -181,7 +181,10 @@ platform_memory_fault_should_fail(platform_heap_id heap_id,
 {
    (void)heap_id;
 
-   if (!__sync_fetch_and_add(&Platform_memory_fault_enabled, 0) || size == 0) {
+   // This is usually disabled. So only read it, for all threads to share it.
+   if (!__atomic_load_n(&Platform_memory_fault_enabled, __ATOMIC_RELAXED)
+       || size == 0)
+   {
       return FALSE;
    }
 

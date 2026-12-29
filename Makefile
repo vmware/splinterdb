@@ -56,7 +56,7 @@ TESTSRC := $(COMMON_TESTSRC) $(FUNCTIONAL_TESTSRC) $(UNIT_TESTSRC)
 # Construct a list of fast unit-tests that will be linked into unit_test binary,
 # eliminating a sequence of slow-running unit-test programs.
 ALL_UNIT_TESTSRC := $(call rwildcard, $(UNIT_TESTSDIR), *.c)
-SLOW_UNIT_TESTSRC = splinter_test.c config_parse_test.c large_inserts_stress_test.c splinterdb_forked_child_test.c
+SLOW_UNIT_TESTSRC = splinter_test.c config_parse_test.c large_inserts_stress_test.c splinterdb_forked_child_test.c allocation_failure_test.c
 SLOW_UNIT_TESTSRC_FILTER := $(foreach slowf,$(SLOW_UNIT_TESTSRC), $(UNIT_TESTSDIR)/$(slowf))
 FAST_UNIT_TESTSRC := $(sort $(filter-out $(SLOW_UNIT_TESTSRC_FILTER), $(ALL_UNIT_TESTSRC)))
 
@@ -111,7 +111,7 @@ help::
 	@echo Environment variables controlling the build:
 	@echo '  BUILD_ROOT: Base dir name for build outputs (Default: "build").'
 	@echo '              Build artifacts are created in '
-	@echo '                  $$(BUILD_ROOT)/$$(BUILD_MODE)[-coop][-asan][-msan][-tsan]'
+	@echo '                  $$(BUILD_ROOT)/$$(BUILD_MODE)[-fault][-coop][-asan][-msan][-tsan]'
 	@echo
 
 ifndef BUILD_ROOT
@@ -143,13 +143,14 @@ help::
 	@echo '  BUILD_MODE: "release", "debug", or "optimized-debug" (Default: "release")'
 
 # ************************************************************************
-# Memory allocation fault injection
+# Memory allocation fault injection. See docs/testing.md.
 ifndef BUILD_MEMORY_FAULT_INJECTION
    BUILD_MEMORY_FAULT_INJECTION=0
 endif
 
 ifeq "$(BUILD_MEMORY_FAULT_INJECTION)" "1"
    CFLAGS += -DPLATFORM_MEMORY_FAULT_INJECTION=1
+   BUILD_DIR:=$(BUILD_DIR)-fault
 else ifeq "$(BUILD_MEMORY_FAULT_INJECTION)" "0"
    CFLAGS += -DPLATFORM_MEMORY_FAULT_INJECTION=0
 else
@@ -607,6 +608,11 @@ $(BINDIR)/$(UNITDIR)/splinterdb_stress_test: $(COMMON_TESTOBJ)                  
                                              $(OBJDIR)/$(FUNCTIONAL_TESTSDIR)/test_async.o \
                                              $(LIBDIR)/libsplinterdb.so
 
+$(BINDIR)/$(UNITDIR)/allocation_failure_test: $(COMMON_TESTOBJ)      \
+                                              $(COMMON_UNIT_TESTOBJ) \
+                                              $(OBJDIR)/$(FUNCTIONAL_TESTSDIR)/test_async.o \
+                                              $(LIBDIR)/libsplinterdb.so
+
 $(BINDIR)/$(UNITDIR)/notification_test: $(COMMON_TESTOBJ) \
                                          $(COMMON_UNIT_TESTOBJ) \
                                          $(OBJDIR)/$(FUNCTIONAL_TESTSDIR)/test_async.o \
@@ -691,6 +697,7 @@ unit/splinter_test:                $(BINDIR)/$(UNITDIR)/splinter_test
 unit/splinterdb_quick_test:        $(BINDIR)/$(UNITDIR)/splinterdb_quick_test
 unit/splinterdb_blob_test:         $(BINDIR)/$(UNITDIR)/splinterdb_blob_test
 unit/splinterdb_stress_test:       $(BINDIR)/$(UNITDIR)/splinterdb_stress_test
+unit/allocation_failure_test:      $(BINDIR)/$(UNITDIR)/allocation_failure_test
 unit/notification_test:           $(BINDIR)/$(UNITDIR)/notification_test
 unit/splinterdb_optimize_test:     $(BINDIR)/$(UNITDIR)/splinterdb_optimize_test
 unit/writable_buffer_test:         $(BINDIR)/$(UNITDIR)/writable_buffer_test
