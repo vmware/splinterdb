@@ -47,14 +47,15 @@ pcq_alloc(platform_heap_id hid, size_t num_elems)
 static inline uint32
 pcq_count(const pcq *q)
 {
-   return q->tail.v - q->head.v;
+   return __atomic_load_n(&q->tail.v, __ATOMIC_RELAXED)
+          - __atomic_load_n(&q->head.v, __ATOMIC_RELAXED);
 }
 
 // Return TRUE if PCQ is empty, FALSE otherwise
 static inline bool32
 pcq_is_empty(const pcq *q)
 {
-   return q->head.v == q->tail.v;
+   return pcq_count(q) == 0;
 }
 
 // Return TRUE if PCQ is full, FALSE otherwise
@@ -83,14 +84,16 @@ pcq_enqueue(pcq *q, void *elem)
     * than num_elems. But if any user needed this, we could return
     * STATUS_NO_SPACE here.
     */
-   debug_assert(old - q->head.v <= q->num_elems);
+   debug_assert(old - __atomic_load_n(&q->head.v, __ATOMIC_RELAXED)
+                <= q->num_elems);
    old %= q->num_elems;
    debug_assert(q->elems[old] == NULL);
    /*
     * An element may remain NULL after tail is advanced until here. Dequeue
-    * detects this, and does not dequeue a NULL element.
+    * detects this, and does not dequeue a NULL element. This is a release, so
+    * that the consumer also sees what we wrote to the memory at elem.
     */
-   q->elems[old] = elem;
+   __atomic_store_n(&q->elems[old], elem, __ATOMIC_RELEASE);
 }
 
 /*
@@ -105,22 +108,22 @@ pcq_dequeue(pcq   *q,    // IN
    if (pcq_is_empty(q)) {
       return STATUS_NOT_FOUND;
    }
-   uint32 head = q->head.v % q->num_elems;
-   ;
+   uint32 head = q->head.v; // Only the consumer changes this.
+   void **slot = &q->elems[head % q->num_elems];
+   void  *next = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
    /*
     * Enqueue has advanced the tail, but not filled in the element
     * yet. There might other elements up in the queue that are ready
     * and filled in by other threads, but we can't dequeue out of
     * order. So just indicate to caller that queue is empty.
     */
-   if (q->elems[head] == NULL) {
+   if (next == NULL) {
       return STATUS_NOT_FOUND;
    }
-   *elem = q->elems[head];
-   debug_assert(*elem != NULL);
-   q->elems[head] = NULL;
+   *elem = next;
+   __atomic_store_n(slot, NULL, __ATOMIC_RELAXED);
    debug_assert(!pcq_is_empty(q));
-   q->head.v++;
+   __atomic_store_n(&q->head.v, head + 1, __ATOMIC_RELAXED);
 
    return STATUS_OK;
 }

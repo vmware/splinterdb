@@ -1756,6 +1756,9 @@ test_splinter_parallel_perf(system_config   *cfg,
 
    do_n_async_ctxt_deinits(hid, num_threads, params);
 
+   // Otherwise the statistics can change while we print them.
+   task_perform_until_quiescent(ts);
+
    for (uint64 i = 0; i < num_threads; i++) {
       insert_latency_max =
          MAX(insert_latency_max, params[i].insert_stats.latency_max);
@@ -1898,6 +1901,10 @@ test_splinter_delete(system_config   *cfg,
    }
 
    total_time = platform_timestamp_elapsed(start_time);
+
+   // Otherwise the statistics can change while we print them.
+   task_perform_until_quiescent(ts);
+
    platform_default_log(
       "\nper-splinter per-thread insert time per tuple %lu ns\n",
       total_time * num_insert_threads / total_inserts);
@@ -1933,6 +1940,8 @@ test_splinter_delete(system_config   *cfg,
       platform_thread_join(&params[i].thread);
 
    total_time = platform_timestamp_elapsed(start_time);
+   task_perform_until_quiescent(ts);
+
    platform_default_log(
       "\nper-splinter per-thread delete time per tuple %lu ns\n",
       total_time * num_insert_threads / total_inserts);

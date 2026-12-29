@@ -350,7 +350,7 @@ function tsan_unit_tests() {
 function tsan_module_tests() {
     check_tsan_build
     run driver_test cache_test --seed 135
-    run driver_test cache_test --async
+    run driver_test cache_test --async --cache-capacity-mib 256
     run driver_test btree_test --seed 135
     run driver_test filter_test --seed 135
     run driver_test log_test --seed 135
@@ -373,7 +373,10 @@ function tsan_splinter_tests() {
 
 function tsan_stress_tests() {
     check_tsan_build
-    run unit/large_inserts_stress_test --num-inserts 1000000 --num-normal-bg-threads 4 --num-memtable-bg-threads 3
+
+    # Only tests which insert from several threads. The name must come last.
+    DB_CAPACITY="" run unit/large_inserts_stress_test --num-inserts 1000000 --num-normal-bg-threads 4 --num-memtable-bg-threads 3 test_random_keys_
+    DB_CAPACITY="" run unit/large_inserts_stress_test --num-inserts 1000000 --num-normal-bg-threads 4 --num-memtable-bg-threads 3 test_seq_key_seq_values_inserts_threaded
 }
 
 function all_tests() {

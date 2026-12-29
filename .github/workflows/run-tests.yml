@@ -167,8 +167,8 @@ jobs:
         compiler_mode: [clang-tsan]
         build_mode: [release]
         tests:
-        - tsan_module_tests tsan_splinter_tests tsan_stress_tests
-        - tsan_unit_tests
+        - tsan_module_tests tsan_unit_tests
+        - tsan_splinter_tests tsan_stress_tests
     name: *job-name
     runs-on: ubuntu-latest
     env: *test-env

@@ -97,8 +97,9 @@ These can be found using:
 
 [ThreadSanitizer](https://clang.llvm.org/docs/ThreadSanitizer.html) reports
 data races: two threads use the same memory, at least one of them writes to it,
-and neither a lock nor an atomic operation puts one before the other. It finds a
-race whenever both threads get there, even if nothing goes wrong.
+and neither a lock nor an atomic operation puts one before the other. It can find
+a race even if nothing goes wrong, but only in code which several threads run
+during the test.
 
 ```shell
 $ make BUILD_TSAN=1 CC=clang
