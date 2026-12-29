@@ -22,6 +22,32 @@
 /* A holder may be suspended while it holds a lock, so we must yield to it. */
 #define BATCH_RWLOCK_WAITER YIELD_WAITER_WITH_BACKOFF(1, 4096)
 
+static inline uint64
+batch_rwlock_reader_stripe(void)
+{
+   return platform_get_tid() % BATCH_RWLOCK_READER_STRIPES;
+}
+
+/* Do not publish a wrapped counter, even transiently: a writer could mistake
+ * it for a drained stripe. Counter exhaustion is a programming/resource
+ * limit, not a limit on registered threads. */
+static inline void
+batch_rwlock_reader_inc(volatile uint64 *counter)
+{
+   uint64 old = __atomic_load_n(counter, __ATOMIC_RELAXED);
+   do {
+      platform_assert(old < UINT64_MAX, "batch reader counter overflow");
+   } while (!__atomic_compare_exchange_n(
+      counter, &old, old + 1, FALSE, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED));
+}
+
+static inline void
+batch_rwlock_reader_dec(volatile uint64 *counter)
+{
+   debug_only uint64 old = __atomic_fetch_sub(counter, 1, __ATOMIC_SEQ_CST);
+   debug_assert(old > 0, "batch reader counter underflow");
+}
+
 void
 batch_rwlock_init(batch_rwlock *lock)
 {
@@ -56,7 +82,7 @@ batch_rwlock_lock(batch_rwlock *lock, uint64 lock_idx)
    debug_assert(!was_locked,
                 "batch_rwlock_lock: Attempt to lock a locked page.\n");
 
-   for (uint64 i = 0; i < MAX_THREADS; i++) {
+   for (uint64 i = 0; i < BATCH_RWLOCK_READER_STRIPES; i++) {
       yield_waiter waiter = BATCH_RWLOCK_WAITER;
       while (__atomic_load_n(&lock->read_counter[i][lock_idx], __ATOMIC_SEQ_CST)
              != 0)
@@ -95,15 +121,13 @@ batch_rwlock_full_unlock(batch_rwlock *lock, uint64 lock_idx)
 bool32
 batch_rwlock_try_claim(batch_rwlock *lock, uint64 lock_idx)
 {
-   threadid tid = platform_get_tid();
+   uint64 stripe = batch_rwlock_reader_stripe();
    debug_assert(
-      __atomic_load_n(&lock->read_counter[tid][lock_idx], __ATOMIC_SEQ_CST));
+      __atomic_load_n(&lock->read_counter[stripe][lock_idx], __ATOMIC_SEQ_CST));
    if (__sync_lock_test_and_set(&lock->write_lock[lock_idx].claim, 1)) {
       return FALSE;
    }
-   debug_only uint8 old_counter =
-      __sync_fetch_and_sub(&lock->read_counter[tid][lock_idx], 1);
-   debug_assert(0 < old_counter);
+   batch_rwlock_reader_dec(&lock->read_counter[stripe][lock_idx]);
    return TRUE;
 }
 
@@ -121,8 +145,8 @@ batch_rwlock_claim_loop(batch_rwlock *lock, uint64 lock_idx)
 void
 batch_rwlock_unclaim(batch_rwlock *lock, uint64 lock_idx)
 {
-   threadid tid = platform_get_tid();
-   __sync_fetch_and_add(&lock->read_counter[tid][lock_idx], 1);
+   uint64 stripe = batch_rwlock_reader_stripe();
+   batch_rwlock_reader_inc(&lock->read_counter[stripe][lock_idx]);
    __sync_lock_release(&lock->write_lock[lock_idx].claim);
 }
 
@@ -148,20 +172,23 @@ void
 batch_rwlock_get(batch_rwlock *lock, uint64 lock_idx)
 {
    might_yield();
-   threadid tid = platform_get_tid();
+   uint64 stripe = batch_rwlock_reader_stripe();
    while (1) {
       if (__atomic_load_n(&lock->write_lock[lock_idx].lock, __ATOMIC_SEQ_CST)) {
          batch_rwlock_wait_for_writer(lock, lock_idx);
       }
-      debug_only uint8 old_counter =
-         __sync_fetch_and_add(&lock->read_counter[tid][lock_idx], 1);
-      debug_assert(old_counter == 0);
+      batch_rwlock_reader_inc(&lock->read_counter[stripe][lock_idx]);
+#if SPLINTER_DEBUG
+      if (lock->after_read_increment != NULL) {
+         lock->after_read_increment(
+            lock, lock_idx, lock->after_read_increment_arg);
+      }
+#endif
       if (!__atomic_load_n(&lock->write_lock[lock_idx].lock, __ATOMIC_SEQ_CST))
       {
          return;
       }
-      old_counter = __sync_fetch_and_sub(&lock->read_counter[tid][lock_idx], 1);
-      debug_assert(old_counter == 1);
+      batch_rwlock_reader_dec(&lock->read_counter[stripe][lock_idx]);
    }
    platform_assert(0);
 }
@@ -169,8 +196,6 @@ batch_rwlock_get(batch_rwlock *lock, uint64 lock_idx)
 void
 batch_rwlock_unget(batch_rwlock *lock, uint64 lock_idx)
 {
-   threadid         tid = platform_get_tid();
-   debug_only uint8 old_counter =
-      __sync_fetch_and_sub(&lock->read_counter[tid][lock_idx], 1);
-   debug_assert(old_counter == 1);
+   uint64 stripe = batch_rwlock_reader_stripe();
+   batch_rwlock_reader_dec(&lock->read_counter[stripe][lock_idx]);
 }

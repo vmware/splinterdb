@@ -54,7 +54,7 @@ typedef struct async_io_state   async_io_state;
 
 typedef struct history_record {
    uint32 status;
-   int    refcount;
+   uint64 refcount;
    void  *backtrace[NUM_HISTORY_RECORDS];
 } history_record;
 #endif // RECORD_ACQUISITION_STACKS
@@ -172,9 +172,9 @@ struct clockcache {
 
    // Distributed locks (the write bit is in the status uint32 of the entry)
    buffer_handle    rc_bh;
-   volatile uint16 *refcount;
+   volatile uint64 *refcount;
    buffer_handle    pincount_bh;
-   volatile uint8  *pincount; // Convenience pointer for pincount_bh
+   volatile uint64 *pincount; // Convenience pointer for pincount_bh
 
    // Clock hands and related metadata
    volatile uint32   evict_hand;
@@ -207,9 +207,8 @@ struct clockcache {
    cache_stats stats[MAX_THREADS];
 };
 
-_Static_assert(MAX_READ_REFCOUNT
-                  < 1ULL << (8 * sizeof(((clockcache *)NULL)->refcount[0])),
-               "MAX_READ_REFCOUNT too large");
+_Static_assert(sizeof(((clockcache *)NULL)->refcount[0]) == sizeof(uint64),
+               "Reader stripes must have 64-bit counts");
 
 /*
  *-----------------------------------------------------------------------------
