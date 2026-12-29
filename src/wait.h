@@ -61,8 +61,8 @@ typedef struct io_handle   io_handle;
 typedef struct task_system task_system;
 
 /*
- * Checking the rules costs a few thread-local updates per lock, so only debug
- * builds do it.
+ * Checking the rules updates per-thread counts at every lock and unlock, so
+ * only debug builds do it.
  */
 #if SPLINTER_DEBUG || PLATFORM_COOP_SIM
 #   define WAIT_CHECKS 1

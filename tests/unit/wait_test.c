@@ -352,6 +352,31 @@ CTEST2(wait, test_checks_reject_unmatched_release)
    ASSERT_TRUE(aborts(release_what_was_not_acquired, NULL));
 }
 
+static void
+help_while_holding_nothing(void *arg)
+{
+   might_help();
+}
+
+static void
+hold_a_claim_while_another_thread_helps(void *arg)
+{
+   wait_note_acquired(WAIT_RESOURCE_PAGE_CLAIM);
+   platform_thread thread;
+   platform_status rc = platform_thread_create(
+      &thread, FALSE, help_while_holding_nothing, NULL, platform_get_heap_id());
+   platform_assert_status_ok(rc);
+   rc = platform_thread_join(&thread);
+   platform_assert_status_ok(rc);
+   wait_note_released(WAIT_RESOURCE_PAGE_CLAIM);
+}
+
+CTEST2(wait, test_checks_count_each_thread_separately)
+{
+   (void)data;
+   ASSERT_FALSE(aborts(hold_a_claim_while_another_thread_helps, NULL));
+}
+
 #endif // WAIT_CHECKS
 
 #if PLATFORM_COOP_SIM
