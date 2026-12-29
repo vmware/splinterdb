@@ -13,13 +13,12 @@
 #include "wait.h"
 #include "platform_io.h"
 #include "platform_threads.h"
+#include "poison.h"
 
 /* Look at the condition again after each completion. */
 #define WAIT_MAX_IO_EVENTS (1)
 
 #if WAIT_CHECKS
-
-static __thread uint64 wait_held[NUM_WAIT_RESOURCES];
 
 static const char *wait_resource_name[NUM_WAIT_RESOURCES] = {
    [WAIT_RESOURCE_SPIN_LOCK]   = "a spin lock",
@@ -47,12 +46,14 @@ static const uint64 wait_num_forbidden[] = {
 void
 wait_note_acquired(wait_resource resource)
 {
+   uint64 *wait_held = platform_get_wait_held();
    wait_held[resource]++;
 }
 
 IMPLEMENTS_LOCK void
 wait_note_released(wait_resource resource)
 {
+   uint64 *wait_held = platform_get_wait_held();
    platform_assert(wait_held[resource] != 0,
                    "thread %lu releases %s which it did not acquire",
                    platform_get_tid(),
@@ -63,6 +64,7 @@ wait_note_released(wait_resource resource)
 void
 wait_assert_allowed(wait_level level, const char *func, int line)
 {
+   uint64 *wait_held = platform_get_wait_held();
    for (wait_resource r = 0; r < wait_num_forbidden[level]; r++) {
       platform_assert(wait_held[r] == 0,
                       "%s():%d may %s, which is not allowed inside %s "

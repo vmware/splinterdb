@@ -11,6 +11,18 @@
 
 __thread threadid xxxtid = INVALID_TID;
 
+#if WAIT_CHECKS
+
+static __thread uint64 wait_held[NUM_WAIT_RESOURCES];
+
+uint64 *
+platform_get_wait_held(void)
+{
+   return wait_held;
+}
+
+#endif // WAIT_CHECKS
+
 // xxxpid is valid iff ospid == getpid()
 threadid xxxpid;
 pid_t    ospid;

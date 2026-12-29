@@ -162,8 +162,7 @@ thread, and aborts.
 The simulation does not make runs repeatable, because I/O completes in real
 time. Processes which share a cache run in parallel with each other.
 
-CI runs the `coop_sim_*` groups of [test.sh](../test.sh), each as its own job. To
-run one of them:
+CI runs the `coop_sim_*` groups of [test.sh](../test.sh). To run one of them:
 
     $ BUILD_MODE=debug BUILD_COOP_SIM=1 TESTS_FUNCTION=coop_sim_unit_tests make run-tests
 
@@ -181,6 +180,9 @@ The platform must provide:
 - `io_cleanup()`, which yields if it finds nothing to do.
 - Mutexes, condition variables, and thread joins which let other threads run
   while they block.
+- In debug builds, `platform_get_wait_held()`, which returns the calling
+  thread's counts of what it holds. If several threads share an OS thread, each
+  needs counts of its own, so a thread-local variable is not enough.
 
 The library does not yield while it holds a platform spin lock, or inside an I/O
 completion callback.

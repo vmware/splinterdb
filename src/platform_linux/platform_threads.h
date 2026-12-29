@@ -48,6 +48,15 @@ platform_ensure_thread_registered()
    return platform_register_thread() == 0 ? STATUS_OK : STATUS_BUSY;
 }
 
+/*
+ * Returns the calling thread's counts of what it holds, which wait.c uses to
+ * check waits. There are NUM_WAIT_RESOURCES of them, all zero when the thread
+ * starts. Unregistered threads use them too. If several threads share an OS
+ * thread, each needs counts of its own. Only needed if WAIT_CHECKS is set.
+ */
+uint64 *
+platform_get_wait_held(void);
+
 /* This is not part of the platform API.  It is used internally to this platform
  * implementation. Specifically, it is used in laio.c. */
 static inline threadid
