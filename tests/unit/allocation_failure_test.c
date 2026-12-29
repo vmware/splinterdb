@@ -56,6 +56,9 @@
 #define MAX_CHILDREN 32
 #define MAX_REPORTS  20
 
+// A memtable flush gives up when it has run out of memory this many times.
+#define NUM_FLUSH_ATTEMPTS 11
+
 // A run takes about a second. If it takes this long, it hangs.
 #define RUN_TIMEOUT_SECONDS 300
 
@@ -110,13 +113,20 @@ read_failed(int rc)
 }
 
 /*
- * Checks the result of an operation which changes the database. Some failures,
- * like that of a memtable flush, make all later ones fail as well.
+ * Checks the result of an operation which changes the database. One failed
+ * allocation can make only one of them fail, unless there are so many that a
+ * memtable flush gives up. Then all later updates fail.
  */
 static void
 check_write_status(int rc)
 {
-   platform_assert(rc == 0 || num_failed_allocations() != 0,
+   static uint64 num_failed_writes = 0;
+   if (rc == 0) {
+      return;
+   }
+   num_failed_writes++;
+   platform_assert(num_failed_writes <= num_failed_allocations()
+                      || NUM_FLUSH_ATTEMPTS <= num_failed_allocations(),
                    "failed without a reason: %s",
                    strerror(rc));
 }

@@ -3532,11 +3532,11 @@ shard_log_page_alloc_fault_uninstall(shard_log_page_alloc_fault *fault)
    fault->saved_ops = NULL;
 }
 
+/* Makes every allocation of a trunk page fail. */
 typedef struct checkpoint_trunk_alloc_fault {
    cache           *cc;
    const cache_ops *saved_ops;
    cache_ops        fault_ops;
-   bool32           fail_next_trunk_page;
    uint64           failures;
 } checkpoint_trunk_alloc_fault;
 
@@ -3552,10 +3552,7 @@ checkpoint_test_trunk_page_alloc(cache       *cc,
       __atomic_load_n(&active_checkpoint_trunk_alloc_fault, __ATOMIC_ACQUIRE);
    platform_assert(fault != NULL && fault->cc == cc);
 
-   if (type == PAGE_TYPE_TRUNK
-       && __atomic_exchange_n(
-          &fault->fail_next_trunk_page, FALSE, __ATOMIC_ACQ_REL))
-   {
+   if (type == PAGE_TYPE_TRUNK) {
       __atomic_fetch_add(&fault->failures, 1, __ATOMIC_RELAXED);
       return NULL;
    }
@@ -3574,7 +3571,6 @@ checkpoint_trunk_alloc_fault_install(checkpoint_trunk_alloc_fault *fault,
    fault->saved_ops            = cc->ops;
    fault->fault_ops            = *cc->ops;
    fault->fault_ops.page_alloc = checkpoint_test_trunk_page_alloc;
-   fault->fail_next_trunk_page = TRUE;
    __atomic_store_n(
       &active_checkpoint_trunk_alloc_fault, fault, __ATOMIC_RELEASE);
    cc->ops = &fault->fault_ops;
@@ -3898,6 +3894,94 @@ CTEST2(splinter, test_durable_barrier_without_log_publishes_root)
    core_destroy(&spl);
 }
 
+static const allocator_ops *flush_test_saved_ops;
+static page_type            flush_test_failing_type;
+static uint64               flush_test_failures_left;
+
+static platform_status
+flush_test_fail_allocation(allocator *al, uint64 *addr, page_type type)
+{
+   if (type == flush_test_failing_type && flush_test_failures_left != 0) {
+      flush_test_failures_left--;
+      return STATUS_NO_SPACE;
+   }
+   return flush_test_saved_ops->alloc(al, addr, type);
+}
+
+/*
+ * A memtable flush must survive a short shortage in any of its steps. It packs
+ * the memtable into a branch, adds the branch to the trunk, and creates a new
+ * memtable. Each of these allocates extents of another type.
+ */
+CTEST2(splinter, test_flush_survives_short_shortage)
+{
+   static const page_type types[] = {
+      PAGE_TYPE_BRANCH, PAGE_TYPE_TRUNK, PAGE_TYPE_MEMTABLE};
+   allocator      *al  = (allocator *)&data->al;
+   core_config    *cfg = &data->system_cfg->splinter_cfg;
+   core_handle     spl;
+   platform_status rc = core_mkfs(&spl,
+                                  cfg,
+                                  al,
+                                  (cache *)data->clock_cache,
+                                  data->io,
+                                  &data->tasks,
+                                  test_generate_allocator_root_id(),
+                                  data->hid);
+   ASSERT_TRUE(SUCCESS(rc));
+
+   DECLARE_AUTO_KEY_BUFFER(keybuf, data->hid);
+   merge_accumulator msg;
+   merge_accumulator_init(&msg, data->hid);
+   for (uint64 i = 0; i < ARRAY_SIZE(types); i++) {
+      test_key(&keybuf, TEST_RANDOM, i, 0, 0, data->workload_cfg->key_size, 0);
+      generate_test_message(&data->gen, i, &msg);
+      rc = core_insert(&spl,
+                       key_buffer_key(&keybuf),
+                       merge_accumulator_to_message(&msg),
+                       NULL);
+      ASSERT_TRUE(SUCCESS(rc));
+
+      flush_test_saved_ops       = al->ops;
+      flush_test_failing_type    = types[i];
+      flush_test_failures_left   = 3;
+      allocator_ops fault_ops    = *al->ops;
+      fault_ops.alloc            = flush_test_fail_allocation;
+      al->ops                    = &fault_ops;
+      uint64          generation = 0;
+      platform_status rotation_rc =
+         memtable_force_rotation(&spl.mt_ctxt, &generation);
+      platform_status quiesce_rc = task_perform_until_quiescent(spl.ts);
+      al->ops                    = flush_test_saved_ops;
+
+      ASSERT_TRUE(SUCCESS(rotation_rc));
+      ASSERT_TRUE(SUCCESS(quiesce_rc));
+      ASSERT_EQUAL(0, flush_test_failures_left);
+      ASSERT_EQUAL(generation, memtable_generation_retired(&spl.mt_ctxt));
+      memtable *mt =
+         &spl.mt_ctxt.mt[generation % spl.mt_ctxt.cfg.max_memtables];
+      ASSERT_EQUAL(MEMTABLE_STATE_READY, memtable_get_state(mt));
+   }
+
+   lookup_result result;
+   lookup_result_init(&result, cfg->data_cfg, SPLINTERDB_LOOKUP_VALUE, 0, NULL);
+   for (uint64 i = 0; i < ARRAY_SIZE(types); i++) {
+      test_key(&keybuf, TEST_RANDOM, i, 0, 0, data->workload_cfg->key_size, 0);
+      rc = core_lookup(&spl, key_buffer_key(&keybuf), &result);
+      ASSERT_TRUE(SUCCESS(rc));
+      verify_tuple(
+         &spl,
+         &data->gen,
+         i,
+         key_buffer_key(&keybuf),
+         merge_accumulator_to_message(lookup_result_accumulator(&result)),
+         TRUE);
+   }
+   lookup_result_deinit(&result);
+   merge_accumulator_deinit(&msg);
+   core_destroy(&spl);
+}
+
 /* A terminal incorporation failure makes the checkpoint target unreachable.
  * The synchronous barrier must return that error instead of polling the
  * retired-generation frontier forever. */
@@ -3937,7 +4021,8 @@ CTEST2(splinter, test_checkpoint_reports_terminal_incorporation_failure)
 
    ASSERT_TRUE(SUCCESS(rotation_rc));
    ASSERT_TRUE(SUCCESS(failure_quiesce_rc));
-   ASSERT_EQUAL(1, __atomic_load_n(&fault.failures, __ATOMIC_RELAXED));
+   /* The flush has tried more than once. */
+   ASSERT_TRUE(1 < __atomic_load_n(&fault.failures, __ATOMIC_RELAXED));
 
    memtable *failed = &spl.mt_ctxt.mt[target % spl.mt_ctxt.cfg.max_memtables];
    ASSERT_EQUAL(target, failed->generation);

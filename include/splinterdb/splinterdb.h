@@ -458,6 +458,10 @@ splinterdb_lookup(splinterdb               *kvs,   // IN
 // necessarily durable. Use splinterdb_durable_barrier() to establish crash
 // durability for a prefix of updates.
 //
+// If memory or disk space is short for more than about a second while
+// SplinterDB flushes a memtable, the flush fails for good. Later updates then
+// fail until the database is closed and opened again.
+//
 // Operations requested with old_result may return EAGAIN if memtable rotations
 // outrun the bounded old-value catch-up, or if a skipped memtable is
 // incorporated before catch-up can increment its reference count. In that
