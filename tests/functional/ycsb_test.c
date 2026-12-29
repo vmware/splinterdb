@@ -1157,7 +1157,7 @@ ycsb_test(int argc, char *argv[])
    int                    args_consumed;
    test_message_generator gen;
 
-   platform_register_thread();
+   platform_assert(platform_register_thread() == 0);
 
    uint64 log_size_bytes, memory_bytes;
    rc = load_ycsb_logs(argc,

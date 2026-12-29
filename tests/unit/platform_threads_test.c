@@ -157,7 +157,7 @@ CTEST_DATA(platform_threads){};
 
 CTEST_SETUP(platform_threads)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
 }
 
 CTEST_TEARDOWN(platform_threads)

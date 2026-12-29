@@ -45,7 +45,7 @@ CTEST_DATA(writeback_set)
 
 CTEST_SETUP(writeback_set)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    config_set_defaults(&data->master_cfg);
    data->master_cfg.cache_capacity = MiB_TO_B(64);
    data->data_cfg                  = test_data_config;

@@ -101,7 +101,7 @@ CTEST_DATA(large_inserts_stress)
 // Optional setup function for suite, called before every test in suite
 CTEST_SETUP(large_inserts_stress)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    // First, register that main() is being run as a parent process
    data->am_parent = TRUE;
    data->this_pid  = platform_get_os_pid();
@@ -161,7 +161,7 @@ CTEST_TEARDOWN(large_inserts_stress)
 {
    // Only parent process should tear down Splinter.
    if (data->am_parent) {
-      splinterdb_close(&data->kvsb, FALSE);
+      ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
       platform_heap_destroy(&data->hid);
    }
    platform_deregister_thread();
@@ -343,7 +343,7 @@ CTEST2(large_inserts_stress, test_seq_key_seq_values_inserts_forked)
       }
    }
    if (pid == 0) {
-      platform_register_thread();
+      platform_assert(platform_register_thread() == 0);
       // Record in global data that we are now running as a child.
       data->am_parent = FALSE;
       data->this_pid  = platform_get_os_pid();

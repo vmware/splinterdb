@@ -94,7 +94,7 @@ static const iterator_ops merge_test_ops = {
 static void
 check_direction_change(bool32 forwards, int failing_child)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    data_config cfg;
    default_data_config_init(&cfg);
    merge_test_iterator children[] = {
@@ -162,7 +162,7 @@ merge_test_fail_finalize(const data_config *cfg,
 
 CTEST(merge, failed_direction_change_preserves_iterator_ownership)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    data_config cfg;
    default_data_config_init(&cfg);
    cfg.merge_tuples_final = merge_test_fail_finalize;
@@ -192,7 +192,7 @@ CTEST(merge, failed_direction_change_preserves_iterator_ownership)
 
 CTEST(merge, failed_creation_cleans_up)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    data_config cfg;
    default_data_config_init(&cfg);
    cfg.merge_tuples_final    = merge_test_fail_finalize;
@@ -213,7 +213,7 @@ CTEST(merge, failed_creation_cleans_up)
 
 CTEST(merge, maximum_arity_is_accepted)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    data_config cfg;
    default_data_config_init(&cfg);
    merge_test_iterator empty = {
@@ -311,7 +311,7 @@ merge_test_check_curr(merge_iterator *merge,
  */
 CTEST(merge, direction_change_clears_stale_equal_key_flag)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    data_config cfg;
    default_data_config_init(&cfg);
    // Moving forward to "c" leaves the third child (at "d") flagged as equal to
@@ -355,7 +355,7 @@ CTEST(merge, direction_change_clears_stale_equal_key_flag)
  */
 CTEST(merge, direction_change_at_duplicate_key_moves_to_adjacent_key)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    data_config cfg;
    default_data_config_init(&cfg);
    cfg.merge_tuples               = merge_test_concat_updates;
@@ -405,7 +405,7 @@ CTEST(merge, direction_change_at_duplicate_key_moves_to_adjacent_key)
  */
 CTEST(merge, random_direction_changes_match_merged_sequence)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    data_config cfg;
    default_data_config_init(&cfg);
    cfg.merge_tuples       = merge_test_concat_updates;
@@ -498,7 +498,7 @@ merge_test_keep_one_key(void *context, key tuple_key)
 
 CTEST(merge, filtering_does_not_eagerly_drain_nonmatching_sources)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    data_config cfg;
    default_data_config_init(&cfg);
    // Every update belongs to a rejected key. No finalizer may see it.
@@ -554,7 +554,7 @@ merge_test_keep_edges(void *context, key tuple_key)
 
 CTEST(merge, filtering_propagates_errors_while_skipping_rejected_keys)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    data_config cfg;
    default_data_config_init(&cfg);
    for (bool32 forwards = FALSE; forwards <= TRUE; forwards++) {

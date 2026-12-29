@@ -21,7 +21,7 @@ CTEST_DATA(notification)
 
 CTEST_SETUP(notification)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    bool use_shmem     = config_parse_use_shmem(Ctest_argc, (char **)Ctest_argv);
    platform_status rc = platform_heap_create(
       platform_get_module_id(), 1 * Mega, use_shmem, &data->hid);
