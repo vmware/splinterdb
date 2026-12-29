@@ -329,6 +329,53 @@ function coop_sim_stress_tests() {
     COOP_SIM_SEED=135 run unit/large_inserts_stress_test --num-inserts 1000000 --num-normal-bg-threads 4 --num-memtable-bg-threads 3
 }
 
+# The tsan_* groups need a build with BUILD_TSAN=1, which reports data races but
+# is about 10 times slower. So they are small, and mostly use several threads.
+# See docs/testing.md. They are not in all_tests.
+function check_tsan_build()
+{
+    if [[ "$BINDIR" != *-tsan* ]]; then
+        echo "FAILED: ${FUNCNAME[1]} needs a build with BUILD_TSAN=1"
+        exit 1
+    fi
+    # Remember enough to show the stacks of both threads, or of both locks.
+    export TSAN_OPTIONS=${TSAN_OPTIONS:-history_size=5 second_deadlock_stack=1}
+}
+
+function tsan_unit_tests() {
+    check_tsan_build
+    run unit_test
+}
+
+function tsan_module_tests() {
+    check_tsan_build
+    run driver_test cache_test --seed 135
+    run driver_test cache_test --async
+    run driver_test btree_test --seed 135
+    run driver_test filter_test --seed 135
+    run driver_test log_test --seed 135
+    run driver_test log_test --crash
+    run driver_test io_apis_test
+}
+
+function tsan_splinter_tests() {
+    check_tsan_build
+    run_checkpointed driver_test splinter_test --functionality 200000 100             --seed 135 --log $CHECKPOINT_OFTEN --stats --num-normal-bg-threads 4 --num-memtable-bg-threads 2
+    run_checkpointed driver_test splinter_test --functionality 200000 100 --use-shmem --seed 135 --log $CHECKPOINT_OFTEN --stats --num-normal-bg-threads 4 --num-memtable-bg-threads 2
+
+    # A small cache, so that threads wait for free pages and for I/O.
+    run_checkpointed driver_test splinter_test --perf          --max-async-inflight  0 --num-insert-threads 4 --num-lookup-threads 4 --num-range-lookup-threads 4 --num-inserts 300000 --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats --num-normal-bg-threads 2 --num-memtable-bg-threads 2
+    run_checkpointed driver_test splinter_test --parallel-perf --max-async-inflight 10 --num-pthreads 8 --tree-size-mib 128                              --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats --num-normal-bg-threads 4 --num-memtable-bg-threads 2
+    run_checkpointed driver_test splinter_test --parallel-perf --max-async-inflight  0 --num-pthreads 8 --lookup-positive-percent 10 --tree-size-mib 128 --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats
+    run_checkpointed driver_test splinter_test --delete        --tree-size-mib 128 --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats
+    run_checkpointed driver_test splinter_test --periodic      --tree-size-mib 32 --cache-capacity-mib 192 --log $CHECKPOINT_OFTEN --stats
+}
+
+function tsan_stress_tests() {
+    check_tsan_build
+    run unit/large_inserts_stress_test --num-inserts 1000000 --num-normal-bg-threads 4 --num-memtable-bg-threads 3
+}
+
 function all_tests() {
     cache_tests_1
     cache_tests_2

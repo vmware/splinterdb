@@ -400,7 +400,7 @@ advance_base(test_splinter_thread_params  *params,
    } else {
       /* lookup */
       uint64 random_base;
-      uint64 local_curr_op = *curr_op;
+      uint64 local_curr_op = __atomic_load_n(curr_op, __ATOMIC_RELAXED);
       // pick an random number to determine
       // if positive or negative lookup
       // [0, lookup_positive_pct) is positive lookup

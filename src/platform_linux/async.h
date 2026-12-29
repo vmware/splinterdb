@@ -267,10 +267,18 @@ typedef struct async_waiter {
 } async_waiter;
 
 struct async_wait_queue {
-   volatile uint64        lock;
+   volatile uint64 lock;
+   // The lock protects these, but async_wait_queue_is_idle() reads head without
+   // it.
    volatile async_waiter *head;
    async_waiter          *tail;
 };
+
+static inline void
+async_wait_queue_set_head(async_wait_queue *q, volatile async_waiter *head)
+{
+   __atomic_store_n(&q->head, head, __ATOMIC_RELAXED);
+}
 
 static inline void
 async_waiter_init(async_waiter *waiter)
@@ -343,7 +351,7 @@ async_wait_queue_append(async_wait_queue *q,
    waiter->magic        = ASYNC_WAITER_MAGIC_QUEUED;
 
    if (q->head == NULL) {
-      q->head = waiter;
+      async_wait_queue_set_head(q, waiter);
    } else {
       q->tail->next = waiter;
    }
@@ -405,7 +413,7 @@ async_wait_queue_release_one(async_wait_queue *q)
    waiter = q->head;
    if (waiter) {
       async_waiter_assert_queued(q, (async_waiter *)waiter);
-      q->head = waiter->next;
+      async_wait_queue_set_head(q, waiter->next);
       if (q->head == NULL) {
          q->tail = NULL;
       }
@@ -431,8 +439,8 @@ async_wait_queue_release_all(async_wait_queue *q)
    }
 
    async_wait_queue_lock(q);
-   waiter  = q->head;
-   q->head = NULL;
+   waiter = q->head;
+   async_wait_queue_set_head(q, NULL);
    q->tail = NULL;
    async_wait_queue_unlock(q);
 
@@ -475,11 +483,12 @@ async_wait_queue_release_all(async_wait_queue *q)
 #define async_call(func, statep) (((func)(statep)) == ASYNC_STATUS_DONE)
 #define async_result(statep)     ((statep)->__async_result)
 
+/* This may run on another thread than the one which waits. */
 static inline void
 async_call_sync_callback_function(void *arg)
 {
    int *ready = (int *)arg;
-   *ready     = TRUE;
+   __atomic_store_n(ready, TRUE, __ATOMIC_RELEASE);
 }
 
 /* Call an async function and wait for it to finish. <wait> is code to be
@@ -493,7 +502,7 @@ async_call_sync_callback_function(void *arg)
                                  async_call_sync_callback_function,            \
                               &__async_ready);                                 \
       while (!async_call(async_func, &__async_state)) {                        \
-         while (!__async_ready) {                                              \
+         while (!__atomic_load_n(&__async_ready, __ATOMIC_ACQUIRE)) {          \
             wait;                                                              \
          }                                                                     \
          __async_ready = FALSE;                                                \

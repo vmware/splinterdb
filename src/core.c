@@ -810,7 +810,10 @@ core_checkpoint_advance(core_handle *spl, core_checkpoint_result *result)
    platform_mutex_unlock(&spl->checkpoint_state_lock);
 
    if (SUCCESS(rc) && spl->cfg.use_stats) {
-      spl->stats[platform_get_tid()].checkpoints_completed++;
+      // Another thread may be printing the statistics.
+      __atomic_fetch_add(&spl->stats[platform_get_tid()].checkpoints_completed,
+                         1,
+                         __ATOMIC_RELAXED);
    }
 
 out:
@@ -4925,7 +4928,7 @@ core_print_insertion_stats(platform_log_handle *log_handle, core_handle *spl)
             spl->stats[thr_i].memtable_flush_time_max_ns;
       }
       global->memtable_flush_root_full    += spl->stats[thr_i].memtable_flush_root_full;
-      global->checkpoints_completed       += spl->stats[thr_i].checkpoints_completed;
+      global->checkpoints_completed       += __atomic_load_n(&spl->stats[thr_i].checkpoints_completed, __ATOMIC_RELAXED);
    }
 
    platform_log(log_handle, "Overall Statistics\n");

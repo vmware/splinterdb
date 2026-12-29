@@ -358,11 +358,14 @@ task_enqueue(task_system *ts,
 MIGHT_HELP static platform_status
 task_group_perform_one(task_group *group, uint64 queue_scale_percent)
 {
+   // We do not hold the lock, so this may be changing.
+   uint64 waiting_tasks =
+      __atomic_load_n(&group->current_waiting_tasks, __ATOMIC_RELAXED);
+
    /* We do the queue size comparison in this round-about way to avoid
       integer overflow. */
    if (queue_scale_percent
-       && 100 * group->current_waiting_tasks / queue_scale_percent
-             < group->bg.num_threads)
+       && 100 * waiting_tasks / queue_scale_percent < group->bg.num_threads)
    {
       return STATUS_TIMEDOUT;
    }
@@ -433,7 +436,9 @@ task_system_is_quiescent(task_system *ts)
 
    bool32 result = TRUE;
    for (task_type tt = TASK_TYPE_FIRST; tt < NUM_TASK_TYPES; tt++) {
-      if (ts->group[tt].current_executing_tasks
+      // Threads decrement current_executing_tasks without the lock.
+      if (__atomic_load_n(&ts->group[tt].current_executing_tasks,
+                          __ATOMIC_ACQUIRE)
           || ts->group[tt].current_waiting_tasks)
       {
          result = FALSE;
@@ -643,8 +648,9 @@ task_group_print_stats(task_group *group, task_type type)
                         global.total_bg_task_executions);
    platform_default_log("| total fg tasks run      : %10lu\n",
                         global.total_fg_task_executions);
-   platform_default_log("| current waiting tasks : %lu\n",
-                        group->current_waiting_tasks);
+   platform_default_log(
+      "| current waiting tasks : %lu\n",
+      __atomic_load_n(&group->current_waiting_tasks, __ATOMIC_RELAXED));
    platform_default_log("| max outstanding tasks : %lu\n",
                         global.max_outstanding_tasks);
    platform_default_log("\n");

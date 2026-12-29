@@ -1719,10 +1719,18 @@ exit:
 
 #define READER_BATCH_SIZE 32
 
+typedef enum { waiting_on_io, ready_to_continue, done } cache_test_async_status;
+
 typedef struct {
    page_get_async_state_buffer buffer;
-   enum { waiting_on_io, ready_to_continue, done } status;
+   cache_test_async_status     status; // Another thread may run the callback
 } cache_test_async_ctxt;
+
+static cache_test_async_status
+test_async_status(cache_test_async_ctxt *ctxt)
+{
+   return __atomic_load_n(&ctxt->status, __ATOMIC_ACQUIRE);
+}
 
 typedef struct {
    cache                *cc;                      // IN
@@ -1745,7 +1753,7 @@ void
 test_async_callback(void *ctxt)
 {
    cache_test_async_ctxt *test_ctxt = (cache_test_async_ctxt *)ctxt;
-   test_ctxt->status                = ready_to_continue;
+   __atomic_store_n(&test_ctxt->status, ready_to_continue, __ATOMIC_RELEASE);
 }
 
 // Wait for one async lookup of a batch, if it is still in flight
@@ -1754,11 +1762,11 @@ test_wait_inflight_page(test_params *params, uint64 batch_start, uint64 j)
 {
    cache_test_async_ctxt *ctxt = &params->ctxt[j];
 
-   if (ctxt->status != done) {
-      while (ctxt->status != done) {
-         if (ctxt->status == waiting_on_io) {
+   if (test_async_status(ctxt) != done) {
+      while (test_async_status(ctxt) != done) {
+         if (test_async_status(ctxt) == waiting_on_io) {
             cache_cleanup(params->cc);
-         } else if (ctxt->status == ready_to_continue) {
+         } else if (test_async_status(ctxt) == ready_to_continue) {
             ctxt->status     = waiting_on_io;
             async_status res = cache_get_async(&ctxt->buffer);
             if (res == ASYNC_STATUS_DONE) {

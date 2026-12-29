@@ -26,12 +26,14 @@ jobs = yaml.safe_load(workflow)["jobs"]
 body = re.search(r"^function all_tests\(\) \{(.*?)^\}", script, re.M | re.S)
 all_tests = set(body[1].split())
 coop_sim_tests = set(re.findall(r"^function (coop_sim_\w+)", script, re.M))
+tsan_tests = set(re.findall(r"^function (tsan_\w+)", script, re.M))
 builds = {
     "release-tests": all_tests,
     "debug-tests": all_tests - RELEASE_ONLY,
     "asan-tests": all_tests - RELEASE_ONLY,
     "msan-tests": all_tests - RELEASE_ONLY,
     "coop-sim-tests": coop_sim_tests,
+    "tsan-tests": tsan_tests,
 }
 
 failed = False

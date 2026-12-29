@@ -564,5 +564,6 @@ platform_num_threads(void)
       return 0;
    }
 
-   return id_alloc->tid_allocator.num_threads;
+   return __atomic_load_n(&id_alloc->tid_allocator.num_threads,
+                          __ATOMIC_RELAXED);
 }

@@ -172,8 +172,18 @@ CTEST2(platform_threads, test_forked_child_pid_slots_are_reused)
    churn_forked_children(register_and_deregister_in_child);
 }
 
-CTEST2(platform_threads,
-       test_forked_child_auto_cleanup_reuses_tid_and_pid_slots)
+/*
+ * ThreadSanitizer adds a thread of its own to every process, so the child would
+ * not exit when its last thread does.
+ */
+#if PLATFORM_TSAN
+#   define CTEST2_WITHOUT_TSAN CTEST2_SKIP
+#else
+#   define CTEST2_WITHOUT_TSAN CTEST2
+#endif
+
+CTEST2_WITHOUT_TSAN(platform_threads,
+                    test_forked_child_auto_cleanup_reuses_tid_and_pid_slots)
 {
    (void)data;
 

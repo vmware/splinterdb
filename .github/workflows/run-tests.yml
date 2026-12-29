@@ -44,6 +44,14 @@ jobs:
         LD: clang-19
         BUILD_MODE: debug
         BUILD_MSAN: 1
+    - name: make all with TSan
+      if: ${{ !cancelled() }}
+      run: make all
+      env:
+        CC: clang-19
+        LD: clang-19
+        BUILD_MODE: debug
+        BUILD_TSAN: 1
 
   release-tests:
     strategy:
@@ -63,6 +71,7 @@ jobs:
       BUILD_MODE: ${{ matrix.build_mode }}
       BUILD_ASAN: ${{ endsWith(matrix.compiler_mode, 'asan') && 1 || 0 }}
       BUILD_MSAN: ${{ endsWith(matrix.compiler_mode, 'msan') && 1 || 0 }}
+      BUILD_TSAN: ${{ endsWith(matrix.compiler_mode, 'tsan') && 1 || 0 }}
       BUILD_COOP_SIM: ${{ endsWith(matrix.compiler_mode, 'coop-sim') && 1 || 0 }}
       TESTS_FUNCTION: ${{ matrix.tests }}
     steps: &test-steps
@@ -150,6 +159,21 @@ jobs:
     env: *test-env
     steps: *test-steps
 
+  # Smaller tests, mostly with several threads, which look for data races. See
+  # docs/testing.md.
+  tsan-tests:
+    strategy:
+      matrix:
+        compiler_mode: [clang-tsan]
+        build_mode: [release]
+        tests:
+        - tsan_module_tests tsan_splinter_tests tsan_stress_tests
+        - tsan_unit_tests
+    name: *job-name
+    runs-on: ubuntu-latest
+    env: *test-env
+    steps: *test-steps
+
   # Tests on the cooperative-scheduler simulation. See docs/waiting.md.
   coop-sim-tests:
     strategy:
@@ -165,7 +189,7 @@ jobs:
 
   all-tests-passed:
     name: All tests passed
-    needs: [quick-checks, release-tests, debug-tests, asan-tests, msan-tests, coop-sim-tests]
+    needs: [quick-checks, release-tests, debug-tests, asan-tests, msan-tests, tsan-tests, coop-sim-tests]
     # The main branch requires this job. Without always(), a failure above would
     # skip it, and GitHub accepts a skipped job as passed.
     if: always()
