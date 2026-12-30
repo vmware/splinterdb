@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import pathlib
+import socket
 import subprocess
 
 
@@ -37,6 +38,7 @@ def main():
         (out / "harness" / pathlib.Path(filename).name).write_bytes((source / filename).read_bytes())
     cf = ["-D_GNU_SOURCE", "-ggdb", "-Wall", "-pthread", "-Wfatal-errors", "-Werror", "-Wvla",
           "-DXXH_STATIC_LINKING_ONLY", "-fPIC", "-DSPLINTERDB_PLATFORM_DIR=platform_linux",
+          "-DPLATFORM_MEMORY_FAULT_INJECTION=0", "-DSPLINTERDB_UNMARKED_WAITS_ALLOWED",
           "-O3", "-ffast-math", "-flto", "-march=native"]
     versions = {}
     for version in ("baseline", "candidate"):
@@ -58,7 +60,8 @@ def main():
             "library_sha256": digest(library), "commands": commands,
             "binary_sha256": {name: digest(out / "bin" / (name + "-" + version)) for name in ("kvbench", "insert_benchmark", "verify_insert")},
         }
-    metadata = {"compiler": subprocess.check_output([args.cc, "--version"], text=True), "versions": versions,
+    metadata = {"machine": socket.gethostname(),
+                "compiler": subprocess.check_output([args.cc, "--version"], text=True), "versions": versions,
                 "harness_sha256": {p.name: digest(p) for p in (out / "harness").iterdir()},
                 "reporting_change": "Exact per-worker counts printed after elapsed time captured; timed workload unchanged."}
     (out / "build.json").write_text(json.dumps(metadata, indent=2) + "\n")

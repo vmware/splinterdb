@@ -51,9 +51,14 @@ def main():
             row["throughput_csv_sha256"] = hashlib.sha256(raw.read_bytes()).hexdigest()
         per_run.append(row)
         by_case.setdefault(row["case"], {}).setdefault(row["rep"], {})[row["version"]] = row
+    machines = {row["machine"] for row in per_run}
+    if len(machines) != 1:
+        raise RuntimeError(f"Expected runs from one machine, got {machines}")
+    machine = machines.pop()
     summary = {}
-    lines = ["# Striped reader-counter comparison", "",
-             "Positive throughput changes favor the candidate; positive latency changes mean slower operations.",
+    lines = [f"# Striped reader-counter comparison on {machine}", "",
+             "Positive throughput changes favor the candidate. Positive latency changes mean slower operations.",
+             "Cases marked control use the same baseline executable in both slots.",
              "Intervals are 95% Student-t intervals on paired log ratios, transformed back to percentages.",
              "These are per-case intervals without adjustment for multiple comparisons; three pairs are a screening result.", "",
              "| Workload | Pairs | Baseline ops/s | Candidate ops/s | Paired geomean change | 95% interval | Baseline p99 µs | Candidate p99 µs |",
@@ -69,11 +74,16 @@ def main():
         if not pairs:
             continue
         hashes = {p[v]["build_sha256"] for p in pairs for v in ("baseline", "candidate")}
+        settings = {json.dumps(row["workload"], sort_keys=True) for pair in pairs for row in pair.values()}
+        if len(settings) != 1:
+            raise RuntimeError(f"Mixed settings in {case}")
         if len(hashes) != 1:
             raise RuntimeError(f"Mixed builds in {case}: {hashes}")
         result = {"pairs": len(pairs), "throughput": paired(pairs, "ops_s"), "p99_us": paired(pairs, "p99_us"),
                   "p999_us": paired(pairs, "p999_us"), "max_us": paired(pairs, "max_us"),
                   "validation": [p[v]["verification"] for p in pairs for v in ("baseline", "candidate")]}
+        if "ops_per_cpu_s" in pairs[0]["baseline"]:
+            result["ops_per_cpu_s"] = paired(pairs, "ops_per_cpu_s")
         if "stalls" in pairs[0]["baseline"]:
             result["stalls"] = {}
             for v in ("baseline", "candidate"):
@@ -122,9 +132,9 @@ def main():
               "No equivalence or universal performance claim follows from a short campaign on one laptop.", ""]
     if incomplete:
         lines += ["Incomplete pairs excluded: " + json.dumps(incomplete), ""]
-    (args.out / "summary.json").write_text(json.dumps({"analysis_version": 2, "analysis_source_sha256": analysis_sources, "cases": summary, "per_run": per_run, "incomplete_pairs": incomplete}, indent=2) + "\n")
+    (args.out / "summary.json").write_text(json.dumps({"machine": machine, "analysis_version": 2, "analysis_source_sha256": analysis_sources, "cases": summary, "per_run": per_run, "incomplete_pairs": incomplete}, indent=2) + "\n")
     (args.out / "REPORT.md").write_text("\n".join(lines))
-    (args.out / "analysis.json").write_text(json.dumps({"analysis_version": 2, "generated_epoch": time.time(), "source_sha256": analysis_sources, "raw_run_count": len(per_run), "raw_inputs_preserved": True}, indent=2) + "\n")
+    (args.out / "analysis.json").write_text(json.dumps({"machine": machine, "analysis_version": 2, "generated_epoch": time.time(), "source_sha256": analysis_sources, "raw_run_count": len(per_run), "raw_inputs_preserved": True}, indent=2) + "\n")
     print(args.out / "REPORT.md")
 
 

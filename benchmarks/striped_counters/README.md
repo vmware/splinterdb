@@ -13,12 +13,15 @@ python3 benchmarks/striped_counters/build.py \
   --baseline /path/to/baseline --candidate /path/to/candidate --out /path/to/results
 ```
 
-All builds must honor the workspace shared machine locks. **Measurements must
+Keep both builds, fixture creation, measurements and validation on one reserved machine. **Measurements must
 run inside the coordinator's exclusive ownership of both benchmark.lock and
 machine.lock, after every active project/child has acknowledged its current
 request.** The runner does not arrange coordination itself; `--locks-held` is an
 explicit assertion by that coordinator, not evidence that locks were obtained.
-Archive the matching request/acknowledgements beside the results.
+Archive the matching request and acknowledgements with the results. On fox
+use the reservation helper and pass its `SPLINTERDB_WINDOW` as the reservation.
+Use separate output directories per machine and build. The report checks the
+recorded machine and workload settings before pairing runs.
 
 ```sh
 python3 benchmarks/striped_counters/run.py --out /path/to/results \
@@ -39,6 +42,15 @@ storage or sustainable-throughput characterization.
 adds repetitions 3 and 4 after an initial three-pair screen. Order alternates
 within pairs and across cases. Completed runs are reusable only for the same
 frozen build; unfinished images are deliberately retained for diagnosis.
+
+Use `--control` to run the baseline executable in both slots. The runner
+reports these cases separately with a `control-` prefix. Use `--insert-records N`
+in place of `--insert-seconds` to compare completion of a fixed number of
+inserts. Those cases have an `-nN` suffix. Time-limited runs must reach the
+timer, fixed-count runs must finish all records, and resident point runs must
+show no storage reads or swap activity in the timed phase. Each run records
+the machine, reservation, workload, sampled power and thermal state, and
+validation results. The controller verifies the binary hashes before starting.
 
 Insertion reopen verification samples 1027 lookups per worker, including the
 first/last expected key and first absent boundary, and validates values. Add
