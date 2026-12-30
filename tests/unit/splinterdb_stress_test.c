@@ -47,7 +47,7 @@ CTEST_DATA(splinterdb_stress)
 // Setup function for suite, called before every test in suite
 CTEST_SETUP(splinterdb_stress)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    data->cfg = (splinterdb_config){.filename = TEST_CONFIG_DEFAULT_IO_FILENAME,
                                    .cache_size = 1000 * Mega,
                                    .disk_size  = 9000 * Mega,
@@ -66,7 +66,7 @@ CTEST_SETUP(splinterdb_stress)
 // Optional teardown function for suite, called after every test in suite
 CTEST_TEARDOWN(splinterdb_stress)
 {
-   splinterdb_close(&data->kvsb, FALSE);
+   ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    platform_deregister_thread();
 }
 
@@ -349,7 +349,7 @@ naive_range_delete(splinterdb *kvsb, slice start_key, uint32 count)
    for (uint32 i = 0; i < num_found; i++) {
       slice key_to_delete =
          slice_create(TEST_KEY_SIZE, keys_to_delete + i * TEST_KEY_SIZE);
-      splinterdb_delete(kvsb, key_to_delete, NULL);
+      ASSERT_EQUAL(0, splinterdb_delete(kvsb, key_to_delete, NULL));
    }
 
    free(keys_to_delete);

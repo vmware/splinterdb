@@ -2966,7 +2966,7 @@ btree_test(int argc, char *argv[])
    btree_scan_perf_options scan_options;
    char                  **filtered_config_argv = NULL;
 
-   platform_register_thread();
+   platform_assert(platform_register_thread() == 0);
    btree_scan_perf_options_default(&scan_options);
 
    if (argc > 1 && strncmp(argv[1], "--perf", sizeof("--perf")) == 0) {

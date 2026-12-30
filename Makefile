@@ -79,6 +79,8 @@ LD = $(CC)
 CFLAGS += -D_GNU_SOURCE -ggdb -Wall -pthread -Wfatal-errors -Werror -Wvla
 CFLAGS += -DXXH_STATIC_LINKING_ONLY -fPIC
 CFLAGS += -DSPLINTERDB_PLATFORM_DIR=$(PLATFORM_DIR)
+# Ignoring an error from the public API does not compile, except in user code.
+CFLAGS += -DSPLINTERDB_WARN_UNUSED_RESULT
 
 # track git ref in the built library. We don't put this into CFLAGS
 # directly because it causes false-positives in our config tracking.

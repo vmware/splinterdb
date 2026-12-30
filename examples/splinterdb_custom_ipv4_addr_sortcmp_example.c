@@ -174,7 +174,13 @@ main()
    start_key = "100.101.102.103";
    do_iterate_from(spl_handle, start_key);
 
-   splinterdb_close(&spl_handle, FALSE);
+   rc = splinterdb_close(&spl_handle, FALSE);
+   if (rc) {
+      printf("Error shutting down SplinterDB instance, dbname '%s' (rc=%d).\n",
+             DB_FILE_NAME,
+             rc);
+      return rc;
+   }
    printf("Shutdown SplinterDB instance, dbname '%s'.\n\n", DB_FILE_NAME);
 
    return rc;

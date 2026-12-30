@@ -132,7 +132,7 @@ CTEST2(splinterdb_forked_child, test_data_structures_handles)
       platform_error_log("fork() of child process failed: pid=%d\n", pid);
       return;
    } else if (pid == 0) {
-      platform_register_thread();
+      platform_assert(platform_register_thread() == 0);
 
       // After registering w/Splinter, child process' tid will change. This
       // also checks that no earlier test case leaked a tid.
@@ -155,7 +155,7 @@ CTEST2(splinterdb_forked_child, test_data_structures_handles)
       // We would get assertions tripping from BTree iterator code here,
       // if the fix in platform_buffer_create_mmap() to use MAP_SHARED
       // was not in-place.
-      splinterdb_close(&spl_handle, FALSE);
+      ASSERT_EQUAL(0, splinterdb_close(&spl_handle, FALSE));
    } else {
       // Child should not attempt to run the rest of the tests
       child_exit(0);
@@ -206,7 +206,7 @@ CTEST2(splinterdb_forked_child, test_one_insert_then_close_bug)
       return;
    } else if (pid == 0) {
       // Perform some inserts through child process
-      platform_register_thread();
+      platform_assert(platform_register_thread() == 0);
 
       platform_default_log("OS-pid=%d, ThreadID=%lu: "
                            "Child execution started ...\n",
@@ -254,7 +254,7 @@ CTEST2(splinterdb_forked_child, test_one_insert_then_close_bug)
       // We would get assertions tripping from BTree iterator code here,
       // if the fix in platform_buffer_create_mmap() to use MAP_SHARED
       // was not in-place.
-      splinterdb_close(&spl_handle, FALSE);
+      ASSERT_EQUAL(0, splinterdb_close(&spl_handle, FALSE));
    } else {
       platform_deregister_thread();
       // child should not attempt to run the rest of the tests
@@ -325,7 +325,7 @@ CTEST2(splinterdb_forked_child,
       return;
    } else if (pid == 0) {
       // Perform some inserts through child process
-      platform_register_thread();
+      platform_assert(platform_register_thread() == 0);
 
       platform_default_log(
          "OS-pid=%d, ThreadID=%lu: "
@@ -340,7 +340,7 @@ CTEST2(splinterdb_forked_child,
       platform_deregister_thread();
 
       // Repeat the insert exercise: Perform some inserts through child process
-      platform_register_thread();
+      platform_assert(platform_register_thread() == 0);
 
       platform_default_log(
          "OS-pid=%d, ThreadID=%lu, Test cache-flush after deregister:\n",
@@ -378,7 +378,7 @@ CTEST2(splinterdb_forked_child,
                         " Resuming parent ...\n",
                         platform_get_os_pid(),
                         platform_get_tid());
-   splinterdb_close(&spl_handle, FALSE);
+   ASSERT_EQUAL(0, splinterdb_close(&spl_handle, FALSE));
 }
 
 /*
@@ -449,7 +449,7 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
          }
 
          // Perform some inserts through child process
-         platform_register_thread();
+         platform_assert(platform_register_thread() == 0);
 
          platform_default_log(
             "OS-pid=%d, ThreadID=%lu:"
@@ -498,7 +498,7 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
                            platform_get_os_pid(),
                            platform_get_tid());
 
-      splinterdb_close(&spl_handle, FALSE);
+      ASSERT_EQUAL(0, splinterdb_close(&spl_handle, FALSE));
    }
 }
 

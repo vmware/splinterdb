@@ -214,7 +214,7 @@ gc_init_node(gc_cache *cc, uint64 index, uint64 child_addr)
 
 CTEST(trunk_gc, deferred_parent_can_enqueue_busy_child)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    data_config dc;
    default_data_config_init(&dc);
    trunk_config cfg = {.data_cfg = &dc};
@@ -271,7 +271,7 @@ CTEST(trunk_gc, deferred_parent_can_enqueue_busy_child)
 
 CTEST(trunk_gc, snapshot_retain_failure_leaves_output_empty)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
    gc_allocator al = {.super = {.ops = &gc_allocator_ops}, .fail_retain = TRUE};
    al.refs[0]      = AL_ONE_REF;
    trunk_ondisk_node_ref root    = {.ref = {.addr = GC_EXTENT_SIZE}};
