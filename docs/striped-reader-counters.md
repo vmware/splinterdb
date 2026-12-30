@@ -56,3 +56,6 @@ The reproducible paired comparison harness is documented in
 [`benchmarks/striped_counters/README.md`](../benchmarks/striped_counters/README.md).
 It preserves exact build identities, raw per-thread samples, tail latencies,
 synchronized insertion slowdowns, and independent reopen verification.
+
+The [2026-12-29 comparison on fox](../benchmarks/striped_counters/RESULTS.md)
+reports throughput, latency, memory use, validation and machine variability.
