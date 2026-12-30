@@ -13,7 +13,9 @@
  * functional usages in this multi-process configuration.
  * -----------------------------------------------------------------------------
  */
+#include <signal.h>
 #include <stdlib.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 
 #include "splinterdb/default_data_config.h"
@@ -424,14 +426,10 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
 
    bool wait_for_gdb = data->master_cfg.wait_for_gdb;
 
-   int forked_pids[20] = {0};
-   platform_assert(data->num_forked_procs < sizeof(forked_pids));
-
    // Fork n-concurrently executing child processes.
    for (int fctr = 0; data->am_parent && fctr < data->num_forked_procs; fctr++)
    {
-      pid               = fork();
-      forked_pids[fctr] = pid;
+      pid = fork();
 
       if (pid < 0) {
          platform_error_log("fork() of child process failed: pid=%d\n", pid);
@@ -440,6 +438,11 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
 
          // This is now executing as a child process.
          data->am_parent = FALSE;
+
+         // If another child fails, this one might wait forever for a lock that
+         // it held. So end this one when the parent reports that and aborts.
+         int prc = prctl(PR_SET_PDEATHSIG, SIGKILL);
+         platform_assert(prc == 0, "prctl() failed: %s", strerror(errno));
 
          if (wait_for_gdb) {
             trace_wait_for_gdb();
@@ -483,15 +486,10 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
                            platform_get_tid(),
                            pid);
 
-      // Wait-for -ALL- children to finish; duh!
+      // Wait for -ALL- children to finish, but in any order. If one fails, the
+      // others might never finish, and we must still report the failure.
       for (int fctr = 0; fctr < data->num_forked_procs; fctr++) {
-         int wstatus;
-         int wr = waitpid(forked_pids[fctr], &wstatus, 0);
-         platform_assert(wr != -1, "wait failure: %s", strerror(errno));
-         platform_assert(WIFEXITED(wstatus),
-                         "Child terminated abnormally: SIGNAL=%d",
-                         WIFSIGNALED(wstatus) ? WTERMSIG(wstatus) : 0);
-         platform_assert(WEXITSTATUS(wstatus) == 0);
+         safe_wait();
       }
 
       platform_default_log("OS-pid=%d, ThreadID=%lu: "

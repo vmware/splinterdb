@@ -104,10 +104,10 @@ jobs:
         build_mode: [debug]
         tests:
         - btree_tests cache_tests_2 cache_tests_3 unit_tests_2 # 44
-        - cache_tests_1 large_insert_stress_tests_1 misc_tests # 44
+        - cache_tests_1 forked_child_tests large_insert_stress_tests_1 misc_tests # 44
         - checkpoint_tests_1 checkpoint_tests_2 checkpoint_tests_3 filter_tests functionality_tests # 43
         - parallel_perf_test_1 parallel_perf_test_2 unit_tests_1 # 44
-        - forked_child_tests parallel_perf_test_3 splinter_misc_tests_2 # 44
+        - parallel_perf_test_3 splinter_misc_tests_2 # 43
         - parallel_perf_test_4 splinter_misc_tests_1 # 44
         - perf_tests_1 perf_tests_2 # 44
     name: *job-name
