@@ -1,5 +1,8 @@
 # Cost of striped reader counters on fox
 
+The [follow-up comparison](ATTRIBUTION.md) separates the batch-lock
+and cache changes and tests forced stripe sharing on the same laptop.
+
 Measured on 2026-12-29 against `origin/main` at `5f9a44a1a`. The tested library
 is `89abc3161` and the comparison harness is `3db5732cc`. The rebase keeps the
 upstream wait protocol, including the yielding backoff. This is the combined
