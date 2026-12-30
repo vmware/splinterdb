@@ -852,8 +852,8 @@ splinterdb_iterator_init_full(
 void
 splinterdb_iterator_deinit(splinterdb_iterator *iter);
 
-// Checks that the iterator status is OK (no errors) and that get_current()
-// will succeed. If false, there are two possibilities:
+// Checks that the iterator status is OK (no errors) and that there is a current
+// item. If false, there are two possibilities:
 // 1. Iterator is out of bounds.  In this case, status() == 0
 // 2. Iterator has encountered an error.  In this case, status() != 0
 _Bool
@@ -890,6 +890,9 @@ splinterdb_iterator_next(splinterdb_iterator *iter);
 
 // Sets *key and *value to the locations of the current item
 // Callers must not modify that memory pointed to by the slice
+//
+// If the value cannot be read, *value is NULL_SLICE, and the iterator ends
+// here: valid() becomes false, and status() returns the error.
 //
 // If valid() == false, then behavior is undefined.
 // Always check valid() before calling this function.

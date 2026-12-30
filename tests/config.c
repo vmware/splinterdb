@@ -278,6 +278,16 @@ config_parse_memory_fault_validate(const platform_memory_fault_config *cfg)
    return STATUS_OK;
 }
 
+// The number of allocations helps to choose a --fault-alloc-range.
+static void
+config_report_memory_faults(void)
+{
+   platform_memory_fault_counters counters =
+      platform_memory_fault_get_counters();
+   platform_default_log("memory fault: %lu of %lu allocations failed\n",
+                        counters.failure_count,
+                        counters.alloc_count);
+}
 #endif // PLATFORM_MEMORY_FAULT_INJECTION
 
 /*
@@ -665,6 +675,10 @@ config_parse(master_config *cfg, const uint8 num_config, int argc, char *argv[])
             }
             platform_memory_fault_config_set(&fault_cfg);
             platform_memory_fault_enable();
+            static bool32 reports_at_exit = FALSE;
+            if (!reports_at_exit) {
+               reports_at_exit = atexit(config_report_memory_faults) == 0;
+            }
          }
       }
 #endif

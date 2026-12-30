@@ -704,7 +704,7 @@ shard_log_pack_tree_find_first(const uint16 tree[2 * MAX_THREADS],
 }
 
 /*
- * Compact the still-mutable buffers before closing a group. Thread 0 is never
+ * Compact the still-mutable buffers before closing a group. Thread 0 is not
  * graduated as an ordinary page: it is kept for the final page carrying the
  * group count. This makes a small group one page instead of data plus an empty
  * terminator. First Fit Decreasing gives tight page packing without a
@@ -1616,6 +1616,23 @@ shard_log_wait_for_cut(shard_log *log, log_durable_ticket ticket)
    }
 }
 
+MIGHT_WAIT static platform_status
+shard_log_graduate_group_buffer(shard_log       *log,
+                                shard_log_group *group,
+                                threadid         thr_i)
+{
+   platform_status rc = shard_log_graduate_ordinary_buffer(
+      log, group, shard_log_get_thread_data(group, thr_i));
+   if (!SUCCESS(rc)) {
+      platform_error_log("shard_log_graduate_group: failed to flush "
+                         "thread %lu in group %lu: %s\n",
+                         thr_i,
+                         group->id,
+                         platform_status_to_string(rc));
+   }
+   return rc;
+}
+
 /* graduate_lock must be held. */
 MIGHT_WAIT static platform_status
 shard_log_graduate_group(shard_log *log, shard_log_group *group)
@@ -1623,20 +1640,28 @@ shard_log_graduate_group(shard_log *log, shard_log_group *group)
    platform_assert(group->close != SHARD_LOG_CLOSE_NONE);
    if (group->state == SHARD_LOG_GROUP_CLOSING) {
       /*
+       * The final page needs thread 0's buffer. If that is INCACHE, a writer
+       * filled it but could not enroll its page for writeback. So do that now.
+       */
+      if (shard_log_get_thread_data(group, 0)->state
+          == SHARD_LOG_BUFFER_INCACHE)
+      {
+         platform_status rc = shard_log_graduate_group_buffer(log, group, 0);
+         if (!SUCCESS(rc)) {
+            return rc;
+         }
+      }
+
+      /*
        * Pack only mutable images, then freeze every ordinary page before the
        * reserved final page. A retry finishes INCACHE images without repacking
        * them; thread 0 remains OPEN throughout this phase.
        */
       shard_log_pack_open_buffers(log, group);
       for (threadid thr_i = 1; thr_i < MAX_THREADS; thr_i++) {
-         platform_status rc = shard_log_graduate_ordinary_buffer(
-            log, group, shard_log_get_thread_data(group, thr_i));
+         platform_status rc =
+            shard_log_graduate_group_buffer(log, group, thr_i);
          if (!SUCCESS(rc)) {
-            platform_error_log("shard_log_graduate_group: failed to flush "
-                               "thread %lu in group %lu: %s\n",
-                               thr_i,
-                               group->id,
-                               platform_status_to_string(rc));
             return rc;
          }
       }
