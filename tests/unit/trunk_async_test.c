@@ -148,7 +148,7 @@ trunk_async_test_resume_on_fresh_stack(void *arg)
 static void
 trunk_async_test_pivot_lookup(bool32 fail)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
 
    uint64 header_words[TRUNK_ASYNC_TEST_PAGE_SIZE / sizeof(uint64)] = {0};
    uint64 pivot_words[TRUNK_ASYNC_TEST_PAGE_SIZE / sizeof(uint64)]  = {0};

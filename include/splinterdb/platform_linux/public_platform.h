@@ -67,6 +67,17 @@ static_assert(sizeof(uint64) == 8, "incorrect type");
 #   define FALSE (0)
 #endif
 
+/*
+ * SPLINTERDB_MUST_CHECK marks the functions which can report an error. The
+ * compiler warns about calls which ignore it, but only if you define
+ * SPLINTERDB_WARN_UNUSED_RESULT. See splinterdb/public_platform.h.
+ */
+#ifdef SPLINTERDB_WARN_UNUSED_RESULT
+#   define SPLINTERDB_MUST_CHECK [[nodiscard]]
+#else
+#   define SPLINTERDB_MUST_CHECK
+#endif
+
 typedef FILE platform_log_handle;
 
 // By default, info messages sent from platform_default_log() go to /dev/null
@@ -91,7 +102,7 @@ platform_set_log_streams(platform_log_handle *info_stream,
 // Note: There is currently a limit of MAX_THREADS registered at a given time
 //
 // Returns 0 on success, -1 on error.
-int
+SPLINTERDB_MUST_CHECK int
 platform_register_thread(void);
 
 // Deregister the current thread.

@@ -84,7 +84,7 @@ CTEST_SETUP(splinterdb_optimize)
 CTEST_TEARDOWN(splinterdb_optimize)
 {
    if (data->kvsb != NULL) {
-      splinterdb_close(&data->kvsb, FALSE);
+      ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    }
    platform_deregister_thread();
 }
@@ -119,7 +119,7 @@ CTEST2(splinterdb_optimize, test_blocking_with_no_background_threads)
 {
    const uint32 num_keys = 320;
 
-   splinterdb_close(&data->kvsb, FALSE);
+   ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    data->cfg.num_memtable_bg_threads = 0;
    data->cfg.num_normal_bg_threads   = 0;
 
@@ -178,7 +178,7 @@ verify_resized_value(splinterdb *kvsb, slice key, uint8 length)
 
 CTEST2(splinterdb_optimize, test_merge_can_grow_and_shrink_values)
 {
-   splinterdb_close(&data->kvsb, FALSE);
+   ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    data->data_cfg.merge_tuples       = resize_merge;
    data->data_cfg.merge_tuples_final = resize_merge_final;
    data->cfg.num_memtable_bg_threads = 0;
@@ -201,7 +201,7 @@ CTEST2(splinterdb_optimize, test_merge_can_grow_and_shrink_values)
       for (uint64 i = 0; i < ARRAY_SIZE(keys); i++) {
          verify_resized_value(data->kvsb, keys[i], lengths[round][i]);
       }
-      splinterdb_close(&data->kvsb, FALSE);
+      ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
       ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
       for (uint64 i = 0; i < ARRAY_SIZE(keys); i++) {
          verify_resized_value(data->kvsb, keys[i], lengths[round][i]);
@@ -214,7 +214,7 @@ CTEST2(splinterdb_optimize, test_open_reads_disk_geometry)
    const uint32 num_keys = 160;
 
    load_key_batches(data->kvsb, num_keys, 40);
-   splinterdb_close(&data->kvsb, FALSE);
+   ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
 
    data->cfg.disk_size   = 0;
    data->cfg.page_size   = 0;

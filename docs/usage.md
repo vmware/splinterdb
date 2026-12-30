@@ -30,6 +30,12 @@ looks out-of-date, please open an issue or pull request.
    single `splinterdb*` object returned.  It is not safe for more than one
    process to open the same SplinterDB database file or device.
 
+- Most functions return 0 on success and an error code otherwise. To find the
+  calls which ignore an error, compile your program with
+  `-DSPLINTERDB_WARN_UNUSED_RESULT`. The compiler then warns about each of them.
+  For example, `splinterdb_close()` can fail, and the database is then still
+  open. If an error does not matter, cast the result to `void`.
+
 - Basic key/value operations like `insert`, `delete`, point `lookup` and
   range scan using an `iterator` are available.  See the code comments
   in [`splinterdb.h`](../include/splinterdb/splinterdb.h).

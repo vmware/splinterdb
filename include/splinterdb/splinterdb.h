@@ -235,7 +235,7 @@ typedef struct splinterdb splinterdb;
 // for splinterdb_get_config(). cfg->data_cfg will be referenced by the
 // returned splinterdb object, so it must live at least as long as the
 // splinterdb.
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_create(const splinterdb_config *cfg, splinterdb **kvs);
 
 // Open an existing splinterdb from a file/device on disk.
@@ -251,7 +251,7 @@ splinterdb_create(const splinterdb_config *cfg, splinterdb **kvs);
 // for splinterdb_get_config(). cfg->data_cfg will be referenced by the
 // returned splinterdb object, so it must live at least as long as the
 // splinterdb.
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_open(const splinterdb_config *cfg, splinterdb **kvs);
 
 // Close a splinterdb
@@ -281,7 +281,7 @@ splinterdb_open(const splinterdb_config *cfg, splinterdb **kvs);
 // TRUE  | any error   | YES              | preservation cannot be guaranteed
 //
 // After STATUS_OK or any forced close, *kvs is freed and set to NULL.
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_close(splinterdb **kvs, bool32 force);
 
 // Return the effective config for a running SplinterDB instance, including
@@ -295,7 +295,7 @@ splinterdb_get_config(const splinterdb *kvs);
 // Fill in cost-model statistics for a running SplinterDB instance.
 //
 // Returns 0 on success, otherwise an errno-style error code.
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_get_cost_stats(splinterdb *kvs, splinterdb_cost_stats *stats);
 
 
@@ -335,7 +335,7 @@ splinterdb_notification_poll(const splinterdb_notification *notification,
 
 // Drive queued work until completion. A wait error can leave the operation
 // pending: poll to confirm completion before destroying the notification.
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_notification_wait(splinterdb              *kvs,
                              splinterdb_notification *notification);
 
@@ -435,7 +435,7 @@ splinterdb_lookup_found(const splinterdb_lookup_result *result); // IN
 // Decode the value from a found result
 //
 // Do not modify the memory pointed at by *value
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_lookup_result_value(const splinterdb_lookup_result *result, // IN
                                slice                          *value   // OUT
 );
@@ -443,7 +443,7 @@ splinterdb_lookup_result_value(const splinterdb_lookup_result *result, // IN
 // Lookup the message for a given key
 //
 // result must have first been initialized using splinterdb_lookup_result_init
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_lookup(splinterdb               *kvs,   // IN
                   slice                     key,   // IN
                   splinterdb_lookup_result *result // IN/OUT
@@ -480,7 +480,7 @@ splinterdb_lookup(splinterdb               *kvs,   // IN
 //
 // If old_result is non-NULL, it must have been initialized using
 // splinterdb_lookup_result_init() and will receive the previous value.
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_insert(splinterdb               *kvsb,
                   slice                     key,
                   message                   value,
@@ -500,7 +500,7 @@ splinterdb_insert(splinterdb               *kvsb,
 // not race any use. Cloning shares full extents and may copy tails. Small
 // values may be copied entirely. Each created
 // blob has its own mini allocator, so tiny blobs have allocation overhead.
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_blob_create(splinterdb *kvs, slice data, message *value);
 
 // Release ownership of a message returned by splinterdb_blob_create(). Inserted
@@ -514,7 +514,7 @@ void
 splinterdb_blob_release(message *value);
 
 // Delete a given key and any associated value / messages
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_delete(splinterdb               *kvsb,
                   slice                     key,
                   splinterdb_lookup_result *old_result);
@@ -525,7 +525,7 @@ splinterdb_delete(splinterdb               *kvsb,
 // insert. Merge callbacks receive logical bytes through the configured
 // callbacks; applying a blob delta need not preserve its storage in the
 // resulting value.
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_update(splinterdb               *kvsb,
                   slice                     key,
                   message                   delta,
@@ -551,7 +551,7 @@ typedef struct splinterdb_optimize_options {
    splinterdb_notification *notification;
 } splinterdb_optimize_options;
 
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_optimize_full(splinterdb                        *kvs,
                          const splinterdb_optimize_options *options);
 
@@ -595,7 +595,7 @@ splinterdb_optimize_full(splinterdb                        *kvs,
 // a checkpoint, log reclamation, a clean cache, or recovery without log replay.
 // Without the WAL, the guarantee requires checkpointing the tree and may be
 // substantially more expensive.
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_durable_barrier(splinterdb              *kvs,
                            splinterdb_notification *notification);
 
@@ -810,7 +810,7 @@ typedef struct splinterdb_iterator_init_options {
 // isolation. Bounds, starting position, direction and errors follow the
 // ordinary iterator contract. The predicate is not a value predicate and must
 // not mutate the DB.
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_iterator_init_full(
    splinterdb                             *kvs,    // IN
    splinterdb_iterator                   **iter,   // OUT
@@ -909,7 +909,7 @@ splinterdb_iterator_get_current(splinterdb_iterator *iter, // IN
 // Returns an error encountered from iteration, or 0 if successful.
 //
 // End-of-range is not an error
-int
+SPLINTERDB_MUST_CHECK int
 splinterdb_iterator_status(const splinterdb_iterator *iter);
 
 /*

@@ -13,8 +13,9 @@
  * functional usages in this multi-process configuration.
  * -----------------------------------------------------------------------------
  */
-#include <fcntl.h>
+#include <signal.h>
 #include <stdlib.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 
 #include "splinterdb/default_data_config.h"
@@ -41,6 +42,9 @@ do_many_inserts(splinterdb *kvsb, uint64 num_inserts);
 
 static void
 safe_wait();
+
+static void
+child_exit(int status) __attribute__((noreturn));
 
 /*
  * Global data declaration macro:
@@ -87,87 +91,6 @@ CTEST_SETUP(splinterdb_forked_child)
 // Optional teardown function for suite, called after every test in suite
 CTEST_TEARDOWN(splinterdb_forked_child) {}
 
-/* The child never closes, checkpoints, or explicitly makes the log durable.
- * Only the configured automatic threshold can make these records replayable. */
-CTEST2(splinterdb_forked_child, automatic_log_barriers_survive_process_exit)
-{
-   data_config dcfg;
-   default_data_config_init(&dcfg);
-   for (unsigned variant = 0; variant < 3; variant++) {
-      splinterdb_config cfg = {
-         .filename                   = data->master_cfg.io_filename,
-         .cache_size                 = 256 * Mega,
-         .disk_size                  = 4 * Giga,
-         .data_cfg                   = &dcfg,
-         .use_log                    = TRUE,
-         .num_normal_bg_threads      = 1,
-         .queue_scale_percent        = UINT64_MAX,
-         .log_group_size_pages       = variant ? 0 : 1,
-         .blob_max_descriptor_size   = variant == 2 ? 128 : 0,
-         .checkpoint_log_size_bytes  = UINT64_MAX,
-         .checkpoint_log_grace_bytes = UINT64_MAX,
-      };
-      const uint64 count = variant ? 4 : 32;
-      /* Both blob cases cross the default 1024-page threshold per insert.
-       * The final case exceeds a 128-byte descriptor's direct extent array,
-       * so automatic durability must include blob pointer pages as well. */
-      const uint64 value_sizes[] = {128, 1024 * 4096 + 1, 8 * Mega + 1};
-      const uint64 value_size    = value_sizes[variant];
-      char        *value         = malloc(value_size);
-      ASSERT_NOT_NULL(value);
-      pid_t child = fork();
-      ASSERT_TRUE(child >= 0);
-      if (child == 0) {
-         cfg.io_flags = O_RDWR | O_CREAT | O_TRUNC;
-         splinterdb *db;
-         if (splinterdb_create(&cfg, &db) != 0) {
-            _exit(1);
-         }
-         for (uint64 i = 0; i < count; i++) {
-            memset(value, i + 1, value_size);
-            if (splinterdb_insert(db,
-                                  slice_create(sizeof(i), &i),
-                                  message_create(value_size, value),
-                                  NULL)
-                != 0)
-            {
-               _exit(2);
-            }
-         }
-         /* Wait only for already-enqueued work, without cutting a new group
-          * or performing a checkpoint. An arbitrary crash before completion
-          * is deliberately permitted to lose the queued suffix. */
-         if (!SUCCESS(task_perform_until_quiescent(
-                (task_system *)splinterdb_get_task_system_handle(db))))
-         {
-            _exit(3);
-         }
-         _exit(0);
-      }
-      int status;
-      ASSERT_EQUAL(child, waitpid(child, &status, 0));
-      ASSERT_TRUE(WIFEXITED(status));
-      ASSERT_EQUAL(0, WEXITSTATUS(status));
-      splinterdb *db;
-      ASSERT_EQUAL(0, splinterdb_open(&cfg, &db));
-      splinterdb_lookup_result result;
-      splinterdb_lookup_result_init(db, &result);
-      for (uint64 i = 0; i < count; i++) {
-         ASSERT_EQUAL(
-            0, splinterdb_lookup(db, slice_create(sizeof(i), &i), &result));
-         ASSERT_TRUE(splinterdb_lookup_found(&result));
-         slice actual;
-         ASSERT_EQUAL(0, splinterdb_lookup_result_value(&result, &actual));
-         ASSERT_EQUAL(value_size, slice_length(actual));
-         memset(value, i + 1, value_size);
-         ASSERT_EQUAL(0, memcmp(value, slice_data(actual), value_size));
-      }
-      splinterdb_lookup_result_deinit(&result);
-      ASSERT_EQUAL(0, splinterdb_close(&db, FALSE));
-      free(value);
-   }
-}
-
 /*
  * ------------------------------------------------------------------------------
  * Elementary test case to validate data structures and various handles as seen
@@ -209,14 +132,19 @@ CTEST2(splinterdb_forked_child, test_data_structures_handles)
       platform_error_log("fork() of child process failed: pid=%d\n", pid);
       return;
    } else if (pid == 0) {
-      platform_register_thread();
+      platform_assert(platform_register_thread() == 0);
 
-      // After registering w/Splinter, child process' tid will change.
-      ASSERT_EQUAL(1, platform_get_tid());
+      // After registering w/Splinter, child process' tid will change. This
+      // also checks that no earlier test case leaked a tid.
+      platform_assert(platform_get_tid() == 1,
+                      "Child has tid=%lu, expected 1",
+                      platform_get_tid());
 
       // After deregistering w/Splinter, child process is back to invalid value
       platform_deregister_thread();
-      ASSERT_EQUAL(INVALID_TID, platform_get_tid());
+      platform_assert(platform_get_tid() == INVALID_TID,
+                      "Child still has tid=%lu after deregistering",
+                      platform_get_tid());
    }
 
    // Only parent can close Splinter
@@ -227,10 +155,10 @@ CTEST2(splinterdb_forked_child, test_data_structures_handles)
       // We would get assertions tripping from BTree iterator code here,
       // if the fix in platform_buffer_create_mmap() to use MAP_SHARED
       // was not in-place.
-      splinterdb_close(&spl_handle, FALSE);
+      ASSERT_EQUAL(0, splinterdb_close(&spl_handle, FALSE));
    } else {
       // Child should not attempt to run the rest of the tests
-      exit(0);
+      child_exit(0);
    }
 }
 
@@ -278,7 +206,7 @@ CTEST2(splinterdb_forked_child, test_one_insert_then_close_bug)
       return;
    } else if (pid == 0) {
       // Perform some inserts through child process
-      platform_register_thread();
+      platform_assert(platform_register_thread() == 0);
 
       platform_default_log("OS-pid=%d, ThreadID=%lu: "
                            "Child execution started ...\n",
@@ -298,13 +226,13 @@ CTEST2(splinterdb_forked_child, test_one_insert_then_close_bug)
 
       rc = splinterdb_insert(
          spl_handle, key, message_from_slice(to_insert), NULL);
-      ASSERT_EQUAL(0, rc);
+      platform_assert(rc == 0, "Child insert failed: rc=%d", rc);
 
       key_len = snprintf(key_data, sizeof(key_data), "%d", 2);
       key     = slice_create(key_len, key_data);
       rc      = splinterdb_insert(
          spl_handle, key, message_from_slice(to_insert), NULL);
-      ASSERT_EQUAL(0, rc);
+      platform_assert(rc == 0, "Child insert failed: rc=%d", rc);
    }
 
    // Only parent can close Splinter
@@ -326,11 +254,11 @@ CTEST2(splinterdb_forked_child, test_one_insert_then_close_bug)
       // We would get assertions tripping from BTree iterator code here,
       // if the fix in platform_buffer_create_mmap() to use MAP_SHARED
       // was not in-place.
-      splinterdb_close(&spl_handle, FALSE);
+      ASSERT_EQUAL(0, splinterdb_close(&spl_handle, FALSE));
    } else {
       platform_deregister_thread();
       // child should not attempt to run the rest of the tests
-      exit(0);
+      child_exit(0);
    }
 }
 
@@ -397,7 +325,7 @@ CTEST2(splinterdb_forked_child,
       return;
    } else if (pid == 0) {
       // Perform some inserts through child process
-      platform_register_thread();
+      platform_assert(platform_register_thread() == 0);
 
       platform_default_log(
          "OS-pid=%d, ThreadID=%lu: "
@@ -412,7 +340,7 @@ CTEST2(splinterdb_forked_child,
       platform_deregister_thread();
 
       // Repeat the insert exercise: Perform some inserts through child process
-      platform_register_thread();
+      platform_assert(platform_register_thread() == 0);
 
       platform_default_log(
          "OS-pid=%d, ThreadID=%lu, Test cache-flush after deregister:\n",
@@ -433,7 +361,7 @@ CTEST2(splinterdb_forked_child,
       // splinterdb_cache_flush(spl_handle);
 
       // child should not attempt to run the rest of the tests
-      exit(0);
+      child_exit(0);
    }
 
    // Only parent gets here
@@ -450,7 +378,7 @@ CTEST2(splinterdb_forked_child,
                         " Resuming parent ...\n",
                         platform_get_os_pid(),
                         platform_get_tid());
-   splinterdb_close(&spl_handle, FALSE);
+   ASSERT_EQUAL(0, splinterdb_close(&spl_handle, FALSE));
 }
 
 /*
@@ -498,14 +426,10 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
 
    bool wait_for_gdb = data->master_cfg.wait_for_gdb;
 
-   int forked_pids[20] = {0};
-   platform_assert(data->num_forked_procs < sizeof(forked_pids));
-
    // Fork n-concurrently executing child processes.
    for (int fctr = 0; data->am_parent && fctr < data->num_forked_procs; fctr++)
    {
-      pid               = fork();
-      forked_pids[fctr] = pid;
+      pid = fork();
 
       if (pid < 0) {
          platform_error_log("fork() of child process failed: pid=%d\n", pid);
@@ -515,12 +439,17 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
          // This is now executing as a child process.
          data->am_parent = FALSE;
 
+         // If another child fails, this one might wait forever for a lock that
+         // it held. So end this one when the parent reports that and aborts.
+         int prc = prctl(PR_SET_PDEATHSIG, SIGKILL);
+         platform_assert(prc == 0, "prctl() failed: %s", strerror(errno));
+
          if (wait_for_gdb) {
             trace_wait_for_gdb();
          }
 
          // Perform some inserts through child process
-         platform_register_thread();
+         platform_assert(platform_register_thread() == 0);
 
          platform_default_log(
             "OS-pid=%d, ThreadID=%lu:"
@@ -545,7 +474,7 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
           */
          platform_deregister_thread();
          // child should not attempt to run the rest of the tests
-         exit(0);
+         child_exit(0);
       }
    }
 
@@ -557,15 +486,10 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
                            platform_get_tid(),
                            pid);
 
-      // Wait-for -ALL- children to finish; duh!
+      // Wait for -ALL- children to finish, but in any order. If one fails, the
+      // others might never finish, and we must still report the failure.
       for (int fctr = 0; fctr < data->num_forked_procs; fctr++) {
-         int wstatus;
-         int wr = waitpid(forked_pids[fctr], &wstatus, 0);
-         platform_assert(wr != -1, "wait failure: %s", strerror(errno));
-         platform_assert(WIFEXITED(wstatus),
-                         "Child terminated abnormally: SIGNAL=%d",
-                         WIFSIGNALED(wstatus) ? WTERMSIG(wstatus) : 0);
-         platform_assert(WEXITSTATUS(wstatus) == 0);
+         safe_wait();
       }
 
       platform_default_log("OS-pid=%d, ThreadID=%lu: "
@@ -574,7 +498,7 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
                            platform_get_os_pid(),
                            platform_get_tid());
 
-      splinterdb_close(&spl_handle, FALSE);
+      ASSERT_EQUAL(0, splinterdb_close(&spl_handle, FALSE));
    }
 }
 
@@ -614,7 +538,7 @@ do_many_inserts(splinterdb *kvsb, uint64 num_inserts)
    threadid thread_idx = platform_get_tid();
 
    // Test is written to insert multiples of millions per thread.
-   ASSERT_EQUAL(0, (num_inserts % MILLION));
+   platform_assert((num_inserts % MILLION) == 0);
 
    platform_default_log("%s()::%d:Thread-%-lu inserts %lu (%lu million)"
                         ", sequential key, sequential value, "
@@ -646,7 +570,7 @@ do_many_inserts(splinterdb *kvsb, uint64 num_inserts)
          slice val = slice_create(val_len, val_data);
 
          int rc = splinterdb_insert(kvsb, key, message_from_slice(val), NULL);
-         ASSERT_EQUAL(0, rc);
+         platform_assert(rc == 0, "Insert of key %lu failed: rc=%d", id, rc);
       }
       if (verbose_progress) {
          platform_default_log(
@@ -679,4 +603,18 @@ safe_wait()
                    "Child terminated abnormally: SIGNAL=%d",
                    WIFSIGNALED(wstatus) ? WTERMSIG(wstatus) : 0);
    platform_assert(WEXITSTATUS(wstatus) == 0);
+}
+
+/*
+ * End a forked child without running exit handlers: it has a copy of the
+ * parent's heap, and LeakSanitizer would report what only the parent can free.
+ *
+ * Checks in a child must use platform_assert(). A failed ASSERT_*() would jump
+ * into the child's copy of the test loop, and go on with the next test case.
+ */
+static void
+child_exit(int status)
+{
+   fflush(NULL);
+   _exit(status);
 }

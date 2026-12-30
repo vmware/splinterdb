@@ -31,7 +31,7 @@ CTEST_DATA(wait){};
 
 CTEST_SETUP(wait)
 {
-   platform_register_thread();
+   ASSERT_EQUAL(0, platform_register_thread());
 }
 
 CTEST_TEARDOWN(wait)

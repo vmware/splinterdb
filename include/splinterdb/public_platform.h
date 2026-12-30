@@ -20,6 +20,12 @@ before including any SplinterDB headers.  For example, to set it at
 compile time for the linux platform, you might
   cc -DSPLINTERDB_PLATFORM_DIR=platform_linux -I splinterdb-src/include ...
 
+Programs can also define SPLINTERDB_WARN_UNUSED_RESULT. The compiler then warns
+about every call which ignores an error that a SplinterDB function returns. If
+an error does not matter, cast the result to void. This uses [[nodiscard]],
+which needs C23, C++17, or a compiler which allows it in older versions of C,
+such as gcc 11 or clang 17.
+
 */
 
 #pragma once

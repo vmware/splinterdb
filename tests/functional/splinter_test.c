@@ -2157,7 +2157,7 @@ splinter_test(int argc, char *argv[])
    test_exec_config       test_exec_cfg;
    ZERO_STRUCT(test_exec_cfg);
 
-   platform_register_thread();
+   platform_assert(platform_register_thread() == 0);
 
    // Defaults
    num_insert_threads = num_lookup_threads = num_range_lookup_threads = 1;

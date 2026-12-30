@@ -180,7 +180,7 @@ npages_per_thread(io_test_fn_args *io_test_param, int nthreads)
 int
 splinter_io_apis_test(int argc, char *argv[])
 {
-   platform_register_thread();
+   platform_assert(platform_register_thread() == 0);
    uint64 heap_capacity = (HEAP_SIZE_MB * MiB); // small heap is sufficient.
 
    // Move past the 1st arg which will be the driving tag, 'io_apis_test'.
@@ -342,7 +342,7 @@ splinter_io_apis_test(int argc, char *argv[])
    // (i.e. didn't fork) or if we are a child process created after fork()'ing.
    if (!master_cfg.fork_child || (pid == 0)) {
       if (pid == 0) {
-         platform_register_thread();
+         platform_assert(platform_register_thread() == 0);
       }
 
       threadid this_thread_idx = platform_get_tid();

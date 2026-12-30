@@ -127,10 +127,11 @@ merge_accumulator_length(const merge_accumulator *ma);
 slice
 merge_accumulator_to_slice(const merge_accumulator *ma);
 
-_Bool
+// These two return false if they cannot allocate memory.
+SPLINTERDB_MUST_CHECK _Bool
 merge_accumulator_copy_message(merge_accumulator *ma, message msg);
 
-_Bool
+SPLINTERDB_MUST_CHECK _Bool
 merge_accumulator_resize(merge_accumulator *ma, uint64 newsize);
 
 void

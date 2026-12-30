@@ -1329,7 +1329,7 @@ filter_test(int argc, char *argv[])
    uint64                 seed;
    test_message_generator gen;
 
-   platform_register_thread();
+   platform_assert(platform_register_thread() == 0);
 
    if (argc > 1 && strncmp(argv[1], "--perf", sizeof("--perf")) == 0) {
       run_perf_test = TRUE;

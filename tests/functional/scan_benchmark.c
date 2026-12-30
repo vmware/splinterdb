@@ -421,6 +421,18 @@ scan_benchmark_make_config(const master_config *master_cfg,
    }
 }
 
+/* Closes the database. Returns rc, or the error of closing if rc is 0. */
+static int
+scan_benchmark_close(splinterdb **kvs, int rc)
+{
+   int close_rc = splinterdb_close(kvs, FALSE);
+   if (close_rc != 0) {
+      platform_error_log("scan_benchmark: could not close the database: %d\n",
+                         close_rc);
+   }
+   return rc != 0 ? rc : close_rc;
+}
+
 static int
 scan_benchmark_load_database(const splinterdb_config *cfg,
                              uint64                   num_records,
@@ -438,8 +450,8 @@ scan_benchmark_load_database(const splinterdb_config *cfg,
    uint8 *value_buf =
       TYPED_ARRAY_ZALLOC(platform_get_heap_id(), value_buf, value_size);
    if (value_buf == NULL) {
-      splinterdb_close(&kvs, FALSE);
-      return scan_benchmark_status_to_int(STATUS_NO_MEMORY);
+      return scan_benchmark_close(
+         &kvs, scan_benchmark_status_to_int(STATUS_NO_MEMORY));
    }
 
    uint8     keybuf[SCAN_BENCHMARK_KEY_SIZE];
@@ -489,8 +501,7 @@ scan_benchmark_load_database(const splinterdb_config *cfg,
    }
 
    platform_free(platform_get_heap_id(), value_buf);
-   splinterdb_close(&kvs, FALSE);
-   return rc;
+   return scan_benchmark_close(&kvs, rc);
 }
 
 /*
@@ -522,8 +533,7 @@ scan_benchmark_run_optimize(const splinterdb_config *cfg)
    io_print_stats((io_handle *)splinterdb_get_io_handle(kvs),
                   Platform_default_log_handle);
 
-   splinterdb_close(&kvs, FALSE);
-   return rc;
+   return scan_benchmark_close(&kvs, rc);
 }
 
 static int
@@ -549,8 +559,7 @@ scan_benchmark_run_scan(const splinterdb_config *cfg,
       .start_position = splinterdb_make_start_position(
          scan_benchmark_start_comparison(backwards_scan), NULL_SLICE));
    if (rc != 0) {
-      splinterdb_close(&kvs, FALSE);
-      return rc;
+      return scan_benchmark_close(&kvs, rc);
    }
 
    uint64 next_milestone        = 1;
@@ -609,8 +618,7 @@ scan_benchmark_run_scan(const splinterdb_config *cfg,
                   Platform_default_log_handle);
 
    splinterdb_iterator_deinit(iter);
-   splinterdb_close(&kvs, FALSE);
-   return rc;
+   return scan_benchmark_close(&kvs, rc);
 }
 
 static int
@@ -638,8 +646,7 @@ scan_benchmark_run_repeated_scans(const splinterdb_config *cfg,
    if (effective_scan_length == 0) {
       platform_error_log("scan_benchmark: repeated scans require a non-zero "
                          "scan length or --num-inserts\n");
-      splinterdb_close(&kvs, FALSE);
-      return EINVAL;
+      return scan_benchmark_close(&kvs, EINVAL);
    }
 
    uint64 milestones[SCAN_BENCHMARK_MAX_MILESTONES];
@@ -691,8 +698,7 @@ scan_benchmark_run_repeated_scans(const splinterdb_config *cfg,
          .start_position = splinterdb_make_start_position(
             scan_benchmark_start_comparison(backwards_scan), start_key));
       if (rc != 0) {
-         splinterdb_close(&kvs, FALSE);
-         return rc;
+         return scan_benchmark_close(&kvs, rc);
       }
 
       uint64 tuples_scanned        = 0;
@@ -730,8 +736,7 @@ scan_benchmark_run_repeated_scans(const splinterdb_config *cfg,
       rc = splinterdb_iterator_status(iter);
       if (rc != 0) {
          splinterdb_iterator_deinit(iter);
-         splinterdb_close(&kvs, FALSE);
-         return rc;
+         return scan_benchmark_close(&kvs, rc);
       }
 
       uint64 elapsed_ns = platform_timestamp_elapsed(start_time);
@@ -778,8 +783,7 @@ scan_benchmark_run_repeated_scans(const splinterdb_config *cfg,
    io_print_stats((io_handle *)splinterdb_get_io_handle(kvs),
                   Platform_default_log_handle);
 
-   splinterdb_close(&kvs, FALSE);
-   return rc;
+   return scan_benchmark_close(&kvs, rc);
 }
 
 int
@@ -800,7 +804,7 @@ scan_benchmark(int argc, char *argv[])
       return 0;
    }
 
-   platform_register_thread();
+   platform_assert(platform_register_thread() == 0);
    config_set_defaults(&master_cfg);
 
    status = scan_benchmark_parse_args(

@@ -217,6 +217,17 @@ function large_insert_stress_tests_3() {
     run unit/large_inserts_stress_test --use-shmem --num-inserts  6000000 --num-normal-bg-threads 20 --num-memtable-bg-threads 8
 }
 
+function forked_child_tests() {
+    # 1 sec
+    run unit/splinterdb_process_exit_test
+    # MSan cannot see what other processes write to shared memory, and so it
+    # reports values that they initialized.
+    if [[ "$BINDIR" != *-msan* ]]; then
+        # 30 sec
+        run unit/splinterdb_forked_child_test
+    fi
+}
+
 function filter_tests() {
     # 2 sec each
     run driver_test filter_test --seed 135
@@ -414,6 +425,7 @@ function all_tests() {
     large_insert_stress_tests_1
     large_insert_stress_tests_2
     large_insert_stress_tests_3
+    forked_child_tests
     btree_tests
     misc_tests
     filter_tests

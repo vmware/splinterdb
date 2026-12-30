@@ -111,7 +111,13 @@ main()
    }
    splinterdb_lookup_result_deinit(&result);
 
-   splinterdb_close(&spl_handle, FALSE);
+   int close_rc = splinterdb_close(&spl_handle, FALSE);
+   if (close_rc) {
+      printf("Error shutting down SplinterDB instance, dbname '%s' (rc=%d).\n",
+             DB_FILE_NAME,
+             close_rc);
+      return close_rc;
+   }
    printf("Shutdown SplinterDB instance, dbname '%s'.\n\n", DB_FILE_NAME);
 
    return rc;

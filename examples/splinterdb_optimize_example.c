@@ -108,8 +108,11 @@ main(int argc, char **argv)
       fprintf(stderr, "splinterdb_optimize failed: %d\n", rc);
    }
 
-   splinterdb_close(&spl, FALSE);
-   return rc;
+   int close_rc = splinterdb_close(&spl, FALSE);
+   if (close_rc != 0) {
+      fprintf(stderr, "splinterdb_close failed: %d\n", close_rc);
+   }
+   return rc != 0 ? rc : close_rc;
 }
 
 static void
