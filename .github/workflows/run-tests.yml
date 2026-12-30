@@ -62,7 +62,7 @@ jobs:
         - btree_tests perf_tests_1 perf_tests_2 splinter_misc_tests_1 splinter_misc_tests_2 # 39
         - cache_tests_1 cache_tests_2 cache_tests_3 parallel_perf_test_3 unit_tests_1 unit_tests_2 # 41
         - checkpoint_tests_1 checkpoint_tests_2 checkpoint_tests_3 misc_tests parallel_perf_test_1 parallel_perf_test_2 parallel_perf_test_4 # 41
-        - filter_tests functionality_tests large_insert_stress_tests_1 large_insert_stress_tests_2 large_insert_stress_tests_3 # 39
+        - filter_tests forked_child_tests functionality_tests large_insert_stress_tests_1 large_insert_stress_tests_2 large_insert_stress_tests_3 # 40
     name: &job-name ${{ matrix.compiler_mode }} ${{ matrix.build_mode }} ${{ matrix.tests }}
     runs-on: ubuntu-latest
     env: &test-env
@@ -104,7 +104,7 @@ jobs:
         build_mode: [debug]
         tests:
         - btree_tests cache_tests_2 cache_tests_3 unit_tests_2 # 44
-        - cache_tests_1 large_insert_stress_tests_1 misc_tests # 44
+        - cache_tests_1 forked_child_tests large_insert_stress_tests_1 misc_tests # 44
         - checkpoint_tests_1 checkpoint_tests_2 checkpoint_tests_3 filter_tests functionality_tests # 43
         - parallel_perf_test_1 parallel_perf_test_2 unit_tests_1 # 44
         - parallel_perf_test_3 splinter_misc_tests_2 # 43
@@ -127,7 +127,7 @@ jobs:
         - cache_tests_1 cache_tests_2 cache_tests_3 functionality_tests misc_tests # 40
         - checkpoint_tests_1 checkpoint_tests_2 checkpoint_tests_3 parallel_perf_test_2 # 42
         - filter_tests large_insert_stress_tests_1 # 45
-        - parallel_perf_test_3 # 35
+        - forked_child_tests parallel_perf_test_3 # 36
         - parallel_perf_test_4 # 36
         - perf_tests_1 unit_tests_1 # 42
         - perf_tests_2 unit_tests_2 # 41
@@ -145,7 +145,7 @@ jobs:
         tests:
         - btree_tests # 40
         - cache_tests_1 cache_tests_2 cache_tests_3 misc_tests # 38
-        - checkpoint_tests_1 checkpoint_tests_2 checkpoint_tests_3 functionality_tests # 36
+        - checkpoint_tests_1 checkpoint_tests_2 checkpoint_tests_3 forked_child_tests functionality_tests # 36
         - filter_tests # 44
         - large_insert_stress_tests_1 # 40
         - parallel_perf_test_1 # 36
