@@ -62,5 +62,6 @@ The reproducible paired comparison harness is documented in
 It preserves exact build identities, raw per-thread samples, tail latencies,
 synchronized insertion slowdowns, and independent reopen verification.
 
-The [original 64-bit comparison on fox](../benchmarks/striped_counters/RESULTS.md)
-reports throughput, latency, memory use, validation and machine variability.
+The [32-bit comparison on fox](../benchmarks/striped_counters/ATOMIC32.md)
+measures this implementation against main and the
+[original 64-bit version](../benchmarks/striped_counters/RESULTS.md).

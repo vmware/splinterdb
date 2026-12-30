@@ -1,5 +1,8 @@
 # Which counter changes cost throughput?
 
+This study covers the 64-bit branch. The [32-bit follow-up](ATOMIC32.md)
+compares the revised atomic increments against both main and that branch.
+
 On fox, **the cache changes explain most of the measured loss** on the two
 workloads that consistently slowed down in the [original study](RESULTS.md).
 The default 32-stripe batch lock was within 0.3% of main in both throughput
