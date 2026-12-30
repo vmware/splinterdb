@@ -332,8 +332,8 @@ clockcache_dirty_complete_writeback(clockcache *cc, uint32 entry_number)
 }
 
 #ifdef RECORD_ACQUISITION_STACKS
-static inline uint32
-clockcache_get_ref_internal(clockcache *cc, uint32 entry_number);
+static inline uint64
+clockcache_total_refs(clockcache *cc, uint32 entry_number);
 
 static void
 clockcache_record_backtrace(clockcache *cc, uint32 entry_number)
@@ -350,15 +350,8 @@ clockcache_record_backtrace(clockcache *cc, uint32 entry_number)
 
    myEntry->history[myhistindex].status =
       __atomic_load_n(&myEntry->status, __ATOMIC_SEQ_CST);
-   myEntry->history[myhistindex].refcount = 0;
-   uint32 rc_number = clockcache_get_ref_internal(cc, entry_number);
-   for (uint64 i = 0; i < CC_RC_WIDTH; i++) {
-      uint64 count =
-         __atomic_load_n(&cc->refcount[i * cc->cfg->page_capacity + rc_number],
-                         __ATOMIC_SEQ_CST);
-      uint64 *total = &myEntry->history[myhistindex].refcount;
-      *total        = count > UINT64_MAX - *total ? UINT64_MAX : *total + count;
-   }
+   myEntry->history[myhistindex].refcount =
+      clockcache_total_refs(cc, entry_number);
    platform_backtrace(myEntry->history[myhistindex].backtrace,
                       NUM_HISTORY_RECORDS);
 }
@@ -579,7 +572,7 @@ clockcache_get_ref_internal(clockcache *cc, uint32 entry_number)
           + entry_number / cc->cfg->cacheline_capacity;
 }
 
-static inline uint64
+static inline uint32
 clockcache_get_ref_by_number(clockcache *cc,
                              uint64      rc_number,
                              uint64      counter_no)
@@ -591,11 +584,23 @@ clockcache_get_ref_by_number(clockcache *cc,
       __ATOMIC_SEQ_CST);
 }
 
-static inline uint64
+static inline uint32
 clockcache_get_ref(clockcache *cc, uint32 entry_number, uint64 counter_no)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
    return clockcache_get_ref_by_number(cc, rc_number, counter_no);
+}
+
+/* Diagnostic snapshot only. Each stripe can change during the scan. */
+static inline uint64
+clockcache_total_refs(clockcache *cc, uint32 entry_number)
+{
+   uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
+   uint64 total     = 0;
+   for (uint64 stripe = 0; stripe < CC_RC_WIDTH; stripe++) {
+      total += clockcache_get_ref_by_number(cc, rc_number, stripe);
+   }
+   return total;
 }
 
 static inline void
@@ -607,16 +612,14 @@ clockcache_inc_ref_by_number(clockcache *cc,
    counter_no %= CC_RC_WIDTH;
    debug_assert(rc_number < cc->cfg->page_capacity);
 
-   volatile uint64 *counter =
-      &cc->refcount[counter_no * cc->cfg->page_capacity + rc_number];
-   uint64 count = __atomic_load_n(counter, __ATOMIC_SEQ_CST);
-   do {
-      platform_assert(count != MAX_READ_REFCOUNT,
-                      "Read refcount overflow for entry %u, stripe %lu\n",
-                      entry_number,
-                      counter_no);
-   } while (!__atomic_compare_exchange_n(
-      counter, &count, count + 1, FALSE, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+   uint32 count = __atomic_add_fetch(
+      &cc->refcount[counter_no * cc->cfg->page_capacity + rc_number],
+      1,
+      __ATOMIC_SEQ_CST);
+   platform_assert(count <= MAX_READ_REFCOUNT,
+                   "Read refcount overflow for entry %u, stripe %lu\n",
+                   entry_number,
+                   counter_no);
 }
 
 static inline void
@@ -641,10 +644,10 @@ clockcache_dec_ref_by_number(clockcache *cc,
                 rc_number,
                 cc->cfg->page_capacity);
 
-   uint64 refcount = __sync_fetch_and_sub(
+   uint32 refcount = __sync_fetch_and_sub(
       &cc->refcount[counter_no * cc->cfg->page_capacity + rc_number], 1);
    platform_assert((refcount != 0),
-                   "Invalid refcount, %lu, after decrement."
+                   "Invalid refcount, %u, before decrement."
                    " input counter_no=%lu, rc_number=%lu, counter_no=%lu\n",
                    refcount,
                    input_counter_no,
@@ -659,14 +662,14 @@ clockcache_dec_ref(clockcache *cc, uint32 entry_number, threadid counter_no)
    clockcache_dec_ref_by_number(cc, entry_number, rc_number, counter_no);
 }
 
-static inline uint64
+static inline uint32
 clockcache_get_pin_by_number(clockcache *cc, uint64 rc_number)
 {
    debug_assert(rc_number < cc->cfg->page_capacity);
    return __atomic_load_n(&cc->pincount[rc_number], __ATOMIC_SEQ_CST);
 }
 
-static inline uint64
+static inline uint32
 clockcache_get_pin(clockcache *cc, uint32 entry_number)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
@@ -678,14 +681,10 @@ clockcache_inc_pin(clockcache *cc, uint32 entry_number)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
    debug_assert(rc_number < cc->cfg->page_capacity);
-   volatile uint64 *counter = &cc->pincount[rc_number];
-   uint64           count   = __atomic_load_n(counter, __ATOMIC_SEQ_CST);
-   do {
-      platform_assert(count != UINT64_MAX,
-                      "Pin count overflow for entry %u\n",
-                      entry_number);
-   } while (!__atomic_compare_exchange_n(
-      counter, &count, count + 1, FALSE, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+   uint32 count =
+      __atomic_add_fetch(&cc->pincount[rc_number], 1, __ATOMIC_SEQ_CST);
+   platform_assert(
+      count <= INT32_MAX, "Pin count overflow for entry %u\n", entry_number);
 }
 
 static inline void
@@ -693,7 +692,7 @@ clockcache_dec_pin(clockcache *cc, uint32 entry_number)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
    debug_assert(rc_number < cc->cfg->page_capacity);
-   uint64 refcount = __sync_fetch_and_sub(&cc->pincount[rc_number], 1);
+   uint32 refcount = __sync_fetch_and_sub(&cc->pincount[rc_number], 1);
    platform_assert(refcount != 0);
 }
 
@@ -2359,7 +2358,7 @@ clockcache_get_in_cache(clockcache      *cc,           // IN
    }
    clockcache_log(addr,
                   entry_number,
-                  "get (cached): entry %u addr %lu rc %lu\n",
+                  "get (cached): entry %u addr %lu rc %u\n",
                   entry_number,
                   addr,
                   clockcache_get_ref(cc, entry_number, tid));
@@ -2697,7 +2696,7 @@ clockcache_get_in_cache_async(clockcache_get_async_state *state, uint64 depth)
    clockcache_log(
       state->addr,
       state->entry_number,
-      "get (cached): entry %u addr %lu rc %lu\n",
+      "get (cached): entry %u addr %lu rc %u\n",
       state->entry_number,
       state->addr,
       clockcache_get_ref(state->cc, state->entry_number, state->ref_stripe));
@@ -2877,7 +2876,7 @@ clockcache_unget(clockcache *cc, page_handle *page)
 
    clockcache_log(page_handle_addr(page),
                   entry_number,
-                  "unget: entry %u addr %lu rc %lu\n",
+                  "unget: entry %u addr %lu rc %u\n",
                   entry_number,
                   page_handle_addr(page),
                   clockcache_get_ref(cc, entry_number, stripe) - 1);
@@ -3845,10 +3844,9 @@ clockcache_prefetch_page(clockcache *cc, uint64 addr, page_type type)
 void
 clockcache_print(platform_log_handle *log_handle, clockcache *cc)
 {
-   uint64   i;
-   uint32   status;
-   uint64   refcount;
-   threadid thr_i;
+   uint64 i;
+   uint32 status;
+   uint64 refcount;
 
    platform_log(log_handle,
                 "************************** CACHE CONTENTS "
@@ -3865,12 +3863,7 @@ clockcache_print(platform_log_handle *log_handle, clockcache *cc)
                       i + 63);
       }
       status   = clockcache_get_status(cc, i);
-      refcount = 0;
-      for (thr_i = 0; thr_i < CC_RC_WIDTH; thr_i++) {
-         uint64 count = clockcache_get_ref(cc, i, thr_i);
-         refcount =
-            count > UINT64_MAX - refcount ? UINT64_MAX : refcount + count;
-      }
+      refcount = clockcache_total_refs(cc, i);
       platform_log(log_handle, "0x%02x-%lu ", status, refcount);
    }
 
@@ -3894,10 +3887,10 @@ clockcache_assert_ungot(clockcache *cc, uint64 addr)
 
    if (entry_number != CC_UNMAPPED_ENTRY) {
       for (threadid tid = 0; tid < CC_RC_WIDTH; tid++) {
-         debug_only uint64 ref_count =
+         debug_only uint32 ref_count =
             clockcache_get_ref(cc, entry_number, tid);
          debug_assert(ref_count == 0,
-                      "Entry %u addr %lu has ref count %lu for stripe %lu",
+                      "Entry %u addr %lu has ref count %u for stripe %lu",
                       entry_number,
                       addr,
                       ref_count,
@@ -4083,14 +4076,7 @@ clockcache_get_read_ref(clockcache *cc, page_handle *page)
 {
    uint32 entry_no = clockcache_page_to_entry_number(cc, page);
    platform_assert(entry_no != CC_UNMAPPED_ENTRY);
-   uint64 rc_number = clockcache_get_ref_internal(cc, entry_no);
-   uint64 ref_count = 0;
-   for (threadid thr_i = 0; thr_i < CC_RC_WIDTH; thr_i++) {
-      uint64 count = clockcache_get_ref_by_number(cc, rc_number, thr_i);
-      ref_count =
-         count > UINT64_MAX - ref_count ? UINT64_MAX : ref_count + count;
-   }
-   return ref_count;
+   return clockcache_total_refs(cc, entry_no);
 }
 
 bool32

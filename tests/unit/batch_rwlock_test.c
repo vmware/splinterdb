@@ -256,23 +256,23 @@ CTEST2(batch_rwlock, more_readers_than_platform_slots)
    ASSERT_EQUAL_U(0, reader_count(&data->lock, 0));
 }
 
-CTEST2(batch_rwlock, wide_aggregate_counter)
+CTEST2(batch_rwlock, last_valid_reader)
 {
    uint64 stripe = xxxtid % BATCH_RWLOCK_READER_STRIPES;
    /* Model existing peers without starting billions of pthreads. */
-   data->lock.read_counter[stripe][0] = UINT32_MAX;
+   data->lock.read_counter[stripe][0] = INT32_MAX - 1;
    batch_rwlock_get(&data->lock, 0);
-   ASSERT_EQUAL_U((uint64)UINT32_MAX + 1, reader_count(&data->lock, 0));
+   ASSERT_EQUAL_U(INT32_MAX, reader_count(&data->lock, 0));
    ASSERT_TRUE(batch_rwlock_try_claim(&data->lock, 0));
-   ASSERT_EQUAL_U(UINT32_MAX, reader_count(&data->lock, 0));
+   ASSERT_EQUAL_U(INT32_MAX - 1, reader_count(&data->lock, 0));
    batch_rwlock_unclaim(&data->lock, 0);
-   ASSERT_EQUAL_U((uint64)UINT32_MAX + 1, reader_count(&data->lock, 0));
+   ASSERT_EQUAL_U(INT32_MAX, reader_count(&data->lock, 0));
    batch_rwlock_unget(&data->lock, 0);
-   ASSERT_EQUAL_U(UINT32_MAX, reader_count(&data->lock, 0));
+   ASSERT_EQUAL_U(INT32_MAX - 1, reader_count(&data->lock, 0));
    data->lock.read_counter[stripe][0] = 0;
 }
 
-CTEST2(batch_rwlock, overflow_never_publishes_zero)
+CTEST2(batch_rwlock, first_excess_reader_aborts_with_nonzero_count)
 {
    batch_rwlock *lock = mmap(NULL,
                              sizeof(*lock),
@@ -283,7 +283,7 @@ CTEST2(batch_rwlock, overflow_never_publishes_zero)
    ASSERT_TRUE(lock != MAP_FAILED);
    batch_rwlock_init(lock);
    uint64 stripe                 = xxxtid % BATCH_RWLOCK_READER_STRIPES;
-   lock->read_counter[stripe][0] = UINT64_MAX;
+   lock->read_counter[stripe][0] = INT32_MAX;
    threadid tid                  = xxxtid;
    pid_t    child                = fork();
    ASSERT_TRUE(child >= 0);
@@ -299,7 +299,7 @@ CTEST2(batch_rwlock, overflow_never_publishes_zero)
    ASSERT_EQUAL(child, waitpid(child, &status, 0));
    ASSERT_TRUE(WIFSIGNALED(status));
    ASSERT_EQUAL(SIGABRT, WTERMSIG(status));
-   ASSERT_EQUAL_U(UINT64_MAX, lock->read_counter[stripe][0]);
+   ASSERT_EQUAL_U((uint32)INT32_MAX + 1, lock->read_counter[stripe][0]);
    ASSERT_EQUAL(0, munmap(lock, sizeof(*lock)));
 }
 

@@ -28,23 +28,19 @@ batch_rwlock_reader_stripe(void)
    return platform_get_tid() % BATCH_RWLOCK_READER_STRIPES;
 }
 
-/* Do not publish a wrapped counter, even transiently: a writer could mistake
- * it for a drained stripe. Counter exhaustion is a programming/resource
- * limit, not a limit on registered threads. */
+/* Leave the high bit for overflow so the first excess reference still
+ * blocks writers while the assertion fires. */
 static inline void
-batch_rwlock_reader_inc(volatile uint64 *counter)
+batch_rwlock_reader_inc(volatile uint32 *counter)
 {
-   uint64 old = __atomic_load_n(counter, __ATOMIC_RELAXED);
-   do {
-      platform_assert(old < UINT64_MAX, "batch reader counter overflow");
-   } while (!__atomic_compare_exchange_n(
-      counter, &old, old + 1, FALSE, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED));
+   uint32 count = __atomic_add_fetch(counter, 1, __ATOMIC_SEQ_CST);
+   platform_assert(count <= INT32_MAX, "batch reader counter overflow");
 }
 
 static inline void
-batch_rwlock_reader_dec(volatile uint64 *counter)
+batch_rwlock_reader_dec(volatile uint32 *counter)
 {
-   debug_only uint64 old = __atomic_fetch_sub(counter, 1, __ATOMIC_SEQ_CST);
+   debug_only uint32 old = __atomic_fetch_sub(counter, 1, __ATOMIC_SEQ_CST);
    debug_assert(old > 0, "batch reader counter underflow");
 }
 

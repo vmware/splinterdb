@@ -14,10 +14,14 @@ to another thread because it carries no reader reference during that interval.
 Each stripe row starts on a cache-line boundary. Debug builds provide a
 quiescence-configured scheduling hook for the reader-admission regression test.
 
-Batch readers and clockcache readers/pins use 64-bit counters. Increments check
-exhaustion before publishing a wrapped counter, so a writer or evictor cannot
-mistake overflow for zero readers/pins. Aggregate cache-reference diagnostics
-saturate at `UINT64_MAX` and are not ownership predicates.
+Batch readers, cache readers and pins use unsigned 32-bit counters. Each
+acquisition performs one sequentially consistent atomic increment. A release
+build asserts that the result is at most `INT32_MAX` (2,147,483,647)
+outstanding references per reader stripe or pins per page. Reserving the
+high bit means the first excess increment leaves a nonzero count while
+the assertion fires. This assumes fewer than 2³¹ further increments can
+race the fatal assertion. Counts across cache stripes are summed in 64 bits
+for diagnostics.
 
 `page_handle.read_ref_stripe` records the acquiring cache stripe explicitly.
 Release and write upgrade use that receipt even after a thread handoff or the
@@ -25,10 +29,10 @@ acquiring thread exits. The async cache state retains a separate statistics TID;
 its stripe uses existing alignment padding, keeping the 320-byte inline state
 buffer and the 16-byte page handle unchanged.
 
-At four cache reader stripes, reader/pin metadata grows from 9 to 40 bytes per
-cached page: an additional 7.75 MiB per GiB of 4096-byte cached pages. A release
-batch lock is 8256 bytes at 32 stripes, compared with 4160 bytes on the base
-commit. These changes are in-memory only and do not change the disk format.
+At four cache reader stripes, reader and pin metadata use 20 bytes per
+cached page, up from 9 bytes on main. This adds 2.75 MiB per GiB of 4 KiB
+cached pages. With 32 stripes the release batch lock occupies 4,160 bytes,
+the same size as on main. These changes do not affect the disk format.
 
 This is the first step toward removing participant-count caps. The platform
 registration allocator, statistics arrays, scratch arrays, task state, WAL
@@ -39,9 +43,10 @@ registration limit has not been removed by this change.
 
 Focused batch tests cover colliding readers/claimants, the admission race,
 cross-stripe claim transfer, shared-process draining, 128 simultaneous synthetic
-identities beyond the platform registration range, wide counts, and pre-wrap
-failure. Cache tests exceed the old 16-bit reader and 8-bit pin limits and retain
-cross-thread/async/after-thread-exit receipt coverage.
+identities beyond the platform registration range, the last valid count, and
+failure on the first excess reference. Cache tests cover the last valid
+reader and pin increments, 64-bit reference totals, and release after a
+thread handoff, asynchronous operation or thread exit.
 
 Build and run the focused suites with:
 
@@ -57,5 +62,5 @@ The reproducible paired comparison harness is documented in
 It preserves exact build identities, raw per-thread samples, tail latencies,
 synchronized insertion slowdowns, and independent reopen verification.
 
-The [2026-12-29 comparison on fox](../benchmarks/striped_counters/RESULTS.md)
+The [original 64-bit comparison on fox](../benchmarks/striped_counters/RESULTS.md)
 reports throughput, latency, memory use, validation and machine variability.

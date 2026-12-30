@@ -1495,15 +1495,24 @@ CTEST2(writeback_set, test_pin_count_exceeds_uint8)
    cache_unpin(cc, &page);
    ASSERT_EQUAL_U(
       0, __atomic_load_n(&data->cc.pincount[rc_number], __ATOMIC_SEQ_CST));
+
+   // Also exercise the last valid pin without allocating billions of handles.
+   volatile uint32 *pins = &data->cc.pincount[rc_number];
+   __atomic_store_n(pins, INT32_MAX - 1, __ATOMIC_SEQ_CST);
+   cache_pin(cc, &page);
+   ASSERT_EQUAL_U(INT32_MAX, __atomic_load_n(pins, __ATOMIC_SEQ_CST));
+   cache_unpin(cc, &page);
+   ASSERT_EQUAL_U(INT32_MAX - 1, __atomic_load_n(pins, __ATOMIC_SEQ_CST));
+   __atomic_store_n(pins, 0, __ATOMIC_SEQ_CST);
    cache_unlock(cc, &page);
    cache_unclaim(cc, &page);
    cache_unget(cc, &page);
    cache_assert_free(cc);
 }
 
-/* Seed large counts rather than requiring billions of simultaneously owned
- * handles. Restore the one real reference before touching the cache again. */
-CTEST2(writeback_set, test_read_ref_total_is_wide_and_saturates)
+/* Seed the stripes so one more get reaches the last valid count. Restore
+ * the original reference before releasing the page. */
+CTEST2(writeback_set, test_read_ref_total_exceeds_uint32)
 {
    cache      *cc   = (cache *)&data->cc;
    uint64      addr = alloc_and_dirty_extent(&data->cc, &data->al);
@@ -1513,18 +1522,19 @@ CTEST2(writeback_set, test_read_ref_total_is_wide_and_saturates)
    uint64 rc_number =
       entry % data->cc.cfg->cacheline_capacity * PLATFORM_CACHELINE_SIZE
       + entry / data->cc.cfg->cacheline_capacity;
-   uint64 value    = (uint64)UINT32_MAX + 1;
-   uint64 expected = value * CC_RC_WIDTH;
+   uint64 expected = (uint64)MAX_READ_REFCOUNT * CC_RC_WIDTH;
    for (uint32 stripe = 0; stripe < CC_RC_WIDTH; stripe++) {
       __atomic_store_n(
          &data->cc.refcount[stripe * data->cc.cfg->page_capacity + rc_number],
-         value,
+         MAX_READ_REFCOUNT - (stripe == page.read_ref_stripe),
          __ATOMIC_SEQ_CST);
    }
+   ASSERT_EQUAL_U(expected - 1, cache_get_read_ref(cc, &page));
+   page_handle last;
+   ASSERT_TRUE(SUCCESS(cache_get(cc, addr, TRUE, PAGE_TYPE_MISC, &last)));
    ASSERT_EQUAL_U(expected, cache_get_read_ref(cc, &page));
-   __atomic_store_n(
-      &data->cc.refcount[rc_number], UINT64_MAX, __ATOMIC_SEQ_CST);
-   ASSERT_EQUAL_U(UINT64_MAX, cache_get_read_ref(cc, &page));
+   cache_unget(cc, &last);
+   ASSERT_EQUAL_U(expected - 1, cache_get_read_ref(cc, &page));
    for (uint32 stripe = 0; stripe < CC_RC_WIDTH; stripe++) {
       __atomic_store_n(
          &data->cc.refcount[stripe * data->cc.cfg->page_capacity + rc_number],

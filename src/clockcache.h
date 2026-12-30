@@ -172,9 +172,9 @@ struct clockcache {
 
    // Distributed locks (the write bit is in the status uint32 of the entry)
    buffer_handle    rc_bh;
-   volatile uint64 *refcount;
+   volatile uint32 *refcount;
    buffer_handle    pincount_bh;
-   volatile uint64 *pincount; // Convenience pointer for pincount_bh
+   volatile uint32 *pincount; // Convenience pointer for pincount_bh
 
    // Clock hands and related metadata
    volatile uint32   evict_hand;
@@ -207,8 +207,8 @@ struct clockcache {
    cache_stats stats[MAX_THREADS];
 };
 
-_Static_assert(sizeof(((clockcache *)NULL)->refcount[0]) == sizeof(uint64),
-               "Reader stripes must have 64-bit counts");
+_Static_assert(CC_RC_WIDTH <= UINT64_MAX / UINT32_MAX,
+               "All reader stripes must fit in a 64-bit sum");
 
 /*
  *-----------------------------------------------------------------------------

@@ -44,7 +44,7 @@ struct batch_rwlock {
    batch_claimlock write_lock[BATCH_RWLOCK_LOCKS_PER_BATCH];
    /* Each stripe starts on its own cache line. Threads sharing a stripe
     * contribute to an aggregate count; no row belongs to one thread. */
-   volatile uint64 read_counter[BATCH_RWLOCK_READER_STRIPES]
+   volatile uint32 read_counter[BATCH_RWLOCK_READER_STRIPES]
                                [BATCH_RWLOCK_LOCKS_PER_BATCH];
 #if SPLINTER_DEBUG
    /* Configure only while the lock is quiescent. Used to force the reader

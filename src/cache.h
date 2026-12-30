@@ -85,12 +85,9 @@ typedef struct cache_stats {
  */
 #define MAX_PAGES_PER_EXTENT 32lu
 
-/*
- * Maximum count in one reader stripe. A stripe can account for references
- * from any number of threads. Incrementing must detect exhaustion before
- * publishing a wrapped value.
- */
-#define MAX_READ_REFCOUNT UINT64_MAX
+/* Maximum references per stripe. Reserve the high bit so the first
+ * overflowing atomic increment leaves the stripe visibly occupied. */
+#define MAX_READ_REFCOUNT INT32_MAX
 
 // This is probably necessary:
 _Static_assert(IS_POWER_OF_2(MAX_PAGES_PER_EXTENT),
@@ -976,7 +973,7 @@ cache_count_dirty(cache *cc)
  * cache_get_read_ref
  *
  * Testing facility.
- * Returns the number of references to page, saturating at UINT64_MAX.
+ * Returns the sum of the page's reader stripes in a 64-bit value.
  * This is a concurrent diagnostic snapshot, not an ownership check.
  *-----------------------------------------------------------------------------
  */
