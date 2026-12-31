@@ -223,6 +223,8 @@ function forked_child_tests() {
     # MSan cannot see what other processes write to shared memory, and so it
     # reports values that they initialized.
     if [[ "$BINDIR" != *-msan* ]]; then
+        # 40 sec
+        run unit/splinterdb_sharing_test
         # 30 sec
         run unit/splinterdb_forked_child_test
     fi

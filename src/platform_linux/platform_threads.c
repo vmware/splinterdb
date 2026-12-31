@@ -8,6 +8,7 @@
 #include "wait.h"
 #include <sys/mman.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 __thread threadid xxxtid = INVALID_TID;
@@ -39,6 +40,15 @@ typedef struct process_state {
    // The last thread has gone, and the callbacks are running.
    bool32                            terminating;
    process_event_callback_list_node *callbacks;
+   process_event_callback_list_node *atexit_callbacks;
+   // Set when the process registers its first thread. Before that, it has not
+   // used what it has inherited.
+   uint64           number;
+   process_counter *counters;
+   // How often platform_forbid_fork() is in effect.
+   uint64 num_fork_forbidden;
+   // An ancestor of this process forked while that was forbidden.
+   bool32 forked_while_forbidden;
 } process_state;
 
 static process_state this_process;
@@ -79,6 +89,10 @@ typedef struct id_allocator {
    threadid_allocator tid_allocator;
    pid_allocator      pid_allocator;
    thread_invocation  thread_invocations[MAX_THREADS];
+   // All that have ever registered a thread.
+   uint64 num_processes;
+   // A process which had this has forked, so others may have it too.
+   bool32 is_shared;
 } id_allocator;
 
 // This will be allocated in shared memory so that it is shared by all
@@ -93,7 +107,23 @@ process_state_init(void)
    platform_assert_status_ok(rc);
 }
 
-static void
+/* Hold the lock during the fork, so that the child gets a consistent copy. */
+MIGHT_SPIN ENTERS_SPIN_SECTION static void
+process_before_fork(void)
+{
+   if (id_alloc != NULL) {
+      __atomic_store_n(&id_alloc->is_shared, TRUE, __ATOMIC_RELAXED);
+   }
+   platform_spin_lock(&this_process.lock);
+}
+
+LEAVES_SPIN_SECTION static void
+process_after_fork_parent(void)
+{
+   platform_spin_unlock(&this_process.lock);
+}
+
+LEAVES_SPIN_SECTION static void
 process_after_fork_child(void)
 {
    /*
@@ -102,8 +132,14 @@ process_after_fork_child(void)
     */
    xxxtid = INVALID_TID;
    xxxpid = INVALID_TID;
-   // Another thread of the parent may have held the lock.
+
+   bool32 forbidden = this_process.forked_while_forbidden
+                      || this_process.num_fork_forbidden != 0;
+   process_counter *counters = this_process.counters;
+   platform_spin_unlock(&this_process.lock);
    process_state_init();
+   this_process.forked_while_forbidden = forbidden;
+   this_process.counters               = counters;
 }
 
 MIGHT_WAIT static void
@@ -116,6 +152,9 @@ thread_registration_destructor(void *arg)
    }
 }
 
+MIGHT_WAIT static void
+process_exit_handler(void);
+
 static void
 process_init_once(void)
 {
@@ -125,8 +164,19 @@ process_init_once(void)
                                 thread_registration_destructor);
    platform_assert(ret == 0);
 
-   ret = pthread_atfork(NULL, NULL, process_after_fork_child);
+   ret = pthread_atfork(
+      process_before_fork, process_after_fork_parent, process_after_fork_child);
    platform_assert(ret == 0);
+
+   ret = atexit(process_exit_handler);
+   platform_assert(ret == 0);
+}
+
+static platform_status
+process_init_if_needed(void)
+{
+   return CONST_STATUS(
+      pthread_once(&process_init_once_control, process_init_once));
 }
 
 static platform_status
@@ -158,9 +208,9 @@ static platform_status
 id_allocator_init_if_needed(void)
 {
    // Do this first, so that a forked child starts over all that follows.
-   int ret = pthread_once(&process_init_once_control, process_init_once);
-   if (ret != 0) {
-      return CONST_STATUS(ret);
+   platform_status rc = process_init_if_needed();
+   if (!SUCCESS(rc)) {
+      return rc;
    }
 
    if (id_alloc == NULL) {
@@ -310,6 +360,14 @@ ensure_xxxpid_is_setup(void)
    platform_status rc     = STATUS_OK;
    yield_waiter    waiter = YIELD_WAITER;
 
+   if (this_process.forked_while_forbidden) {
+      platform_error_log("This process cannot use SplinterDB, because it was "
+                         "forked while its parent had a database open which is "
+                         "not in shared memory. Set use_shmem to share a "
+                         "database with forked processes.\n");
+      return STATUS_NOTSUP;
+   }
+
    platform_spin_lock(&this_process.lock);
    while (this_process.terminating) {
       platform_spin_unlock(&this_process.lock);
@@ -324,6 +382,15 @@ ensure_xxxpid_is_setup(void)
       rc = STATUS_BUSY;
    } else {
       this_process.num_threads++;
+      if (this_process.number == 0) {
+         this_process.number =
+            __sync_add_and_fetch(&id_alloc->num_processes, 1);
+         for (process_counter *counter = this_process.counters; counter != NULL;
+              counter                  = counter->next)
+         {
+            __sync_fetch_and_add(counter->num_processes, 1);
+         }
+      }
    }
    platform_spin_unlock(&this_process.lock);
 
@@ -335,17 +402,50 @@ ensure_xxxpid_is_setup(void)
    return rc;
 }
 
-/* Removes and returns a callback, or NULL if there is none. */
-MIGHT_SPIN static process_event_callback_list_node *
-take_callback(void)
+MIGHT_SPIN static void
+add_callback(process_event_callback_list_node **list,
+             process_event_callback_list_node  *node)
 {
    platform_spin_lock(&this_process.lock);
-   process_event_callback_list_node *node = this_process.callbacks;
-   if (node != NULL) {
-      this_process.callbacks = node->next;
+   node->next = *list;
+   *list      = node;
+   platform_spin_unlock(&this_process.lock);
+}
+
+/* Returns FALSE if the node is not on the list. */
+MIGHT_SPIN static bool32
+remove_callback(process_event_callback_list_node **list,
+                process_event_callback_list_node  *node)
+{
+   platform_spin_lock(&this_process.lock);
+   process_event_callback_list_node **link = list;
+   while (*link != NULL && *link != node) {
+      link = &(*link)->next;
+   }
+   bool32 found = *link != NULL;
+   if (found) {
+      *link = node->next;
    }
    platform_spin_unlock(&this_process.lock);
-   return node;
+   return found;
+}
+
+/* Removes each callback before it runs. They may wait, so hold no lock. */
+MIGHT_WAIT static void
+run_callbacks(process_event_callback_list_node **list)
+{
+   while (TRUE) {
+      platform_spin_lock(&this_process.lock);
+      process_event_callback_list_node *node = *list;
+      if (node != NULL) {
+         *list = node->next;
+      }
+      platform_spin_unlock(&this_process.lock);
+      if (node == NULL) {
+         return;
+      }
+      node->termination(xxxpid, node->arg);
+   }
 }
 
 /*
@@ -366,11 +466,7 @@ decref_xxxpid(void)
       return;
    }
 
-   // These wait for I/O and for threads to end, so do not hold the lock.
-   process_event_callback_list_node *node;
-   while ((node = take_callback()) != NULL) {
-      node->termination(xxxpid, node->arg);
-   }
+   run_callbacks(&this_process.callbacks);
 
    platform_spin_lock(&this_process.lock);
    deallocate_pid(xxxpid);
@@ -386,24 +482,79 @@ platform_linux_add_process_event_callback(
    platform_assert(xxxpid < INVALID_TID,
                    "A process without registered threads cannot add a "
                    "callback\n");
-
-   platform_spin_lock(&this_process.lock);
-   node->next             = this_process.callbacks;
-   this_process.callbacks = node;
-   platform_spin_unlock(&this_process.lock);
+   add_callback(&this_process.callbacks, node);
 }
 
 void
 platform_linux_remove_process_event_callback(
    process_event_callback_list_node *node)
 {
+   bool32 found = remove_callback(&this_process.callbacks, node);
+   platform_assert(found, "This process has no such callback\n");
+}
+
+void
+platform_add_atexit_callback(process_event_callback_list_node *node)
+{
+   platform_status rc = process_init_if_needed();
+   platform_assert_status_ok(rc);
+   add_callback(&this_process.atexit_callbacks, node);
+}
+
+bool32
+platform_remove_atexit_callback(process_event_callback_list_node *node)
+{
+   platform_status rc = process_init_if_needed();
+   platform_assert_status_ok(rc);
+   return remove_callback(&this_process.atexit_callbacks, node);
+}
+
+uint64
+platform_get_process_number(void)
+{
+   return this_process.number;
+}
+
+void
+platform_add_process_counter(process_counter *counter)
+{
    platform_spin_lock(&this_process.lock);
-   process_event_callback_list_node **link = &this_process.callbacks;
-   while (*link != node) {
-      platform_assert(*link != NULL, "This process has no such callback\n");
+   // Or else, this process would be counted again later.
+   platform_assert(this_process.number != 0);
+   __sync_fetch_and_add(counter->num_processes, 1);
+   counter->next         = this_process.counters;
+   this_process.counters = counter;
+   platform_spin_unlock(&this_process.lock);
+}
+
+void
+platform_remove_process_counter(process_counter *counter)
+{
+   platform_spin_lock(&this_process.lock);
+   process_counter **link = &this_process.counters;
+   while (*link != counter) {
+      platform_assert(*link != NULL);
       link = &(*link)->next;
    }
-   *link = node->next;
+   *link = counter->next;
+   __sync_fetch_and_sub(counter->num_processes, 1);
+   platform_spin_unlock(&this_process.lock);
+}
+
+void
+platform_forbid_fork(void)
+{
+   platform_spin_lock(&this_process.lock);
+   this_process.num_fork_forbidden++;
+   platform_spin_unlock(&this_process.lock);
+}
+
+void
+platform_allow_fork(void)
+{
+   platform_spin_lock(&this_process.lock);
+   platform_assert(0 < this_process.num_fork_forbidden);
+   this_process.num_fork_forbidden--;
    platform_spin_unlock(&this_process.lock);
 }
 
@@ -446,13 +597,38 @@ thread_registration_cleanup_function(void *arg)
 }
 
 /*
- * platform_register_thread(): Register this new thread.
+ * exit() ends all threads wherever they are. Do not let that happen to those
+ * which may hold something that another process waits for, and finish the I/O
+ * of this process. Other threads which use SplinterDB now are on their own.
+ */
+MIGHT_WAIT static void
+process_exit_handler(void)
+{
+   if (id_alloc == NULL
+       || !__atomic_load_n(&id_alloc->is_shared, __ATOMIC_RELAXED))
+   {
+      return;
+   }
+   run_callbacks(&this_process.atexit_callbacks);
+   if (xxxtid != INVALID_TID) {
+      platform_deregister_thread();
+   }
+}
+
+int
+platform_register_thread(void)
+{
+   return SUCCESS(platform_try_register_thread()) ? 0 : -1;
+}
+
+/*
+ * platform_try_register_thread(): Register this new thread.
  *
  * Registration implies:
  *  - Acquire a new thread ID (index) for this to-be-active thread
  */
-int
-platform_register_thread(void)
+platform_status
+platform_try_register_thread(void)
 {
    platform_status status;
    threadid        thread_tid = xxxtid;
@@ -469,14 +645,14 @@ platform_register_thread(void)
       platform_error_log("platform_register_thread: id allocator init failed: "
                          "%s\n",
                          platform_status_to_string(status));
-      return -1;
+      return status;
    }
 
    status = ensure_xxxpid_is_setup();
    if (!SUCCESS(status)) {
       platform_error_log("platform_register_thread: PID setup failed: %s\n",
                          platform_status_to_string(status));
-      return -1;
+      return status;
    }
 
    thread_tid = allocate_threadid();
@@ -485,7 +661,7 @@ platform_register_thread(void)
       decref_xxxpid();
       platform_error_log("platform_register_thread: thread id allocation "
                          "failed\n");
-      return -1;
+      return STATUS_BUSY;
    }
 
    platform_assert(thread_tid < MAX_THREADS);
@@ -498,10 +674,10 @@ platform_register_thread(void)
       decref_xxxpid();
       platform_error_log("platform_register_thread: cleanup arm failed: %s\n",
                          platform_status_to_string(status));
-      return -1;
+      return status;
    }
 
-   return 0;
+   return STATUS_OK;
 }
 
 

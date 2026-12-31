@@ -167,6 +167,8 @@ struct task_system {
     * tasks defer recursive waits instead of growing a chain on the stack.
     * Each registered thread exclusively accesses its own slot. */
    bool32 blocking_wait_active[MAX_THREADS];
+   // Added by the process which runs the background threads, if there are any.
+   process_event_callback_list_node atexit_callback;
 };
 
 __attribute__((warn_unused_result)) static inline bool32
@@ -210,6 +212,13 @@ task_system_init(task_system              *system,
  */
 MIGHT_WAIT void
 task_system_deinit(task_system *ts);
+
+/*
+ * Stop the background threads, if this process runs them. Other processes can
+ * go on using the task system. They then run all tasks themselves.
+ */
+MIGHT_WAIT void
+task_system_stop_threads(task_system *ts);
 
 /* Enqueue a caller-provided task. Ownership transfers to the queue, and a
  * worker may already have run the task and freed it by the time we return. */

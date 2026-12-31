@@ -153,7 +153,7 @@ CTEST2(splinterdb_forked_child, test_data_structures_handles)
                       platform_get_tid());
    }
 
-   // Only parent can close Splinter
+   // Only the parent closes SplinterDB here
    if (pid) {
 
       safe_wait();
@@ -241,7 +241,7 @@ CTEST2(splinterdb_forked_child, test_one_insert_then_close_bug)
       platform_assert(rc == 0, "Child insert failed: rc=%d", rc);
    }
 
-   // Only parent can close Splinter
+   // Only the parent closes SplinterDB here
    if (pid) {
       platform_default_log("OS-pid=%d, ThreadID=%lu: "
                            "Waiting for child pid=%d to complete ...\n",
@@ -484,7 +484,7 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
       }
    }
 
-   // Only parent can close Splinter
+   // Only the parent closes SplinterDB here
    if (data->am_parent && pid) {
       platform_default_log("OS-pid=%d, ThreadID=%lu: "
                            "Waiting for child pid=%d to complete ...\n",

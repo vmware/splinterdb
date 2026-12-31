@@ -29,6 +29,7 @@
 #include "platform_assert.h"
 #include "wait.h"
 #include "platform_units.h"
+#include "platform_sharers.h"
 #include "platform_threads.h"
 #include "poison.h"
 #include "batch_rwlock.h"
@@ -70,10 +71,12 @@ typedef struct splinterdb {
    bool               we_created_heap;
    batch_rwlock       stats_lock;
    splinterdb_blob   *blobs;
+   platform_sharers   sharers; // unless it is in private memory
 } splinterdb;
 
 struct splinterdb_blob {
    splinterdb      *owner;
+   uint64           creator; // the number of the process that must release it
    uint64           meta_head;
    slice            descriptor;
    splinterdb_blob *next;
@@ -126,6 +129,13 @@ static inline void
 splinterdb_stats_write_unlock(splinterdb *kvs)
 {
    batch_rwlock_full_unlock(&kvs->stats_lock, SPLINTERDB_STATS_LOCK_IDX);
+}
+
+/* Whether forked processes can use the database too. */
+static inline bool32
+splinterdb_is_shared(const splinterdb *kvs)
+{
+   return kvs->heap_id != PROCESS_PRIVATE_HEAP_ID;
 }
 
 /*
@@ -586,6 +596,13 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       return platform_status_to_int(status);
    }
 
+   // A forked child could not use a database in private memory.
+   const bool32 is_private =
+      !kvs_cfg->use_shmem && kvs_cfg->heap_id == PROCESS_PRIVATE_HEAP_ID;
+   if (is_private) {
+      platform_forbid_fork();
+   }
+
    // Allocate a shared segment if so requested. For now, we hard-code
    // the required size big enough to run most tests. Eventually this
    // has to be calculated here based on other run-time params.
@@ -652,6 +669,17 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
    kvs->effective_cfg.heap_id = use_this_heap_id;
    if (created_shmem_size != 0) {
       kvs->effective_cfg.shmem_size = created_shmem_size;
+   }
+
+   if (!is_private) {
+      status = platform_sharers_init(&kvs->sharers);
+      if (!SUCCESS(status)) {
+         platform_error_log("Failed to share SplinterDB device '%s' with "
+                            "forked processes: %s\n",
+                            kvs_cfg->filename,
+                            platform_status_to_string(status));
+         goto deinit_kvhandle;
+      }
    }
 
    kvs->io_handle = io_handle_create(&kvs->io_cfg, kvs->heap_id);
@@ -742,6 +770,9 @@ deinit_system:
 deinit_iohandle:
    io_handle_destroy(kvs->io_handle);
 io_handle_create_failed:
+   if (!is_private) {
+      platform_sharers_deinit(&kvs->sharers);
+   }
 deinit_kvhandle:
    // Depending on the place where a configuration / setup error lead
    // us to here via a 'goto', heap_id handle, if in use, may be in a
@@ -758,6 +789,9 @@ deinit_kvhandle:
       if (kvs) {
          platform_free(use_this_heap_id, kvs);
       }
+   }
+   if (is_private) {
+      platform_allow_fork();
    }
 
    return platform_status_to_int(status);
@@ -839,40 +873,67 @@ splinterdb_get_cost_stats(splinterdb *kvs, splinterdb_cost_stats *stats)
    return 0;
 }
 
-/*
- *-----------------------------------------------------------------------------
- * splinterdb_close --
- *
- *      Close a splinterdb, flushing to disk and releasing resources.
- *      Platform heap memory is also destroyed when closing SplinterDB.
- *
- * Results:
- *      0 when all acknowledged data is recoverable (possibly after replay or
- *      allocator reconstruction).  Without force, an error closes nothing and
- *      leaves *kvs_in open and usable.  With force, an error means preservation
- *      could not be guaranteed, but teardown still completes.
- *
- * Side effects:
- *      On success or any forced close, *kvs_in is freed and set to NULL.
- *-----------------------------------------------------------------------------
- */
-MIGHT_HELP int
-splinterdb_close(splinterdb **kvs_in, bool32 force) // IN
+/* Returns a blob value which this process has created, or NULL. */
+MIGHT_WAIT static splinterdb_blob *
+splinterdb_find_own_blob(splinterdb *kvs)
 {
-   splinterdb *kvs = *kvs_in;
-   platform_assert(kvs != NULL);
-   splinterdb_assert_thread_registered();
+   uint64 self = platform_get_process_number();
+   splinterdb_blob_list_lock(kvs);
+   splinterdb_blob *blob = kvs->blobs;
+   while (blob != NULL && blob->creator != self) {
+      blob = blob->next;
+   }
+   splinterdb_blob_list_unlock(kvs);
+   return blob;
+}
 
-   // Close requires that all other API calls have stopped. Drop
-   // standalone references before core_unmount persists the allocation map.
-   if (kvs->blobs != NULL && !force) {
-      return EBUSY;
+/*
+ * Leave the database to the other processes which still use it, or to nobody.
+ * Returns the same as splinterdb_close(). The caller holds the lock on the
+ * sharers, and this releases it.
+ */
+MIGHT_HELP static platform_status
+splinterdb_detach(splinterdb *kvs, bool32 may_be_last_user, bool32 force)
+{
+   // Any of the others may crash later, so do not leave this to the last one.
+   int rc = splinterdb_durable_barrier(kvs, SPLINTERDB_NOTIFICATION_BLOCKING);
+   if (rc != 0 && !force) {
+      platform_sharers_unlock(&kvs->sharers);
+      return CONST_STATUS(rc);
    }
-   while (kvs->blobs != NULL) {
-      message value = message_create_internal(
-         MESSAGE_TYPE_INVALID, kvs->spl.cc, kvs->blobs->descriptor);
-      splinterdb_blob_release(&value);
+   if (rc == 0 && may_be_last_user && kvs->spl.cfg.use_log) {
+      // If nobody closes the database after this, then the next open recovers.
+      // Do not make it replay the log. This comes second, because a process
+      // that has crashed may keep it from ever finishing.
+      platform_status checkpoint_rc = core_checkpoint(&kvs->spl, 0);
+      if (!SUCCESS(checkpoint_rc)) {
+         platform_error_log("The checkpoint failed, so the next open may have "
+                            "to replay the log: %s\n",
+                            platform_status_to_string(checkpoint_rc));
+      }
    }
+
+   // Stop all that runs in this process, and then unmap what that has used.
+   task_system_stop_threads(&kvs->task_sys);
+   io_handle_detach(kvs->io_handle);
+   core_detach(&kvs->spl);
+   clockcache_detach(&kvs->cache_handle);
+
+   platform_heap_id heap_id         = kvs->heap_id;
+   bool             we_created_heap = kvs->we_created_heap;
+   platform_sharers_leave(&kvs->sharers);
+   // Now another process may free kvs. If there is none, the OS does that.
+   if (we_created_heap) {
+      platform_heap_detach(&heap_id);
+   }
+   return CONST_STATUS(rc);
+}
+
+/* Close a database which all other processes have closed already. */
+MIGHT_HELP static platform_status
+splinterdb_close_last(splinterdb *kvs, bool32 force)
+{
+   platform_assert(kvs->blobs == NULL);
 
    // Print stats if shared memory is enabled.
    if (kvs->heap_id) {
@@ -891,15 +952,7 @@ splinterdb_close(splinterdb **kvs_in, bool32 force) // IN
     * says that preservation could not be guaranteed.
     */
    if (!SUCCESS(status) && !force) {
-      platform_error_log("SplinterDB remains open because it could not be "
-                         "closed with guaranteed data preservation: %s\n",
-                         platform_status_to_string(status));
-      return platform_status_to_int(status);
-   }
-   if (!SUCCESS(status)) {
-      platform_error_log("SplinterDB was forcibly closed, but data "
-                         "preservation could not be guaranteed: %s\n",
-                         platform_status_to_string(status));
+      return status;
    }
    io_wait_all(kvs->io_handle);
    clockcache_deinit(&kvs->cache_handle);
@@ -912,6 +965,11 @@ splinterdb_close(splinterdb **kvs_in, bool32 force) // IN
    task_system_deinit(&kvs->task_sys);
    io_handle_destroy(kvs->io_handle);
    batch_rwlock_deinit(&kvs->stats_lock);
+   if (splinterdb_is_shared(kvs)) {
+      platform_sharers_deinit(&kvs->sharers);
+   } else {
+      platform_allow_fork();
+   }
 
    // Free resources carefully to avoid ASAN-test failures
    platform_heap_id heap_id         = kvs->heap_id;
@@ -920,12 +978,96 @@ splinterdb_close(splinterdb **kvs_in, bool32 force) // IN
    if (we_created_heap) {
       platform_heap_destroy(&heap_id);
    }
-   *kvs_in = (splinterdb *)NULL;
 
    /*
     * The instance is gone either way; a non-OK status here reports what the
     * unmount could not guarantee about the data, not a failure to close.
     */
+   return status;
+}
+
+/* Close a database which other processes may have open, too. */
+MIGHT_HELP static platform_status
+splinterdb_close_shared(splinterdb *kvs, bool32 force)
+{
+   // The others cannot decide what to do before this process has left.
+   platform_sharers_lock(&kvs->sharers);
+   bool32 others_have_it_open = platform_sharers_have_others(&kvs->sharers);
+   bool32 others_have_used_it = // and have not closed it
+      platform_sharers_have_other_users(&kvs->sharers);
+   if (!others_have_it_open && !others_have_used_it) {
+      platform_sharers_unlock(&kvs->sharers);
+      return splinterdb_close_last(kvs, force);
+   }
+
+   if (!others_have_it_open) {
+      // They may have been in the middle of anything, and they may have held
+      // references. So do not rely on what is in memory.
+      platform_error_log("A process has ended without closing SplinterDB, so "
+                         "the next open must recover.\n");
+   }
+   // Those that have it open, but have not used it, may never close it.
+   bool32 may_be_last_user = !others_have_it_open || !others_have_used_it;
+   return splinterdb_detach(kvs, may_be_last_user, force);
+}
+
+/*
+ *-----------------------------------------------------------------------------
+ * splinterdb_close --
+ *
+ *      Close a splinterdb, flushing to disk and releasing resources.
+ *      Platform heap memory is also destroyed when closing SplinterDB.
+ *
+ *      If other processes still use the database, this only detaches the
+ *      calling process from it.  The last process does the rest.
+ *
+ * Results:
+ *      0 when all acknowledged data is recoverable (possibly after replay or
+ *      allocator reconstruction).  Without force, an error closes nothing and
+ *      leaves *kvs_in open and usable.  With force, an error means preservation
+ *      could not be guaranteed, but teardown still completes.  In either case,
+ *      an error leaves *kvs_in open if the calling thread cannot be registered.
+ *
+ * Side effects:
+ *      On success or any forced close, *kvs_in is freed and set to NULL.
+ *-----------------------------------------------------------------------------
+ */
+MIGHT_HELP int
+splinterdb_close(splinterdb **kvs_in, bool32 force) // IN
+{
+   splinterdb *kvs = *kvs_in;
+   platform_assert(kvs != NULL);
+   int rc = splinterdb_ensure_thread_registered();
+   if (rc != 0) {
+      return rc;
+   }
+
+   // Close requires that all other API calls of this process have stopped.
+   splinterdb_blob *blob;
+   while ((blob = splinterdb_find_own_blob(kvs)) != NULL) {
+      if (!force) {
+         return EBUSY;
+      }
+      message value = message_create_internal(
+         MESSAGE_TYPE_INVALID, kvs->spl.cc, blob->descriptor);
+      splinterdb_blob_release(&value);
+   }
+
+   platform_status status = splinterdb_is_shared(kvs)
+                               ? splinterdb_close_shared(kvs, force)
+                               : splinterdb_close_last(kvs, force);
+   if (!SUCCESS(status) && !force) {
+      platform_error_log("SplinterDB remains open because it could not be "
+                         "closed with guaranteed data preservation: %s\n",
+                         platform_status_to_string(status));
+      return platform_status_to_int(status);
+   }
+   if (!SUCCESS(status)) {
+      platform_error_log("SplinterDB was forcibly closed, but data "
+                         "preservation could not be guaranteed: %s\n",
+                         platform_status_to_string(status));
+   }
+   *kvs_in = (splinterdb *)NULL;
    return platform_status_to_int(status);
 }
 
@@ -1156,7 +1298,8 @@ splinterdb_blob_create(splinterdb *kvs, slice value, message *out)
    if (handle == NULL) {
       return ENOMEM;
    }
-   handle->owner = kvs;
+   handle->owner   = kvs;
+   handle->creator = platform_get_process_number();
    writable_buffer descriptor;
    writable_buffer_init_with_buffer(
       &descriptor, kvs->heap_id, descriptor_capacity, handle->bytes, 0);

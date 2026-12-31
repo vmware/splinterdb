@@ -63,7 +63,8 @@ typedef struct splinterdb_config {
    void *heap_handle;
    void *heap_id;
 
-   // Shared memory support
+   // Shared memory support. Without it, do not fork while the database is open,
+   // except to call exec(): see "Processes" below.
    uint64 shmem_size;
    _Bool  use_shmem; // Default is FALSE.
 
@@ -222,6 +223,22 @@ typedef struct splinterdb_cost_stats {
 // Lifecycle
 ///////////////////////////////////////
 
+// Processes
+//
+// A database is open in the process that has opened it. If it is in shared
+// memory (see use_shmem), it is also open in each process that gets forked from
+// one in which it is open. All of them use it through the same handle, and they
+// have equal rights: each can close it, open others, and fork again.
+//
+// Each process should close all databases that are open in it before it ends,
+// unless it has never used SplinterDB. A process that ends in another way does
+// not harm the data, but it can make the others wait forever: see
+// docs/usage.md.
+//
+// A process that gets forked while a database is open which is not in shared
+// memory cannot use SplinterDB. All functions that return an error return
+// ENOTSUP there. The same holds for the processes forked from it.
+
 // Opaque handle to an opened instance of SplinterDB
 typedef struct splinterdb splinterdb;
 
@@ -259,6 +276,12 @@ splinterdb_open(const splinterdb_config *cfg, splinterdb **kvs);
 // A completed close makes all acknowledged data recoverable and releases all
 // resources.
 //
+// If the database is open in other processes too, this closes it only in the
+// calling process, and the others can go on using it. The last process releases
+// what they share. If the database was opened with background threads, they end
+// when the process that opened it closes it. After that, the others do the work
+// of these threads during their own calls.
+//
 // STATUS_OK means all acknowledged data is recoverable.  Recovery may still
 // need to replay a durable log or rebuild allocator state; that is not a close
 // failure.
@@ -267,11 +290,15 @@ splinterdb_open(const splinterdb_config *cfg, splinterdb **kvs);
 // teardown.  The database remains open and *kvs is unchanged, so the caller can
 // retry or investigate.
 //
-// Unreleased blob values cause a non-forced close to return EBUSY.
-// Release them and retry, or force close to release and invalidate them.
+// Unreleased blob values which this process has created cause a non-forced
+// close to return EBUSY. Release them and retry, or force close to release and
+// invalidate them.
 //
 // With force, teardown always completes.  An error means data preservation
 // could not be guaranteed; it does not prove that data was actually lost.
+//
+// There is one exception: if the calling thread cannot be registered, then the
+// database remains open even with force, and *kvs is unchanged.
 //
 // force | return code | database closed? | meaning
 // ---------------------------------------------------------------

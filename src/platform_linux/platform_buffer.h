@@ -23,3 +23,6 @@ platform_buffer_getaddr(const buffer_handle *bh);
 
 platform_status
 platform_buffer_deinit(buffer_handle *bh);
+
+void
+platform_buffer_detach(const buffer_handle *bh);

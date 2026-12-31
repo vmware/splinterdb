@@ -328,6 +328,20 @@ platform_heap_create(platform_module_id UNUSED_PARAM(module_id),
    return STATUS_OK;
 }
 
+/*
+ * platform_heap_detach() - Unmap a shared heap from this process only. Other
+ * processes can go on using it.
+ */
+void
+platform_heap_detach(platform_heap_id *heap_id)
+{
+   // This is constant, so another process may be destroying the heap.
+   size_t size = shmallocator_size((shmallocator *)*heap_id);
+   int    ret  = munmap(*heap_id, size);
+   platform_assert(ret == 0, "munmap failed: %s", strerror(errno));
+   *heap_id = NULL;
+}
+
 void
 platform_heap_destroy(platform_heap_id *heap_id)
 {
