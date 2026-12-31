@@ -140,9 +140,9 @@ typedef struct task_queue {
 } task_queue;
 
 typedef struct task_bg_thread_group {
-   bool32          stop;
-   uint64          num_threads;
-   platform_thread threads[MAX_THREADS];
+   bool32           stop;
+   uint64           num_threads;
+   platform_thread *threads; // Join handles owned by the creating process.
 } task_bg_thread_group;
 
 /*
@@ -164,18 +164,7 @@ typedef struct task_group {
    task_stats stats[STATS_STRIPES];
 } task_group;
 
-/*
- * ----------------------------------------------------------------------
- * Splinter specific state that gets created during initialization in
- * splinter_system_init(). Contains global state for splinter such as the
- * init thread, thread_id counter and an array of all the threads, which
- * acts like a map that is accessed by thread ID to get the thread pointer.
- *
- * This structure is passed around like an opaque structure to all the
- * entities that need to access it. Some of them are task creation and
- * execution, task queue and clockcache.
- * ----------------------------------------------------------------------
- */
+/* The queues and worker counts can be shared with forked children. */
 struct task_system {
    const task_system_config *cfg;
    platform_heap_id          heap_id;
@@ -215,14 +204,9 @@ task_system_init(task_system              *system,
                  const task_system_config *cfg);
 
 /*
- * Deregister the calling thread (if it is registered) and deinitialize the
- * task system.  It is recommended to not deinitialize the task system
- * until all registered threads have deregistered.
- *
- * task_system_deinit() waits for currently executing background
- * tasks and cleanly shuts down all background threads, but it
- * abandons tasks that are still waiting to execute.  To ensure that
- * no enqueued tasks are abandoned by a shutdown,
+ * The last process using the task system deinitializes it. All workers
+ * started by other processes must already have stopped. To drain queued
+ * work before shutdown,
  *
  * 1. Ensure that your application will not enqueue any more tasks.
  * 2. Call task_perform_until_quiescent().

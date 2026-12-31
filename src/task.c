@@ -16,8 +16,6 @@ const char *task_type_name[] = {"TASK_TYPE_INVALID",
                                 "TASK_TYPE_NORMAL"};
 _Static_assert((ARRAY_SIZE(task_type_name) == NUM_TASK_TYPES),
                "Array task_type_name[] is incorrectly sized.");
-_Static_assert(MAX_THREADS < (UINT64_C(1) << 63),
-               "MAX_THREADS must be less than 2^63");
 
 /****************************************
  * Task trackers
@@ -257,6 +255,10 @@ task_group_stop_and_wait_for_threads(task_group *group)
       platform_assert_status_ok(rc);
       __sync_fetch_and_sub(&group->bg.num_threads, 1);
    }
+   // The process that joins the workers may leave before final teardown.
+   if (group->bg.threads != NULL) {
+      platform_free(group->ts->heap_id, group->bg.threads);
+   }
 }
 
 /* This process must have stopped its background threads. */
@@ -264,6 +266,7 @@ static void
 task_group_deinit(task_group *group)
 {
    platform_assert(group->bg.num_threads == 0);
+   platform_assert(group->bg.threads == NULL);
    platform_assert(group->tq.head == NULL);
    platform_assert(group->tq.tail == NULL);
    platform_assert(group->current_waiting_tasks == 0,
@@ -284,9 +287,23 @@ task_group_init(task_group  *group,
    platform_heap_id hid = ts->heap_id;
    platform_status  rc;
 
+   // Allow for both multiplication and the allocator's alignment rounding.
+   if (num_bg_threads > (SIZE_MAX - (PLATFORM_CACHELINE_SIZE - 1))
+                           / sizeof(*group->bg.threads))
+   {
+      return STATUS_NO_MEMORY;
+   }
+
    rc = platform_condvar_init(&group->cv, hid != PROCESS_PRIVATE_HEAP_ID);
-   if (!SUCCESS(rc)) {
+   if (!SUCCESS(rc) || num_bg_threads == 0) {
       return rc;
+   }
+
+   group->bg.threads =
+      TYPED_ARRAY_MALLOC(hid, group->bg.threads, num_bg_threads);
+   if (group->bg.threads == NULL) {
+      rc = STATUS_NO_MEMORY;
+      goto out;
    }
 
    for (uint64 i = 0; i < num_bg_threads; i++) {
@@ -488,8 +505,9 @@ task_config_valid(const uint64 num_background_threads[NUM_TASK_TYPES])
    uint64 normal_bg_threads   = num_background_threads[TASK_TYPE_NORMAL];
    uint64 memtable_bg_threads = num_background_threads[TASK_TYPE_MEMTABLE];
 
-   if (normal_bg_threads > MAX_THREADS || memtable_bg_threads > MAX_THREADS
-       || normal_bg_threads + memtable_bg_threads >= MAX_THREADS)
+   // Until platform registration is unbounded, leave one ID for the caller.
+   if (normal_bg_threads >= MAX_THREADS
+       || memtable_bg_threads >= MAX_THREADS - normal_bg_threads)
    {
       platform_error_log("Total number of background threads configured"
                          ", normal_bg_threads=%lu, memtable_bg_threads=%lu, "
@@ -570,7 +588,7 @@ task_system_init(task_system              *ts,
    ts->cfg     = cfg;
    ts->heap_id = hid;
 
-   uint64 num_threads = 0;
+   bool32 have_workers = FALSE;
    for (task_type type = TASK_TYPE_FIRST; type != NUM_TASK_TYPES; type++) {
       platform_status rc = task_group_init(&ts->group[type],
                                            ts,
@@ -591,8 +609,8 @@ task_system_init(task_system              *ts,
          return rc;
       }
       uint64 nbg_threads = cfg->num_background_threads[type];
-      num_threads += nbg_threads;
       if (nbg_threads) {
+         have_workers = TRUE;
          platform_default_log("Splinter task system created %lu"
                               " background thread%sof type '%s'.\n",
                               nbg_threads,
@@ -600,7 +618,7 @@ task_system_init(task_system              *ts,
                               task_type_name[type]);
       }
    }
-   if (num_threads != 0) {
+   if (have_workers) {
       ts->atexit_callback.termination = task_system_atexit_callback;
       ts->atexit_callback.arg         = ts;
       platform_add_atexit_callback(&ts->atexit_callback);
