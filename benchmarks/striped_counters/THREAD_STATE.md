@@ -14,6 +14,9 @@ GCC 14.2 release builds and the default stripe counts. These runs measure
 the combined effect of the cache hints, platform scratch and statistics
 changes. They do not test a larger registration limit.
 
+The [histogram follow-up](#removing-the-histogram-sample-counter) compares
+the next revision directly with this version of step 2.
+
 ## Paired results
 
 Throughput columns show medians in thousands of operations per second.
@@ -97,3 +100,73 @@ writers left exact totals in the shared histogram and insert counter.
 The focused cooperative-scheduling and AddressSanitizer runs each passed
 38 tests. ThreadSanitizer passed 37 and skipped the forked child automatic cleanup test.
 These checks exercise collisions while the existing registration limit is still in force.
+
+## Removing the histogram sample counter
+
+Removing `histogram.num` saved one atomic increment per sample. With
+statistics enabled, the new version won **10 of 12 single-writer pairs**
+on fox. The median paired gain was **0.37%**. Both losses were about 68%
+and coincided with prolonged low CPU clocks on the candidate runs.
+The evidence suggests a small gain at typical clock speeds. The full
+sample is too noisy to establish a throughput improvement.
+
+The baseline was `72dd4e7a6f620b03e6ba375ed38b6968c1fb2e53`, which adds
+only documentation to the step 2 candidate above. The new revision was
+`fa5b34de5e1415c173e3b8a28d7c9e2def7b6fce`. This comparison leaves the
+remaining cost relative to main unmeasured.
+
+### All pairs
+
+Throughput columns are medians in thousands of inserts per second. Changes
+and intervals use the paired log ratios as above. The control uses the
+old binary in both slots.
+
+| Workload | Pairs | With `num` | Without `num` | Change | 95% interval | Median p99 µs, before → after |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 writer, WAL off | 12 | 893.3 | 899.9 | −16.88% | [−37.51%, +10.56%] | 5.248 → 5.312 |
+| 4 writers, WAL on | 6 | 1,923.9 | 1,923.5 | +23.70% | [−35.96%, +138.95%] | 9.856 → 9.856 |
+| Control, 1 writer, WAL off | 6 | 890.0 | 888.4 | −0.18% | [−0.50%, +0.14%] | 5.312 → 5.312 |
+
+### Sensitivity to low CPU clocks
+
+The runner also computed the change after excluding a pair if **either**
+run had a sample with all eight logical CPUs below 1 GHz. The monitor
+sampled once per second from the start of the run through reopen
+verification. This conservative check can flag idle time during verification.
+The two unusually slow single-writer candidates each had 12 such samples.
+One four-writer baseline had 15. The other three flagged runs each had one.
+AC stayed on, peak sampled package temperature was 77 °C and the package
+throttle counter did not increase. The cause of the low clocks is unknown.
+
+| Workload | Pairs retained | Change | 95% interval |
+|---|---:|---:|---:|
+| 1 writer, WAL off | 9 | +0.82% | [+0.34%, +1.30%] |
+| 4 writers, WAL on | 5 | −4.05% | [−14.10%, +7.18%] |
+| Control, 1 writer, WAL off | 4 | −0.09% | [−0.63%, +0.46%] |
+
+All nine retained single-writer pairs favored the change. The gains
+averaged 0.92% with the old binary first and 0.61% with the new one first.
+The 20 ms completion polling interval is about 0.36% of a typical
+single-writer run. The four-writer result remains inconclusive.
+
+### Checks and reproducibility
+
+The same fox hardware, GCC release configuration, default stripe counts,
+insert settings and verification procedure described above applied here.
+Each pair used fresh images with five million total inserts for one writer
+or eight million for four. Each workload ran equally often in both orders.
+All 48 timed runs passed the worker-count, close and sampled reopen checks.
+Four separate 90,000-record runs passed full scans. The other fox project
+acknowledged the measurement window and both locks were held.
+
+Fox project `hist-1231-s2` retains the build manifests, frozen scripts and
+raw results. The build, validation and measurement windows were
+`fox-hist-1231-s2-4ecc0817b034`, `fox-hist-1231-s2-11c834ef501a` and
+`fox-hist-1231-s2-225e340aae65`.
+
+On snafu, all 20 focused test invocations passed across GCC release,
+single-stripe Clang debug with fault injection, and single-stripe
+ThreadSanitizer builds. They covered bucket boundaries, merges, empty
+and single-bucket reports, reset and worker exit in private and shared
+memory. The release and debug builds also checked totals after two
+forked writers exited.
