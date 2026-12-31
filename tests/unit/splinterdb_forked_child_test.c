@@ -689,16 +689,16 @@ do_many_inserts(splinterdb *kvsb, uint64 num_inserts)
             (ictr + 1));
       }
    }
-   uint64 elapsed_ns = platform_timestamp_elapsed(start_time);
-
+   // A short run can finish in less than one second.
+   double elapsed_s = (double)platform_timestamp_elapsed(start_time) / BILLION;
    platform_default_log("%s()::%d:Thread-%lu Inserted %lu million KV-pairs in "
-                        "%lu s, %lu rows/s\n",
+                        "%.3f s, %.0f rows/s\n",
                         __func__,
                         __LINE__,
                         thread_idx,
                         ictr, // outer-loop ends at #-of-Millions inserted
-                        NSEC_TO_SEC(elapsed_ns),
-                        (num_inserts / NSEC_TO_SEC(elapsed_ns)));
+                        elapsed_s,
+                        elapsed_s > 0 ? num_inserts / elapsed_s : 0.0);
 }
 
 static void
