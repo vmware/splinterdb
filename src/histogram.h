@@ -13,13 +13,11 @@
 #include "splinterdb/public_platform.h"
 #include "platform_heap.h"
 #include "platform_assert.h"
-#include "stats.h"
 
 typedef struct histogram {
    unsigned int  num_buckets;
    const long   *bucket_limits;
    long          min, max, total;
-   unsigned long num; // no. of elements
    unsigned long count[];
 } histogram;
 
@@ -60,7 +58,6 @@ histogram_insert(histogram *histo, int64 datum)
       }
    }
    platform_assert(lo < histo->num_buckets);
-   stats_add(&histo->count[lo], 1);
    // The initial extrema allow concurrent first samples to compete normally.
    int64 min = __atomic_load_n(&histo->min, __ATOMIC_RELAXED);
    while (
@@ -79,33 +76,42 @@ histogram_insert(histogram *histo, int64 datum)
       // A failed exchange refreshes max.
    }
    __atomic_fetch_add(&histo->total, datum, __ATOMIC_RELAXED);
-   // Publish both extrema before a snapshot sees a nonempty histogram.
-   __atomic_fetch_add(&histo->num, 1, __ATOMIC_RELEASE);
+   // Publish this sample only after updating its extrema and total.
+   __atomic_fetch_add(&histo->count[lo], 1, __ATOMIC_RELEASE);
+}
+
+static inline uint64
+histogram_count(const histogram *histo)
+{
+   uint64 count = 0;
+   for (uint32 i = 0; i < histo->num_buckets; i++) {
+      count += __atomic_load_n(&histo->count[i], __ATOMIC_ACQUIRE);
+   }
+   return count;
 }
 
 // Merge a live stripe into a private report. Updates can overlap the scan.
 static inline void
 histogram_merge_in(histogram *dest_histo, const histogram *src_histo)
 {
-   uint32 i;
-   uint64 num = __atomic_load_n(&src_histo->num, __ATOMIC_ACQUIRE);
-   if (num == 0) {
-      return;
-   }
-
    platform_assert(dest_histo->num_buckets == src_histo->num_buckets);
-   for (i = 0; i < dest_histo->num_buckets - 1; i++) {
-      platform_assert(dest_histo->bucket_limits[i]
-                      == src_histo->bucket_limits[i]);
+   bool32 nonempty = FALSE;
+   for (uint32 i = 0; i < src_histo->num_buckets; i++) {
+      if (i + 1 < src_histo->num_buckets) {
+         platform_assert(dest_histo->bucket_limits[i]
+                         == src_histo->bucket_limits[i]);
+      }
+      uint64 count = __atomic_load_n(&src_histo->count[i], __ATOMIC_ACQUIRE);
+      dest_histo->count[i] += count;
+      nonempty |= count != 0;
+   }
+   // A writer can be preparing the first sample without publishing it yet.
+   if (!nonempty) {
+      return;
    }
    int64 min       = __atomic_load_n(&src_histo->min, __ATOMIC_RELAXED);
    int64 max       = __atomic_load_n(&src_histo->max, __ATOMIC_RELAXED);
    dest_histo->min = MIN(dest_histo->min, min);
    dest_histo->max = MAX(dest_histo->max, max);
    dest_histo->total += __atomic_load_n(&src_histo->total, __ATOMIC_RELAXED);
-   dest_histo->num += num;
-
-   for (i = 0; i < dest_histo->num_buckets; i++) {
-      dest_histo->count[i] += stats_load(&src_histo->count[i]);
-   }
 }

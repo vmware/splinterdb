@@ -39,7 +39,6 @@ histogram_reset(histogram *histo)
    histo->total = 0;
    histo->min   = INT64_MAX;
    histo->max   = INT64_MIN;
-   histo->num   = 0;
    memset(histo->count, 0, histo->num_buckets * sizeof(histo->count[0]));
 }
 
@@ -57,8 +56,8 @@ histogram_print(histogram           *histo,
                 const char          *name,
                 platform_log_handle *log_handle)
 {
-   uint64 num = __atomic_load_n(&histo->num, __ATOMIC_ACQUIRE);
-   if (num == 0) {
+   uint64 samples = histogram_count(histo);
+   if (samples == 0) {
       return;
    }
 
@@ -68,11 +67,13 @@ histogram_print(histogram           *histo,
    platform_log(log_handle, "%s\n", name);
    platform_log(log_handle, "min: %ld\n", min);
    platform_log(log_handle, "max: %ld\n", max);
-   platform_log(log_handle, "mean: %ld\n", total / (int64)num);
-   platform_log(log_handle, "count: %lu\n", num);
+   platform_log(log_handle, "mean: %ld\n", total / (int64)samples);
+   platform_log(log_handle, "count: %lu\n", samples);
    for (uint32 i = 0; i < histo->num_buckets; i++) {
-      uint64 count = stats_load(&histo->count[i]);
-      if (i == histo->num_buckets - 1) {
+      uint64 count = __atomic_load_n(&histo->count[i], __ATOMIC_RELAXED);
+      if (histo->num_buckets == 1) {
+         platform_log(log_handle, "%-12lu  all\n", count);
+      } else if (i == histo->num_buckets - 1) {
          platform_log(log_handle,
                       "%-12lu  > %12ld\n",
                       count,

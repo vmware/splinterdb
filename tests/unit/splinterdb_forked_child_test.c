@@ -134,7 +134,7 @@ CTEST2(splinterdb_forked_child, stats_survive_child_exit)
    for (uint64 i = 0; i < STATS_STRIPES; i++) {
       const core_stats *stats = &core->stats[i];
       inserts += stats->insertions;
-      samples += stats->insert_latency_histo->num;
+      samples += histogram_count(stats->insert_latency_histo);
    }
    ASSERT_EQUAL_U(NUM_CHILDREN * NUM_INSERTS, inserts);
    ASSERT_EQUAL_U(inserts, samples);

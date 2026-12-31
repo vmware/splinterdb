@@ -42,8 +42,10 @@ cache operations save their statistics stripe separately from their reader
 reference. Counter updates use relaxed atomic addition. A maximum needs a
 compare-and-swap only when the observed value is smaller. Task runtime and
 the corresponding function are published together under the task group
-lock. Histogram insertion publishes the sample count after updating the
-extrema, sum and bucket.
+lock. Histogram insertion updates the extrema and sum, then publishes the
+sample with a release increment of its bucket. Reports acquire the bucket
+counts before reading the extrema and sum. They derive the sample count
+by summing the buckets, saving one atomic increment per write.
 
 Live reports can see different counters at slightly different times.
 Quiescent reports include all completed operations. Reset requires excluding

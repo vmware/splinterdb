@@ -1234,12 +1234,11 @@ CTEST2(splinterdb_quick, stats_survive_worker_exit)
          const histogram  *latency = stats->insert_latency_histo;
          inserts += stats->insertions;
          lookups += stats->lookups_found;
-         ASSERT_EQUAL_U(stats->insertions, latency->num);
-         if (latency->num) {
+         uint64 count = histogram_count(latency);
+         ASSERT_EQUAL_U(stats->insertions, count);
+         samples += count;
+         if (count) {
             ASSERT_TRUE(latency->min <= latency->max);
-         }
-         for (uint32 j = 0; j < latency->num_buckets; j++) {
-            samples += latency->count[j];
          }
       }
       ASSERT_EQUAL_U(expected, inserts);
@@ -1253,7 +1252,7 @@ CTEST2(splinterdb_quick, stats_survive_worker_exit)
       const histogram  *latency = stats->insert_latency_histo;
       ASSERT_EQUAL_U(0, stats->insertions);
       ASSERT_EQUAL_U(0, stats->lookups_found);
-      ASSERT_EQUAL_U(0, latency->num);
+      ASSERT_EQUAL_U(0, histogram_count(latency));
       ASSERT_EQUAL_U(0, latency->total);
       for (uint32 j = 0; j < latency->num_buckets; j++) {
          ASSERT_EQUAL_U(0, latency->count[j]);
