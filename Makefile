@@ -90,7 +90,7 @@ GIT_VERSION_CFLAGS += -DGIT_VERSION=\"$(GIT_VERSION)\"
 # Fix annoying warning about avx-256 vs avx-512
 ifeq "$(findstring clang, $(CC))" "clang"
    CFLAGS += -Wno-invalid-feature-combination
-   # Checks which functions might wait. See src/might_wait.h.
+   # Checks which functions might wait. See src/platform_linux/might_wait.h.
    CFLAGS += -Wthread-safety
 endif
 
@@ -337,7 +337,7 @@ $(filter-out $(OBJDIR)/tests/unit/platform_apis_test.o,$(TESTOBJ)): \
 $(TESTOBJ): EXTRA_CFLAGS += -DSPLINTERDB_RAW_WAITS_ALLOWED
 
 # Only the library must mark its functions which might wait. See
-# src/might_wait.h.
+# src/platform_linux/might_wait.h.
 $(OBJDIR)/$(TESTS_DIR)/%.o $(OBJDIR)/$(TOOLS_DIR)/%.o $(OBJDIR)/benchmarks/%.o: \
    EXTRA_CFLAGS += -DSPLINTERDB_UNMARKED_WAITS_ALLOWED
 
@@ -497,7 +497,7 @@ $(foreach unit,$(UNIT_TESTBINS),$(eval $(call unit_test_self_dependency,$(unit))
 #
 # These will need to be fleshed out for filters, io subsystem, trunk,
 # etc. as we create mini unit test executables for those subsystems.
-PLATFORM_SYS = $(OBJDIR)/$(SRCDIR)/wait.o \
+PLATFORM_SYS = $(OBJDIR)/$(SRCDIR)/$(PLATFORM_DIR)/wait.o \
                $(OBJDIR)/$(SRCDIR)/$(PLATFORM_DIR)/platform_assert.o \
                $(OBJDIR)/$(SRCDIR)/$(PLATFORM_DIR)/platform_buffer.o \
                $(OBJDIR)/$(SRCDIR)/$(PLATFORM_DIR)/platform_condvar.o \

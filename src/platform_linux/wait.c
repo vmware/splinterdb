@@ -4,8 +4,7 @@
 /*
  * wait.c --
  *
- *     Implements the waits in wait.h, except for help_wait(), which is in
- *     task.c.
+ *     Implements the platform waits and runtime checks in wait.h.
  */
 
 #define SPLINTERDB_RAW_WAITS_ALLOWED

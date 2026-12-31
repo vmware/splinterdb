@@ -4,7 +4,7 @@
 /*
  * wait.h --
  *
- *     Every loop that waits for something waits through this file.
+ *     The platform implements SPIN, YIELD and IO. See task.h for HELP.
  *
  *     A wait is correct if its step can make the condition come true, and if
  *     the waiter holds nothing that the step may need. There are four levels.
@@ -57,8 +57,7 @@
 #include "platform_sleep.h"
 #include "platform_util.h"
 
-typedef struct io_handle   io_handle;
-typedef struct task_system task_system;
+typedef struct io_handle io_handle;
 
 /*
  * Checking the rules updates per-thread counts at every lock and unlock, so
@@ -198,12 +197,6 @@ typedef struct io_waiter {
    io_handle *io;
 } io_waiter;
 
-typedef struct help_waiter {
-   wait_state   state;
-   task_system *ts;
-   uint64       first_backoff_ns; // restored after running a task
-} help_waiter;
-
 /*
  * Each wait backs off for twice as long as the last, from first_ns up to
  * max_ns. These bound how long the waiter can take to notice that the
@@ -216,13 +209,6 @@ typedef struct help_waiter {
 /* io_cleanup() paces these waits, so they need no backoff of their own. */
 #define IO_WAITER(io_handle_ptr)                                               \
    ((io_waiter){.state = WAIT_STATE(0, 0), .io = (io_handle_ptr)})
-
-#define HELP_WAITER_WITH_BACKOFF(task_system_ptr, first_ns, max_ns)            \
-   ((help_waiter){.state            = WAIT_STATE(first_ns, max_ns),            \
-                  .ts               = (task_system_ptr),                       \
-                  .first_backoff_ns = (first_ns)})
-#define HELP_WAITER(task_system_ptr)                                           \
-   HELP_WAITER_WITH_BACKOFF(task_system_ptr, 1, 1 << 16)
 
 /*
  *-----------------------------------------------------------------------------
@@ -255,10 +241,6 @@ yield_wait_bounded(yield_waiter *waiter, uint64 max_waits);
 
 MIGHT_WAIT void
 io_wait(io_waiter *waiter);
-
-/* Defined in task.c. Runs a queued task if there is one. */
-MIGHT_HELP void
-help_wait(help_waiter *waiter);
 
 /* For implementing waits: the backoff which ends each of them. */
 MIGHT_WAIT void

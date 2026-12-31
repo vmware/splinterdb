@@ -39,6 +39,23 @@ task_system_config_init(task_system_config *task_cfg,
 
 typedef struct task_system task_system;
 
+typedef struct help_waiter {
+   wait_state   state;
+   task_system *ts;
+   uint64       first_backoff_ns; // restored after running a task
+} help_waiter;
+
+#define HELP_WAITER_WITH_BACKOFF(task_system_ptr, first_ns, max_ns)            \
+   ((help_waiter){.state            = WAIT_STATE(first_ns, max_ns),            \
+                  .ts               = (task_system_ptr),                       \
+                  .first_backoff_ns = (first_ns)})
+#define HELP_WAITER(task_system_ptr)                                           \
+   HELP_WAITER_WITH_BACKOFF(task_system_ptr, 1, 1 << 16)
+
+/* Run a queued task if there is one, otherwise back off. */
+MIGHT_HELP void
+help_wait(help_waiter *waiter);
+
 typedef struct task task;
 
 typedef void (*task_fn)(task *arg);

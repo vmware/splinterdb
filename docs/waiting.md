@@ -2,9 +2,9 @@
 
 SplinterDB runs on preemptive threads, and also on schedulers which run each
 thread until it yields. On the latter, a thread which waits without yielding
-stops the thread it waits for, and hangs. To prevent this, all waiting goes
-through [wait.h](../src/wait.h), and this page explains how to choose a wait and
-how the choice is checked.
+stops the thread it waits for, and hangs. To prevent this, the platform provides
+[checked waits](../src/platform_linux/wait.h). The [task system](../src/task.h)
+adds a wait that can run queued work.
 
 ## Choosing a wait
 
@@ -64,7 +64,7 @@ Clang builds use `-Wthread-safety` to check the second table when they compile,
 no matter how many calls away the wait is.
 
 Every function in the library which might wait has a mark from
-[might_wait.h](../src/might_wait.h), on its first declaration. The first table
+[might_wait.h](../src/platform_linux/might_wait.h), on its first declaration. The first table
 says which one. If a function waits at several levels, use the mark of the
 highest. The following do not compile:
 
