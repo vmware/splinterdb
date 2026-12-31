@@ -4772,3 +4772,18 @@ clockcache_deinit(clockcache *cc) // IN/OUT
       cc->io_state_pool = NULL;
    }
 }
+
+void
+clockcache_detach(const clockcache *cc) // IN
+{
+   platform_buffer_detach(&cc->lookup_bh);
+   platform_buffer_detach(&cc->entry_bh);
+   platform_buffer_detach(&cc->data_bh);
+   platform_buffer_detach(&cc->rc_bh);
+   platform_buffer_detach(&cc->pincount_bh);
+   platform_buffer_detach(&cc->batch_bh);
+
+   // Each process has its own copy of the pool, at the same address.
+   async_io_state *pool = cc->io_state_pool;
+   platform_free(PROCESS_PRIVATE_HEAP_ID, pool);
+}

@@ -4763,6 +4763,12 @@ core_unmount(core_handle *spl, bool32 force)
    return data_safe ? STATUS_OK : safety_rc;
 }
 
+void
+core_detach(const core_handle *spl)
+{
+   superblock_context_detach(&spl->superblock);
+}
+
 /*
  * Destroy a database such that it cannot be re-opened later
  */

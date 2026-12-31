@@ -179,6 +179,10 @@ superblock_context_init(superblock_context     *ctx,
 void
 superblock_context_deinit(superblock_context *ctx);
 
+/* Unmap the context from this process. Other processes can go on using it. */
+void
+superblock_context_detach(const superblock_context *ctx);
+
 /*
  * Read both physical copies, validate each (magic, version, checksum, and
  * geometry against cfg), and load the newest valid one into the in-memory

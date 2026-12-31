@@ -479,6 +479,13 @@ core_durable_barrier_async(core_handle                    *spl,
 MIGHT_HELP platform_status
 core_unmount(core_handle *spl, bool32 force);
 
+/*
+ * Unmap the database from this process. Other processes can go on using it.
+ * Call core_durable_barrier() first, because they may never unmount it.
+ */
+void
+core_detach(const core_handle *spl);
+
 /* Unmount the database and erase it from the disk */
 MIGHT_HELP void
 core_destroy(core_handle *spl);

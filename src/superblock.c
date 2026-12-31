@@ -274,6 +274,12 @@ superblock_context_deinit(superblock_context *ctx)
    }
 }
 
+void
+superblock_context_detach(const superblock_context *ctx)
+{
+   platform_buffer_detach(&ctx->image_buffer);
+}
+
 platform_status
 superblock_mount(superblock_context *ctx, const allocator_config *cfg)
 {

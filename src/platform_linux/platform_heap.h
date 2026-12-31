@@ -222,6 +222,9 @@ platform_heap_create(platform_module_id module_id,
 void
 platform_heap_destroy(platform_heap_id *heap_id);
 
+void
+platform_heap_detach(platform_heap_id *heap_id);
+
 /*
  * Similar to the TYPED_MALLOC functions, for all the free functions we need to
  * call platform_get_heap_id() from a macro instead of an inline function

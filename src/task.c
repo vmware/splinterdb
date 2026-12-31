@@ -231,18 +231,13 @@ task_worker_thread(void *arg)
 }
 
 /*
- * Function to terminate all background threads and clean up.
+ * Function to terminate all background threads. They leave the tasks that are
+ * still waiting to other threads.
  */
 MIGHT_WAIT static void
 task_group_stop_and_wait_for_threads(task_group *group)
 {
    task_group_lock(group);
-
-   platform_assert(group->tq.head == NULL);
-   platform_assert(group->tq.tail == NULL);
-   platform_assert(group->current_waiting_tasks == 0,
-                   "Attempt to shut down task group with %lu waiting tasks",
-                   group->current_waiting_tasks);
 
    uint64 num_threads = group->bg.num_threads;
 
@@ -255,14 +250,20 @@ task_group_stop_and_wait_for_threads(task_group *group)
    for (uint64 i = 0; i < num_threads; i++) {
       platform_status rc = platform_thread_join(&group->bg.threads[i]);
       platform_assert_status_ok(rc);
-      group->bg.num_threads--;
+      __sync_fetch_and_sub(&group->bg.num_threads, 1);
    }
 }
 
-MIGHT_WAIT static void
+/* This process must have stopped its background threads. */
+static void
 task_group_deinit(task_group *group)
 {
-   task_group_stop_and_wait_for_threads(group);
+   platform_assert(group->bg.num_threads == 0);
+   platform_assert(group->tq.head == NULL);
+   platform_assert(group->tq.tail == NULL);
+   platform_assert(group->current_waiting_tasks == 0,
+                   "Attempt to shut down task group with %lu waiting tasks",
+                   group->current_waiting_tasks);
    platform_condvar_destroy(&group->cv);
 }
 
@@ -366,7 +367,8 @@ task_group_perform_one(task_group *group, uint64 queue_scale_percent)
    /* We do the queue size comparison in this round-about way to avoid
       integer overflow. */
    if (queue_scale_percent
-       && 100 * waiting_tasks / queue_scale_percent < group->bg.num_threads)
+       && 100 * waiting_tasks / queue_scale_percent
+             < __atomic_load_n(&group->bg.num_threads, __ATOMIC_RELAXED))
    {
       return STATUS_TIMEDOUT;
    }
@@ -519,6 +521,34 @@ task_system_config_init(task_system_config *task_cfg,
    return STATUS_OK;
 }
 
+MIGHT_WAIT static void
+task_system_stop_and_wait_for_threads(task_system *ts)
+{
+   for (task_type type = TASK_TYPE_FIRST; type != NUM_TASK_TYPES; type++) {
+      task_group_stop_and_wait_for_threads(&ts->group[type]);
+   }
+}
+
+/* exit() would end the background threads in the middle of a task. */
+MIGHT_WAIT static void
+task_system_atexit_callback(threadid UNUSED_PARAM(pid), void *arg)
+{
+   task_system *ts = (task_system *)arg;
+   // Nobody else waits for the tasks unless they are in shared memory.
+   if (ts->heap_id != PROCESS_PRIVATE_HEAP_ID) {
+      task_system_stop_and_wait_for_threads(ts);
+   }
+}
+
+void
+task_system_stop_threads(task_system *ts)
+{
+   // Only the process which runs the threads has added the callback.
+   if (platform_remove_atexit_callback(&ts->atexit_callback)) {
+      task_system_stop_and_wait_for_threads(ts);
+   }
+}
+
 /*
  * -----------------------------------------------------------------------------
  * Task system initializer.
@@ -541,6 +571,7 @@ task_system_init(task_system              *ts,
    ts->cfg     = cfg;
    ts->heap_id = hid;
 
+   uint64 num_threads = 0;
    for (task_type type = TASK_TYPE_FIRST; type != NUM_TASK_TYPES; type++) {
       platform_status rc = task_group_init(&ts->group[type],
                                            ts,
@@ -555,11 +586,13 @@ task_system_init(task_system              *ts,
           */
          while (type != TASK_TYPE_FIRST) {
             type--;
+            task_group_stop_and_wait_for_threads(&ts->group[type]);
             task_group_deinit(&ts->group[type]);
          }
          return rc;
       }
       uint64 nbg_threads = cfg->num_background_threads[type];
+      num_threads += nbg_threads;
       if (nbg_threads) {
          platform_default_log("Splinter task system created %lu"
                               " background thread%sof type '%s'.\n",
@@ -567,6 +600,11 @@ task_system_init(task_system              *ts,
                               ((nbg_threads > 1) ? "s " : " "),
                               task_type_name[type]);
       }
+   }
+   if (num_threads != 0) {
+      ts->atexit_callback.termination = task_system_atexit_callback;
+      ts->atexit_callback.arg         = ts;
+      platform_add_atexit_callback(&ts->atexit_callback);
    }
    return STATUS_OK;
 }
@@ -581,6 +619,7 @@ task_system_init(task_system              *ts,
 void
 task_system_deinit(task_system *ts)
 {
+   task_system_stop_threads(ts);
    for (task_type type = TASK_TYPE_FIRST; type != NUM_TASK_TYPES; type++) {
       task_group_deinit(&ts->group[type]);
    }

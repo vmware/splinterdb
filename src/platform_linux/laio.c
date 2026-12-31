@@ -991,6 +991,9 @@ laio_process_termination_callback(threadid pid, void *arg)
                       -status,
                       strerror(-status));
       async_wait_queue_deinit(&pctx->submit_waiters);
+      // The cleaner may have ended without looking at the I/O that was to wake
+      // it up. Other processes would wait for that forever.
+      laio_io_count_store(pctx, 0);
 
       // subsequent io_setup calls on this ctx will fail if we don't reset it.
       // Seems like a bug in libaio/linux.
@@ -1134,10 +1137,11 @@ fallocate_failed:
 }
 
 /*
- * Dismantle the handle for the IO sub-system, close file and release memory.
+ * Finish the I/O of this process, dismantle its context, and close the file.
+ * Other processes can go on using the handle.
  */
 void
-laio_handle_destroy(io_handle *ioh)
+laio_handle_detach(io_handle *ioh)
 {
    laio_handle *io = (laio_handle *)ioh;
    int          status;
@@ -1150,14 +1154,6 @@ laio_handle_destroy(io_handle *ioh)
       laio_process_termination_callback(pid, io);
    }
 
-   for (int i = 0; i < MAX_THREADS; i++) {
-      if (laio_state_load(&io->ctx[i]) != PROCESS_CONTEXT_STATE_UNINITIALIZED) {
-         platform_error_log("ERROR: io_handle_destroy(): IO context for PID=%d"
-                            " is still active.\n",
-                            i);
-      }
-   }
-
    status = close(io->fd);
    if (status != 0) {
       platform_error_log("close failed, status=%d, with error %d: %s\n",
@@ -1166,6 +1162,25 @@ laio_handle_destroy(io_handle *ioh)
                          strerror(errno));
    }
    platform_assert(status == 0);
+}
+
+/*
+ * Dismantle the handle for the IO sub-system, close file and release memory.
+ */
+void
+laio_handle_destroy(io_handle *ioh)
+{
+   laio_handle *io = (laio_handle *)ioh;
+
+   laio_handle_detach(ioh);
+
+   for (int i = 0; i < MAX_THREADS; i++) {
+      if (laio_state_load(&io->ctx[i]) != PROCESS_CONTEXT_STATE_UNINITIALIZED) {
+         platform_error_log("ERROR: io_handle_destroy(): IO context for PID=%d"
+                            " is still active.\n",
+                            i);
+      }
+   }
 
    platform_free(io->heap_id, io);
 }

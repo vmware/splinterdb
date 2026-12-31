@@ -36,6 +36,13 @@ platform_register_thread(void);
 MIGHT_WAIT void
 platform_deregister_thread(void);
 
+/*
+ * Like platform_register_thread(), but says why it failed: STATUS_BUSY if there
+ * are too many threads, STATUS_NOTSUP because of platform_forbid_fork().
+ */
+MIGHT_WAIT platform_status
+platform_try_register_thread(void);
+
 MIGHT_WAIT static inline platform_status
 platform_ensure_thread_registered()
 {
@@ -45,8 +52,49 @@ platform_ensure_thread_registered()
       return STATUS_OK;
    }
 
-   return platform_register_thread() == 0 ? STATUS_OK : STATUS_BUSY;
+   return platform_try_register_thread();
 }
+
+/*
+ * A forked child has none of its parent's threads, and only a copy of its
+ * private memory, but it shares its cache and its files. So it must not use a
+ * database which its parent has in private memory. While such a database is
+ * open, forbid fork(). That does not make fork() fail, because the child may
+ * just want to call exec(). But no thread of the child, or of a process forked
+ * from it, can ever register.
+ */
+MIGHT_SPIN void
+platform_forbid_fork(void);
+
+MIGHT_SPIN void
+platform_allow_fork(void);
+
+/*
+ * Identifies the calling process among all that share memory with it. Unlike
+ * the ID that the OS gives it, no other process ever gets this one. It must
+ * have registered a thread.
+ */
+uint64
+platform_get_process_number(void);
+
+/*
+ * Counts the processes which have something in shared memory open. Adding this
+ * counts the calling process, and removing it stops that. A forked child gets a
+ * copy, because it has open what its parent has. But it is only counted from
+ * the moment when it registers a thread. A process that ends is not removed.
+ *
+ * This must be in private memory, so that each process has its own.
+ */
+typedef struct process_counter {
+   uint64                 *num_processes; // in shared memory
+   struct process_counter *next;
+} process_counter;
+
+MIGHT_SPIN void
+platform_add_process_counter(process_counter *counter);
+
+MIGHT_SPIN void
+platform_remove_process_counter(process_counter *counter);
 
 /*
  * Returns the calling thread's counts of what it holds, which wait.c uses to
@@ -94,6 +142,20 @@ platform_linux_add_process_event_callback(
 MIGHT_SPIN void
 platform_linux_remove_process_event_callback(
    process_event_callback_list_node *node);
+
+/*
+ * Add or remove a callback to run when this process calls exit(), if it may
+ * share something with other processes. exit() ends all threads wherever they
+ * are. So this stops those that may hold something which the others wait for.
+ *
+ * Removing returns FALSE if this process has not added the callback, or if it
+ * has run already.
+ */
+MIGHT_SPIN void
+platform_add_atexit_callback(process_event_callback_list_node *node);
+
+MIGHT_SPIN bool32
+platform_remove_atexit_callback(process_event_callback_list_node *node);
 
 static inline int
 platform_get_os_pid()

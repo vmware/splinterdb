@@ -394,3 +394,10 @@ io_handle_create(io_config *cfg, platform_heap_id hid);
 
 MIGHT_WAIT void
 io_handle_destroy(io_handle *ioh);
+
+/*
+ * Leave a handle which other processes still use. This waits for the I/O that
+ * this process has started. It cannot use the handle any more.
+ */
+MIGHT_WAIT void
+io_handle_detach(io_handle *ioh);

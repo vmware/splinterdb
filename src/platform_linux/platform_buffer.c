@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "platform_buffer.h"
+#include "platform_assert.h"
 #include "platform_log.h"
 #include <sys/mman.h>
 
@@ -71,6 +72,17 @@ void *
 platform_buffer_getaddr(const buffer_handle *bh)
 {
    return bh->addr;
+}
+
+/*
+ * platform_buffer_detach() - Unmap a buffer which other processes still use
+ * from this process only. The handle may be shared too, so do not change it.
+ */
+void
+platform_buffer_detach(const buffer_handle *bh)
+{
+   int ret = munmap(bh->addr, bh->length);
+   platform_assert(ret == 0, "munmap failed: %s", strerror(errno));
 }
 
 /*

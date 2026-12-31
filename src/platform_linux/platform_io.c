@@ -25,6 +25,12 @@ io_handle_destroy(io_handle *ioh)
    laio_handle_destroy(ioh);
 }
 
+void
+io_handle_detach(io_handle *ioh)
+{
+   laio_handle_detach(ioh);
+}
+
 platform_status
 io_config_valid(io_config *cfg)
 {

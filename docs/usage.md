@@ -28,7 +28,8 @@ looks out-of-date, please open an issue or pull request.
 
    All access to a SplinterDB database file or device must go through the
    single `splinterdb*` object returned.  It is not safe for more than one
-   process to open the same SplinterDB database file or device.
+   process to open the same SplinterDB database file or device.  But processes
+   can [share an open database](#sharing-a-database-with-forked-processes).
 
 - Most functions return 0 on success and an error code otherwise. To find the
   calls which ignore an error, compile your program with
@@ -138,12 +139,66 @@ A blob belongs to the open database instance that created it. Threads may
 reuse it concurrently, but release must not race any use. Blob messages cannot
 be serialized or reused after close/reopen. Release all created blobs before
 `splinterdb_close(&db, FALSE)`, which returns `EBUSY` while they remain live.
-Forced close releases them and invalidates every outstanding copy.
+Forced close releases them and invalidates every outstanding copy. This applies
+to the blobs that the calling process has created, if several processes share
+the database.
 
 Creating a standalone blob does not establish crash durability. Inserted
 references follow ordinary update and durability-barrier semantics. Recovery
 reclaims storage that no recovered data references. Keys retain the existing
 size limit; large-key support is separate.
+
+## Sharing a database with forked processes
+
+Set `use_shmem` in the `splinterdb_config` to put a database in shared memory.
+When a process forks while such a database is open, it is open in the child too,
+which uses it through the same `splinterdb*`. It does not matter which process
+has opened it. Each of them can also open more databases, and can fork again.
+
+- `splinterdb_close()` closes the database only in the calling process, as long
+  as it is open in others. The last one closes it for good.
+
+- Each process should close all databases that are open in it before it ends,
+  including those that it has inherited. A child which has never used SplinterDB
+  does not need to. But no other process can be the last one until this child
+  ends or calls `exec()`.
+
+- Processes share only databases. A child must not use the iterators and lookup
+  results of its parent, nor release them. It may use a blob until the
+  process that has created it releases it.
+
+- The callbacks in `data_cfg` run in all of the processes, because each of them
+  can do a part of the work for the others. Each uses its own copy of
+  `data_cfg`, unless that is in shared memory.
+
+- The background threads run in the process that has opened the database. When
+  it closes the database or ends, the others go on without background threads.
+
+- Do not fork while another thread opens or closes a database. Do not call
+  `exit()` in one of the callbacks.
+
+A database which is not in shared memory cannot be shared. While it is open, only
+fork children that call `exec()`, or that end without using SplinterDB. They
+cannot use any other database either: the functions return `ENOTSUP`.
+
+### When a process ends without closing its databases
+
+No matter how it ends, the other processes never get wrong data. But they may
+have to wait forever for something that only this process could have done. Then
+end all of them, and open the database again. It recovers all updates that a
+[durable barrier](async-durable-barriers.md) or a close has covered.
+
+| The process | The others |
+|-------------|------------|
+| calls `exit()` or returns from `main()`, after its other threads have ended | go on. |
+| ends in another way, such as `_exit()`, `exec()` or a signal, but not during a call of a SplinterDB function | go on, unless the process still had I/O in progress. Its threads remain registered, and all related processes together can only have 64. To avoid both, call `platform_deregister_thread()` in each thread first. |
+| ends during a call | may wait forever. The database may also keep space that it no longer needs, until all of them have ended. |
+
+In all three cases, the last process that closes the database cannot rely on what
+the other one has left in memory. So the next `splinterdb_open()` has to find out
+which space is in use, which takes longer. If the last process ends without
+closing the database, the next open also has to replay the log, as after any
+crash.
 
 ## Example programs
 - [`tests/unit/splinterdb_quick_test.c`](../tests/unit/splinterdb_quick_test.c) covers

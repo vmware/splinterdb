@@ -234,3 +234,10 @@ clockcache_init(clockcache        *cc,   // OUT
 
 MIGHT_WAIT void
 clockcache_deinit(clockcache *cc); // IN
+
+/*
+ * Unmap the cache from this process. Other processes can go on using it. This
+ * process must have finished its I/O.
+ */
+void
+clockcache_detach(const clockcache *cc); // IN
