@@ -1916,8 +1916,10 @@ clockcache_get_free_page(clockcache *cc,
    might_wait_for_io();
    debug_assert((tid < MAX_THREADS), "Invalid tid=%lu\n", tid);
    io_waiter waiter = IO_WAITER(cc->io);
-   uint32    batch  = cc->per_thread[tid].free_hand;
-   bool32    batch_locked =
+   // The batch lock protects the entries. A stale hint only costs a retry.
+   uint32 *hint  = &cc->free_hand[tid % CC_FREE_HAND_STRIPES].batch;
+   uint32  batch = __atomic_load_n(hint, __ATOMIC_RELAXED);
+   bool32  batch_locked =
       batch != CC_UNMAPPED_ENTRY && clockcache_try_lock_batch(cc, batch);
 
    while (TRUE) {
@@ -1943,9 +1945,9 @@ clockcache_get_free_page(clockcache *cc,
             continue;
          }
       }
-      cc->per_thread[tid].free_hand = batch;
-      uint64 start_entry            = batch * CC_ENTRIES_PER_BATCH;
-      uint64 end_entry              = start_entry + CC_ENTRIES_PER_BATCH;
+      __atomic_store_n(hint, batch, __ATOMIC_RELAXED);
+      uint64 start_entry = batch * CC_ENTRIES_PER_BATCH;
+      uint64 end_entry   = start_entry + CC_ENTRIES_PER_BATCH;
       for (entry_no = start_entry; entry_no < end_entry; entry_no++) {
          entry = &cc->entry[entry_no];
          if (clockcache_get_status(cc, entry_no) == CC_FREE_STATUS
@@ -2575,8 +2577,6 @@ clockcache_get(clockcache  *cc,
    cache_page     *handle = NULL;
    platform_status rc     = STATUS_OK;
 
-   debug_assert(cc->per_thread[platform_get_tid()].enable_sync_get
-                || type == PAGE_TYPE_MEMTABLE);
    while (1) {
       retry = clockcache_get_internal(cc, addr, blocking, type, &handle, &rc);
       if (!retry) {
@@ -2848,9 +2848,6 @@ MIGHT_WAIT async_status
 clockcache_get_async(clockcache_get_async_state *state)
 {
    async_begin(state, 0);
-
-   debug_assert(state->cc->per_thread[platform_get_tid()].enable_sync_get
-                || state->type == PAGE_TYPE_MEMTABLE);
 
    state->succeeded      = FALSE;
    state->result_status  = STATUS_OK;
@@ -4085,12 +4082,6 @@ clockcache_present(clockcache *cc, page_handle *page)
    return clockcache_lookup(cc, page_handle_addr(page)) != CC_UNMAPPED_ENTRY;
 }
 
-static void
-clockcache_enable_sync_get(clockcache *cc, bool32 enabled)
-{
-   cc->per_thread[platform_get_tid()].enable_sync_get = enabled;
-}
-
 MIGHT_SPIN static platform_status
 clockcache_range_is_readable(clockcache *cc,
                              uint64      addr,
@@ -4400,13 +4391,6 @@ clockcache_present_virtual(cache *c, page_handle *page)
    return clockcache_present(cc, page);
 }
 
-void
-clockcache_enable_sync_get_virtual(cache *c, bool32 enabled)
-{
-   clockcache *cc = (clockcache *)c;
-   clockcache_enable_sync_get(cc, enabled);
-}
-
 MIGHT_SPIN static platform_status
 clockcache_range_is_readable_virtual(cache  *c,
                                      uint64  addr,
@@ -4472,7 +4456,6 @@ static cache_ops clockcache_ops = {
    .count_dirty          = clockcache_count_dirty_virtual,
    .page_get_read_ref    = clockcache_get_read_ref_virtual,
    .cache_present        = clockcache_present_virtual,
-   .enable_sync_get      = clockcache_enable_sync_get_virtual,
    .range_is_readable    = clockcache_range_is_readable_virtual,
    .get_allocator        = clockcache_get_allocator_virtual,
    .get_io_handle        = clockcache_get_io_handle_virtual,
@@ -4520,8 +4503,7 @@ clockcache_init(clockcache        *cc,   // OUT
                 platform_heap_id   hid,  // IN
                 platform_module_id mid)  // IN
 {
-   uint64   i;
-   threadid thr_i;
+   uint64 i;
 
    platform_assert(cc != NULL);
    ZERO_CONTENTS(cc);
@@ -4652,11 +4634,9 @@ clockcache_init(clockcache        *cc,   // OUT
    cc->pincount = platform_buffer_getaddr(&cc->pincount_bh);
 
    /* The hands and associated page */
-   cc->free_hand  = 0;
    cc->evict_hand = 1;
-   for (thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      cc->per_thread[thr_i].free_hand       = CC_UNMAPPED_ENTRY;
-      cc->per_thread[thr_i].enable_sync_get = TRUE;
+   for (i = 0; i < CC_FREE_HAND_STRIPES; i++) {
+      cc->free_hand[i].batch = CC_UNMAPPED_ENTRY;
    }
 
    rc = platform_buffer_init(&cc->batch_bh,

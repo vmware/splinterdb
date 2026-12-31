@@ -240,7 +240,6 @@ typedef void (*io_stats_fn)(cache *cc, uint64 *read_bytes, uint64 *write_bytes);
 typedef uint32 (*count_dirty_fn)(cache *cc);
 typedef uint64 (*page_get_read_ref_fn)(cache *cc, page_handle *page);
 typedef bool32 (*cache_present_fn)(cache *cc, page_handle *page);
-typedef void (*enable_sync_get_fn)(cache *cc, bool32 enabled);
 typedef platform_status (*cache_range_is_readable_fn)(cache  *cc,
                                                       uint64  addr,
                                                       uint64  bytes,
@@ -291,7 +290,6 @@ typedef struct cache_ops {
    cache_generic_void_fn                      reset_stats;
    count_dirty_fn                             count_dirty;
    page_get_read_ref_fn                       page_get_read_ref;
-   enable_sync_get_fn                         enable_sync_get;
    CALL_MIGHT_SPIN cache_range_is_readable_fn range_is_readable;
    get_allocator_fn                           get_allocator;
    get_io_handle_fn                           get_io_handle;
@@ -995,23 +993,6 @@ static inline bool32
 cache_present(cache *cc, page_handle *page)
 {
    return cc->ops->cache_present(cc, page);
-}
-
-/*
- *-----------------------------------------------------------------------------
- * cache_enable_sync_get
- *
- * Debugging facility.
- * When set to FALSE, cache_get() is disallowed; cache_get_async must be
- * used instead.
- * (This facility was used when introducing async behavior to enforce that all
- * callers use only the async interface.)
- *-----------------------------------------------------------------------------
- */
-static inline void
-cache_enable_sync_get(cache *cc, bool32 enabled)
-{
-   cc->ops->enable_sync_get(cc, enabled);
 }
 
 /*

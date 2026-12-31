@@ -845,13 +845,18 @@ CTEST2(writeback_set, test_prefetch_with_one_free_slot)
    cache_stats *stats = &clock.stats[platform_get_tid()];
    ASSERT_EQUAL_U(1, cfg.batch_capacity);
 
-   // A suspended cleaner owns the only batch. A hint must be able to
-   // give up without publishing a load or stealing the cleaner's lock.
+   // Model another caller publishing a hint just before a cleaner claims
+   // the only batch. Prefetch must still give up without stealing the lock.
+   uint32 *hint =
+      &clock.free_hand[platform_get_tid() % CC_FREE_HAND_STRIPES].batch;
+   ASSERT_EQUAL_U(UINT32_MAX, __atomic_load_n(hint, __ATOMIC_RELAXED));
+   __atomic_store_n(hint, 0, __ATOMIC_RELAXED);
    clock.batches[0].busy = TRUE;
    cache_prefetch_page(cc, addr, PAGE_TYPE_MISC);
    ASSERT_TRUE(clock.batches[0].busy);
    ASSERT_EQUAL_U(0, stats->prefetches_issued[PAGE_TYPE_MISC]);
    clock.batches[0].busy = FALSE;
+   __atomic_store_n(hint, UINT32_MAX, __ATOMIC_RELAXED);
 
    page_handle guards[63];
    uint64      base = 0;
@@ -863,6 +868,8 @@ CTEST2(writeback_set, test_prefetch_with_one_free_slot)
       cache_alloc(cc, base + offset * page_size, PAGE_TYPE_MISC, &guards[i]);
       memset(page_handle_data(&guards[i]), 0, page_size);
    }
+   ASSERT_EQUAL_U(0, __atomic_load_n(hint, __ATOMIC_RELAXED));
+   ASSERT_FALSE(clock.batches[0].busy);
 
    // Hold the first completion past the retry. The partial read must be
    // submitted even though the rest of the extent cannot be admitted.
