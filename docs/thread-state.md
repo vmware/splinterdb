@@ -86,7 +86,7 @@ waits can run either queue.
   metadata and packing arrays by `MAX_THREADS`. A live reservation needs
   exclusive storage until completion.
 
-The [reader-counter design](striped-reader-counters.md) covers the previous
-step and the distinction between reader references and statistics.
-
-See the [paired measurements and test coverage](../benchmarks/striped_counters/THREAD_STATE.md) for step 2.
+The [reader-counter design](striped-reader-counters.md) covers step 1.
+See the paired measurements and test coverage for
+[step 2](../benchmarks/striped_counters/THREAD_STATE.md) and
+[step 3](../benchmarks/striped_counters/TASK_STATE.md).
