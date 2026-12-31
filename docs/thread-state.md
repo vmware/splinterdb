@@ -68,3 +68,5 @@ contention and increase the cost of aggregating a report.
 
 The [reader-counter design](striped-reader-counters.md) covers the previous
 step and the distinction between reader references and statistics.
+
+See the [paired measurements and test coverage](../benchmarks/striped_counters/THREAD_STATE.md) for this step.
