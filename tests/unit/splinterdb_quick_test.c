@@ -1205,19 +1205,19 @@ CTEST2(splinterdb_quick, stats_survive_worker_exit)
    ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
 
    enum { NUM_WORKERS = 4, NUM_ROUNDS = 2 };
-   const core_handle *core = splinterdb_get_trunk_handle(data->kvsb);
-   uint64 expected = 0;
+   const core_handle *core     = splinterdb_get_trunk_handle(data->kvsb);
+   uint64             expected = 0;
    for (uint64 round = 0; round < NUM_ROUNDS; round++) {
       volatile uint64         started = 0;
-      volatile bool32         stop = FALSE;
+      volatile bool32         stop    = FALSE;
       pthread_t               threads[NUM_WORKERS];
       stats_reset_worker_args args[NUM_WORKERS];
       for (uint64 i = 0; i < NUM_WORKERS; i++) {
-         args[i] = (stats_reset_worker_args){.kvsb = data->kvsb,
+         args[i] = (stats_reset_worker_args){.kvsb      = data->kvsb,
                                              .worker_no = i,
-                                             .started = &started,
-                                             .stop = &stop,
-                                             .limit = 256};
+                                             .started   = &started,
+                                             .stop      = &stop,
+                                             .limit     = 256};
          ASSERT_EQUAL(
             0, pthread_create(&threads[i], NULL, stats_reset_worker, &args[i]));
       }
@@ -1230,8 +1230,8 @@ CTEST2(splinterdb_quick, stats_survive_worker_exit)
 
       uint64 inserts = 0, lookups = 0, samples = 0;
       for (uint64 i = 0; i < STATS_STRIPES; i++) {
-         const core_stats *stats = &core->stats[i];
-         const histogram *latency = stats->insert_latency_histo;
+         const core_stats *stats   = &core->stats[i];
+         const histogram  *latency = stats->insert_latency_histo;
          inserts += stats->insertions;
          lookups += stats->lookups_found;
          ASSERT_EQUAL_U(stats->insertions, latency->num);
@@ -1249,8 +1249,8 @@ CTEST2(splinterdb_quick, stats_survive_worker_exit)
 
    splinterdb_stats_reset(data->kvsb);
    for (uint64 i = 0; i < STATS_STRIPES; i++) {
-      const core_stats *stats = &core->stats[i];
-      const histogram *latency = stats->insert_latency_histo;
+      const core_stats *stats   = &core->stats[i];
+      const histogram  *latency = stats->insert_latency_histo;
       ASSERT_EQUAL_U(0, stats->insertions);
       ASSERT_EQUAL_U(0, stats->lookups_found);
       ASSERT_EQUAL_U(0, latency->num);
@@ -1272,12 +1272,12 @@ CTEST2(splinterdb_quick, scratch_failure_leaves_logged_insert_retryable)
    platform_memory_fault_config saved;
    platform_memory_fault_config_get(&saved);
    platform_memory_fault_config fault = {
-      .mode = PLATFORM_MEMORY_FAULT_RANGE,
-      .range_start = 1,
-      .range_count = 1,
+      .mode         = PLATFORM_MEMORY_FAULT_RANGE,
+      .range_start  = 1,
+      .range_count  = 1,
       .max_failures = 1,
    };
-   slice k = slice_create(3, "key");
+   slice   k = slice_create(3, "key");
    message m = message_create(5, "value");
    platform_memory_fault_config_set(&fault);
    platform_memory_fault_enable();
@@ -4340,7 +4340,8 @@ stats_reset_worker(void *arg)
       if (params->rc != 0) {
          break;
       }
-      uint64 operations = __atomic_add_fetch(&params->operations, 1, __ATOMIC_RELAXED);
+      uint64 operations =
+         __atomic_add_fetch(&params->operations, 1, __ATOMIC_RELAXED);
       if (operations == params->limit) {
          break;
       }

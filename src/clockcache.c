@@ -35,7 +35,7 @@
 #define CC_UNMAPPED_ENTRY UINT32_MAX
 #define CC_UNMAPPED_ADDR  UINT64_MAX
 
-// Number of entries to clean/evict/get_free in a per-thread batch
+// Number of entries to clean/evict/get_free in one clock batch
 #define CC_ENTRIES_PER_BATCH 64
 
 // Number of batches that the cleaner hand is ahead of the evictor hand

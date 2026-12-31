@@ -167,16 +167,18 @@ CTEST2(task_system, execution_stats_count_each_task_once)
 
    task jobs[128];
    for (uint64 i = 0; i < ARRAY_SIZE(jobs); i++) {
-      task_enqueue(&data->tasks, TASK_TYPE_NORMAL, &jobs[i], stats_test_task, FALSE);
+      task_enqueue(
+         &data->tasks, TASK_TYPE_NORMAL, &jobs[i], stats_test_task, FALSE);
    }
    ASSERT_TRUE(SUCCESS(task_perform_until_quiescent(&data->tasks)));
 
-   task_group *group = &data->tasks.group[TASK_TYPE_NORMAL];
-   uint64 enqueued = 0, executed = 0;
+   task_group *group    = &data->tasks.group[TASK_TYPE_NORMAL];
+   uint64      enqueued = 0, executed = 0;
    for (uint64 i = 0; i < STATS_STRIPES; i++) {
       task_stats *stats = &group->stats[i];
       enqueued += stats->total_tasks_enqueued;
-      executed += stats->total_fg_task_executions + stats->total_bg_task_executions;
+      executed +=
+         stats->total_fg_task_executions + stats->total_bg_task_executions;
       if (stats->max_runtime_ns != 0) {
          ASSERT_TRUE(stats->max_runtime_func == stats_test_task);
       }
