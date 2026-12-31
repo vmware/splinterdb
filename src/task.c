@@ -11,7 +11,7 @@
 #include "wait.h"
 #include "poison.h"
 
-const char *task_type_name[] = {"TASK_TYPE_INVALID",
+const char *task_type_name[] = {"TASK_TYPE_ANY",
                                 "TASK_TYPE_MEMTABLE",
                                 "TASK_TYPE_NORMAL"};
 _Static_assert((ARRAY_SIZE(task_type_name) == NUM_TASK_TYPES),
@@ -336,6 +336,7 @@ task_enqueue(task_system *ts,
              task_fn      func,
              bool32       at_head)
 {
+   debug_assert(type >= TASK_TYPE_FIRST && type < NUM_TASK_TYPES);
    memset(new_task, 0, sizeof(*new_task));
    new_task->func = func;
    new_task->ts   = ts;
@@ -475,7 +476,13 @@ task_system_is_quiescent(task_system *ts)
 void
 help_wait(help_waiter *waiter)
 {
-   platform_status rc = task_perform_one(waiter->ts);
+   task_type type = waiter->task_type;
+   debug_assert(type == TASK_TYPE_ANY
+                || (type >= TASK_TYPE_FIRST && type < NUM_TASK_TYPES));
+   platform_status rc =
+      type == TASK_TYPE_ANY
+         ? task_perform_one(waiter->ts)
+         : task_group_perform_one(&waiter->ts->group[type], 0);
    if (SUCCESS(rc)) {
       // That may have been the task we need, so do not back off.
       waiter->state.backoff_ns = waiter->first_backoff_ns;

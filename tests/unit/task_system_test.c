@@ -162,6 +162,40 @@ stats_test_task(task *t)
    (void)t;
 }
 
+CTEST2(task_system, help_wait_selects_one_group)
+{
+   task_system *ts = &data->tasks;
+   task         normal, memtable;
+   help_waiter  flush =
+      HELP_WAITER_WITH_BACKOFF(ts, 100, 3200, .task_type = TASK_TYPE_MEMTABLE);
+
+   // No memtable work yet. Leave the normal task queued and back off.
+   task_enqueue(ts, TASK_TYPE_NORMAL, &normal, stats_test_task, FALSE);
+   help_wait(&flush);
+   ASSERT_EQUAL_U(200, flush.state.backoff_ns);
+   ASSERT_TRUE(ts->group[TASK_TYPE_NORMAL].tq.head == &normal);
+
+   // A successful step resets the delay. The default waiter can drain the rest.
+   task_enqueue(ts, TASK_TYPE_MEMTABLE, &memtable, stats_test_task, FALSE);
+   help_wait(&flush);
+   ASSERT_EQUAL_U(100, flush.state.backoff_ns);
+   ASSERT_NULL(ts->group[TASK_TYPE_MEMTABLE].tq.head);
+   ASSERT_TRUE(ts->group[TASK_TYPE_NORMAL].tq.head == &normal);
+   help_waiter any = HELP_WAITER(ts);
+   help_wait(&any);
+   ASSERT_TRUE(task_system_is_quiescent(ts));
+
+   // Selecting the normal queue must bypass the usual memtable priority.
+   task_enqueue(ts, TASK_TYPE_MEMTABLE, &memtable, stats_test_task, FALSE);
+   task_enqueue(ts, TASK_TYPE_NORMAL, &normal, stats_test_task, FALSE);
+   help_waiter compact = HELP_WAITER(ts, .task_type = TASK_TYPE_NORMAL);
+   help_wait(&compact);
+   ASSERT_NULL(ts->group[TASK_TYPE_NORMAL].tq.head);
+   ASSERT_TRUE(ts->group[TASK_TYPE_MEMTABLE].tq.head == &memtable);
+   help_wait(&any);
+   ASSERT_TRUE(task_system_is_quiescent(ts));
+}
+
 CTEST2(task_system, execution_stats_count_each_task_once)
 {
    task_system_deinit(&data->tasks);

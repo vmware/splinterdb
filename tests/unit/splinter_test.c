@@ -359,37 +359,6 @@ typedef struct core_log_prepare_fault {
 
 static core_log_prepare_fault *active_core_log_prepare_fault;
 
-/* Model a wait that drives the normal queue, as checkpoint publication and
- * non-WAL durability do. A nested barrier must defer before entering its
- * own blocking wait. This makes the nesting deterministic with zero workers. */
-typedef struct nested_barrier_wait {
-   core_handle             *spl;
-   const log_ops           *saved_ops;
-   splinterdb_notification *second;
-   uint64                   depth;
-   uint64                   max_depth;
-   bool32                   dispatched;
-   bool32                   second_deferred;
-} nested_barrier_wait;
-
-static nested_barrier_wait *active_nested_barrier_wait;
-
-static platform_status
-core_nested_barrier_wait(log_handle *log, log_durable_ticket ticket)
-{
-   nested_barrier_wait *gate = active_nested_barrier_wait;
-   gate->depth++;
-   gate->max_depth = MAX(gate->max_depth, gate->depth);
-   if (!gate->dispatched) {
-      gate->dispatched = TRUE;
-      platform_assert_status_ok(task_perform_one(gate->spl->ts));
-      gate->second_deferred = !splinterdb_notification_poll(gate->second, NULL);
-   }
-   platform_status rc = gate->saved_ops->make_durable_wait(log, ticket);
-   gate->depth--;
-   return rc;
-}
-
 static platform_status
 core_log_write_prepare_invalid_blob(log_handle         *log,
                                     key                 tuple_key,
@@ -3730,10 +3699,26 @@ CTEST2(splinter, test_async_durable_barrier_reports_device_failure)
    core_destroy(&spl);
 }
 
+/* Model a worker winning the race to flush a rotated memtable. The process
+ * callback runs after releasing the insert lock. When the checkpoint next
+ * calls help_wait(), the only queued task is the second barrier. */
+static process_fn saved_memtable_process;
+
+static void
+flush_before_barrier_wait(void *arg, uint64 generation)
+{
+   core_handle *spl     = arg;
+   spl->mt_ctxt.process = saved_memtable_process;
+   saved_memtable_process(arg, generation);
+   platform_assert(spl->ts->group[TASK_TYPE_MEMTABLE].current_waiting_tasks
+                   == 1);
+   platform_assert_status_ok(task_perform_one(spl->ts));
+}
+
 CTEST2(splinter, test_async_durable_barrier_defers_nested_wait)
 {
    allocator *alp                         = (allocator *)&data->al;
-   data->system_cfg->splinter_cfg.use_log = TRUE;
+   data->system_cfg->splinter_cfg.use_log = FALSE;
    data->system_cfg->splinter_cfg.checkpoint_log_size_bytes = 0;
    core_handle spl;
    ASSERT_TRUE(SUCCESS(core_mkfs(&spl,
@@ -3745,30 +3730,36 @@ CTEST2(splinter, test_async_durable_barrier_defers_nested_wait)
                                  test_generate_allocator_root_id(),
                                  data->hid)));
    ASSERT_EQUAL(0, spl.ts->group[TASK_TYPE_NORMAL].bg.num_threads);
+   ASSERT_EQUAL(0, spl.ts->group[TASK_TYPE_MEMTABLE].bg.num_threads);
 
-   splinterdb_notification notes[2];
-   nested_barrier_wait     gate = {
-          .spl = &spl, .saved_ops = spl.log->ops, .second = &notes[1]};
-   log_ops gated_ops           = *spl.log->ops;
-   gated_ops.make_durable_wait = core_nested_barrier_wait;
-   active_nested_barrier_wait  = &gate;
-   spl.log->ops                = &gated_ops;
-   for (uint64 i = 0; i < ARRAY_SIZE(notes); i++) {
-      splinterdb_notification_init_polling(&notes[i], NULL);
-      ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, &notes[i])));
-   }
-   ASSERT_TRUE(SUCCESS(task_perform_until_quiescent(spl.ts)));
-   spl.log->ops               = gate.saved_ops;
-   active_nested_barrier_wait = NULL;
-   ASSERT_TRUE(gate.dispatched);
-   ASSERT_TRUE(gate.second_deferred);
-   ASSERT_EQUAL(1, gate.max_depth);
-   ASSERT_EQUAL(1, ((shard_log *)spl.log)->handle_refs);
-   for (uint64 i = 0; i < ARRAY_SIZE(notes); i++) {
-      int status = -1;
-      ASSERT_TRUE(splinterdb_notification_poll(&notes[i], &status));
-      ASSERT_EQUAL(0, status);
-      splinterdb_notification_deinit(&notes[i]);
+   for (uint64 i = 0; i < 2; i++) {
+      uint64 generation = memtable_generation(&spl.mt_ctxt);
+      if (i == 0) {
+         /* Finish the flush before the wait. On the second iteration the
+          * barrier itself must run the flush to make progress. */
+         saved_memtable_process = spl.mt_ctxt.process;
+         spl.mt_ctxt.process    = flush_before_barrier_wait;
+      }
+      splinterdb_notification notes[2];
+      for (uint64 j = 0; j < ARRAY_SIZE(notes); j++) {
+         splinterdb_notification_init_polling(&notes[j], NULL);
+         ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, &notes[j])));
+      }
+
+      ASSERT_TRUE(SUCCESS(task_perform_one(spl.ts)));
+      ASSERT_TRUE(spl.mt_ctxt.process == saved_memtable_process);
+      ASSERT_EQUAL(generation, memtable_generation_retired(&spl.mt_ctxt));
+      ASSERT_TRUE(splinterdb_notification_poll(&notes[0], NULL));
+      ASSERT_FALSE(splinterdb_notification_poll(&notes[1], NULL));
+      ASSERT_EQUAL(1, spl.ts->group[TASK_TYPE_NORMAL].current_waiting_tasks);
+
+      ASSERT_TRUE(SUCCESS(task_perform_until_quiescent(spl.ts)));
+      for (uint64 j = 0; j < ARRAY_SIZE(notes); j++) {
+         int status = -1;
+         ASSERT_TRUE(splinterdb_notification_poll(&notes[j], &status));
+         ASSERT_EQUAL(0, status);
+         splinterdb_notification_deinit(&notes[j]);
+      }
    }
    core_destroy(&spl);
 }
@@ -3828,6 +3819,7 @@ CTEST2(splinter, test_async_durable_barrier_launches_with_blocked_device)
    ASSERT_TRUE(SUCCESS(launch_rc));
    ASSERT_TRUE(second_pending);
    ASSERT_TRUE(SUCCESS(worker.rc));
+   ASSERT_EQUAL(1, ((shard_log *)spl.log)->handle_refs);
    for (uint64 i = 0; i < ARRAY_SIZE(notes); i++) {
       int status = -1;
       ASSERT_TRUE(splinterdb_notification_poll(&notes[i], &status));

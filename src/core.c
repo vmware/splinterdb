@@ -11,6 +11,7 @@
 #include "shard_log.h" // core constructs the concrete log via shard_log_create()
 #include "data_internal.h"
 #include "notification.h"
+#include "task.h"
 #include "wait.h"
 #include "platform_time.h"
 #include "platform_util.h"
@@ -815,8 +816,8 @@ out:
  * A checkpoint may need a queued task to incorporate a memtable, or another
  * thread to finish a transition which it has claimed.
  */
-#define CORE_CHECKPOINT_WAITER(spl)                                            \
-   HELP_WAITER_WITH_BACKOFF((spl)->ts, 100, 3200)
+#define CORE_CHECKPOINT_WAITER(spl, help_type)                                 \
+   HELP_WAITER_WITH_BACKOFF((spl)->ts, 100, 3200, .task_type = (help_type))
 
 /*
  * Wait until the checkpoint cut identified by `target` is durably published.
@@ -826,9 +827,11 @@ out:
  * later completed root is already a complete recovery route.
  */
 MIGHT_HELP static platform_status
-core_checkpoint_wait_for_publication(core_handle *spl, uint64 target)
+core_checkpoint_wait_for_publication(core_handle *spl,
+                                     uint64       target,
+                                     task_type    help_type)
 {
-   help_waiter waiter = CORE_CHECKPOINT_WAITER(spl);
+   help_waiter waiter = CORE_CHECKPOINT_WAITER(spl, help_type);
    while (TRUE) {
       platform_mutex_lock(&spl->checkpoint_state_lock);
       bool32 published = spl->checkpoint.publications >= target;
@@ -4237,7 +4240,8 @@ core_checkpoint_target_status(core_handle *spl,
 MIGHT_HELP static platform_status
 core_checkpoint_from_generation(core_handle *spl,
                                 uint64       target,
-                                uint64       rotation_timeout_ns)
+                                uint64       rotation_timeout_ns,
+                                task_type    help_type)
 {
    core_checkpoint_result request;
    platform_status        rc = core_checkpoint_request(
@@ -4247,7 +4251,7 @@ core_checkpoint_from_generation(core_handle *spl,
    }
    uint64 ticket = request.ticket;
 
-   help_waiter waiter   = CORE_CHECKPOINT_WAITER(spl);
+   help_waiter waiter   = CORE_CHECKPOINT_WAITER(spl, help_type);
    timestamp   deadline = platform_get_timestamp();
    while (TRUE) {
       bool32 incorporated;
@@ -4356,8 +4360,10 @@ core_checkpoint_from_generation(core_handle *spl,
 platform_status
 core_checkpoint(core_handle *spl, uint64 rotation_timeout_ns)
 {
-   return core_checkpoint_from_generation(
-      spl, memtable_generation(&spl->mt_ctxt), rotation_timeout_ns);
+   return core_checkpoint_from_generation(spl,
+                                          memtable_generation(&spl->mt_ctxt),
+                                          rotation_timeout_ns,
+                                          TASK_TYPE_ANY);
 }
 
 typedef struct core_durable_barrier_state {
@@ -4424,11 +4430,13 @@ end_insert_epoch:
 }
 
 MIGHT_HELP static platform_status
-core_durable_barrier_finish(core_durable_barrier_state *state)
+core_durable_barrier_finish(core_durable_barrier_state *state,
+                            task_type                   help_type)
 {
    core_handle *spl = state->spl;
    if (!spl->cfg.use_log) {
-      return core_checkpoint_from_generation(spl, state->checkpoint_target, 0);
+      return core_checkpoint_from_generation(
+         spl, state->checkpoint_target, 0, help_type);
    }
    /* wait consumes the ticket and its pin on every return path. */
    platform_status rc = log_make_durable_wait(state->live, state->log_ticket);
@@ -4437,7 +4445,8 @@ core_durable_barrier_finish(core_durable_barrier_state *state)
    }
 
    if (state->publication_target != 0) {
-      rc = core_checkpoint_wait_for_publication(spl, state->publication_target);
+      rc = core_checkpoint_wait_for_publication(
+         spl, state->publication_target, help_type);
    }
    return rc;
 }
@@ -4450,27 +4459,17 @@ core_durable_barrier(core_handle *spl)
    if (!SUCCESS(rc)) {
       return rc;
    }
-   return core_durable_barrier_finish(&state);
+   return core_durable_barrier_finish(&state, TASK_TYPE_ANY);
 }
 
-/* A checkpoint/publication wait may pump the normal queue. Defer another
- * barrier reached by that pump instead of building a chain of blocking waits
- * on this thread's stack. Independent workers may still finish concurrently. */
+/* A queued barrier may need a memtable flush to finish its checkpoint.
+ * Helping the normal queue here could recursively start another barrier.
+ * Other workers and foreground waiters can still run that queue. */
 MIGHT_HELP static void
 core_durable_barrier_task(task *work)
 {
    core_durable_barrier_state *state = (core_durable_barrier_state *)work;
-   if (!task_try_begin_blocking_wait(state->spl->ts)) {
-      task_enqueue(state->spl->ts,
-                   TASK_TYPE_NORMAL,
-                   work,
-                   core_durable_barrier_task,
-                   FALSE);
-      return; // A worker may already have freed state.
-   }
-
-   platform_status rc = core_durable_barrier_finish(state);
-   task_end_blocking_wait(state->spl->ts);
+   platform_status rc = core_durable_barrier_finish(state, TASK_TYPE_MEMTABLE);
    if (!SUCCESS(rc) && state->notification == NULL) {
       platform_error_log("WARNING: fire-and-forget durable barrier failed: %s; "
                          "recent writes may not be durable. A later barrier "

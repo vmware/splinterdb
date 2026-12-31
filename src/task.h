@@ -19,7 +19,7 @@
  * deal with these small, latency critical tasks.
  */
 typedef enum task_type {
-   TASK_TYPE_INVALID = 0,
+   TASK_TYPE_ANY = 0, // Only for selecting work in help_wait().
    TASK_TYPE_MEMTABLE,
    TASK_TYPE_NORMAL,
    NUM_TASK_TYPES,
@@ -42,17 +42,23 @@ typedef struct task_system task_system;
 typedef struct help_waiter {
    wait_state   state;
    task_system *ts;
+   task_type    task_type;
    uint64       first_backoff_ns; // restored after running a task
 } help_waiter;
 
-#define HELP_WAITER_WITH_BACKOFF(task_system_ptr, first_ns, max_ns)            \
+/*
+ * By default, help with any task. A waiter may restrict itself to one group
+ * (e.g. HELP_WAITER(ts, .task_type = TASK_TYPE_MEMTABLE)) if that group
+ * alone can make the condition true. Back off when no eligible task is ready.
+ */
+#define HELP_WAITER_WITH_BACKOFF(task_system_ptr, first_ns, max_ns, ...)       \
    ((help_waiter){.state            = WAIT_STATE(first_ns, max_ns),            \
                   .ts               = (task_system_ptr),                       \
-                  .first_backoff_ns = (first_ns)})
-#define HELP_WAITER(task_system_ptr)                                           \
-   HELP_WAITER_WITH_BACKOFF(task_system_ptr, 1, 1 << 16)
+                  .first_backoff_ns = (first_ns),                              \
+                  __VA_ARGS__})
+#define HELP_WAITER(task_system_ptr, ...)                                      \
+   HELP_WAITER_WITH_BACKOFF(task_system_ptr, 1, 1 << 16, __VA_ARGS__)
 
-/* Run a queued task if there is one, otherwise back off. */
 MIGHT_HELP void
 help_wait(help_waiter *waiter);
 
@@ -170,33 +176,12 @@ struct task_system {
    platform_heap_id          heap_id;
    // task groups
    task_group group[NUM_TASK_TYPES];
-   /* A blocking task may pump this same queue. Opt-in wait guards let such
-    * tasks defer recursive waits instead of growing a chain on the stack.
-    * Each registered thread exclusively accesses its own slot. */
-   bool32 blocking_wait_active[MAX_THREADS];
    // Added by the process which runs the background threads, if there are any.
    process_event_callback_list_node atexit_callback;
 };
 
-__attribute__((warn_unused_result)) static inline bool32
-task_try_begin_blocking_wait(task_system *ts)
-{
-   threadid tid = platform_get_tid();
-   if (ts->blocking_wait_active[tid]) {
-      return FALSE;
-   }
-   ts->blocking_wait_active[tid] = TRUE;
-   return TRUE;
-}
-
-static inline void
-task_end_blocking_wait(task_system *ts)
-{
-   ts->blocking_wait_active[platform_get_tid()] = FALSE;
-}
-
 /*
- * Initialize a task system and register the calling thread.
+ * Initialize the queues and start the configured background workers.
  */
 MIGHT_WAIT platform_status
 task_system_init(task_system              *system,

@@ -1,7 +1,8 @@
-# Thread state after step 2
+# Thread state after step 3
 
-This change removes three dependencies on the configured thread count.
-It leaves registration at 64. The disk format and the public API are unchanged.
+Cache hints, insert scratch, statistics and task queues no longer require
+one slot per registered thread. Registration is still limited to 64 threads.
+The disk format and the public API are unchanged.
 
 ## Sharing a free-page hint
 
@@ -60,13 +61,27 @@ all translation units with the same settings. Setting both to one forces
 collisions and is useful for testing. More stripes trade memory for less
 contention and increase the cost of aggregating a report.
 
+## Task workers and waits
+
+Each group allocates one join handle per configured worker. A group with
+zero workers allocates none. If startup fails, the creator stops and joins
+the workers that started and frees their handles. On normal shutdown the
+creator follows the same rule, even if a forked child keeps using the queues
+and later closes the database.
+
+A [queued durable barrier](async-durable-barriers.md) can help run memtable
+flushes while waiting for checkpoint progress. Its stack-local waiter
+selects that queue explicitly. This keeps other barriers on the normal
+queue without tracking recursion by thread ID. Foreground notification
+waits can run either queue.
+
 ## Remaining limits
 
 - The Linux platform allocates fixed thread and process IDs and tracks
   thread invocations in a fixed array. Linux AIO indexes its contexts by
   process ID.
-- Task worker handles and the blocking-wait recursion guard still use
-  `MAX_THREADS`.
+- Task configuration still reserves one of the available thread IDs for
+  the caller. Drop that validation when the platform can register all workers.
 - The WAL reserves a slot per thread and sizes group buffers, participant
   metadata and packing arrays by `MAX_THREADS`. A live reservation needs
   exclusive storage until completion.
@@ -74,4 +89,4 @@ contention and increase the cost of aggregating a report.
 The [reader-counter design](striped-reader-counters.md) covers the previous
 step and the distinction between reader references and statistics.
 
-See the [paired measurements and test coverage](../benchmarks/striped_counters/THREAD_STATE.md) for this step.
+See the [paired measurements and test coverage](../benchmarks/striped_counters/THREAD_STATE.md) for step 2.

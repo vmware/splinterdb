@@ -36,6 +36,13 @@ If the right level is not allowed, release everything and start over.
 `yield_wait_bounded()` helps when the waiter holds something that the thread it
 waits for may need: it says when to give up.
 
+A helper can normally run a task from either queue. A caller that only needs
+one queue can restrict its waiter with an optional initializer, for example
+`HELP_WAITER(ts, .task_type = TASK_TYPE_MEMTABLE)`. The same option works
+with `HELP_WAITER_WITH_BACKOFF`. The waiter backs off if the selected queue
+is empty. Check that the selected tasks can make progress with zero workers
+before adding a restriction.
+
 First look for a function owned by the module which owns the condition, such as
 `cache_get_claimed()`, `cache_wait_for_writeback()`, or
 `task_perform_until_quiescent()`. If there is none, consider adding one.
