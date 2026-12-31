@@ -1422,32 +1422,57 @@ core_log_insert(core_handle            *spl,
 }
 
 /*
- * Compacts the memtable with generation generation and builds its filter.
- * On failure, leaves the original memtable available for reads and publishes
- * the error through the terminal incorporation-failure state.
+ * If the flush of a memtable fails, that memtable is never flushed. Once the
+ * other memtables are full, updates fail until the database is reopened. But a
+ * shortage of memory or space can end soon, because other threads release what
+ * they use. So a flush repeats a step which fails for that reason, and waits
+ * for about a second before it gives up.
+ */
+#define CORE_MEMTABLE_FLUSH_WAITER                                             \
+   YIELD_WAITER_WITH_BACKOFF(SEC_TO_NSEC(1) / 1024, SEC_TO_NSEC(1) / 2)
+#define CORE_MEMTABLE_FLUSH_MAX_WAITS (10)
+
+/*
+ * Tells whether to repeat a step of a memtable flush which returned rc, and
+ * waits before that.
+ */
+MIGHT_WAIT static bool32
+core_memtable_flush_should_retry(yield_waiter   *waiter,
+                                 uint64          generation,
+                                 platform_status rc)
+{
+   might_yield();
+   if (!STATUS_IS_EQ(rc, STATUS_NO_MEMORY)
+       && !STATUS_IS_EQ(rc, STATUS_NO_SPACE))
+   {
+      return FALSE;
+   }
+   if (!yield_wait_bounded(waiter, CORE_MEMTABLE_FLUSH_MAX_WAITS)) {
+      return FALSE;
+   }
+   platform_error_log("Retrying the flush of memtable generation %lu: %s\n",
+                      generation,
+                      platform_status_to_string(rc));
+   return TRUE;
+}
+
+/*
+ * Packs the memtable with the given root into a branch. If this fails, it
+ * leaves nothing behind, so it can be repeated.
  */
 MIGHT_WAIT static platform_status
-core_memtable_compact(core_handle *spl, uint64 generation, const threadid tid)
+core_memtable_pack(core_handle   *spl,
+                   uint64         memtable_root_addr,
+                   core_branch   *new_branch,
+                   const threadid tid)
 {
-   timestamp comp_start = platform_get_timestamp();
-
-   memtable *mt = core_get_memtable(spl, generation);
-
-   memtable_transition(mt, MEMTABLE_STATE_FINALIZED, MEMTABLE_STATE_COMPACTING);
-   mini_release(&mt->mini);
-
-   core_compacted_memtable *cmt = core_get_compacted_memtable(spl, generation);
-   core_branch             *new_branch = &cmt->branch;
-   ZERO_CONTENTS(new_branch);
-
-   uint64         memtable_root_addr = mt->root_addr;
    btree_iterator btree_itor;
    iterator      *itor = &btree_itor.super;
 
    platform_status rc =
       core_memtable_iterator_init(spl, &btree_itor, memtable_root_addr);
    if (!SUCCESS(rc)) {
-      goto failed;
+      return rc;
    }
    const routing_config *rfcfg = spl->cfg.trunk_node_cfg->filter_cfg;
    uint64 rflimit = routing_filter_max_fingerprints(spl->cfg.cache_cfg, rfcfg);
@@ -1492,8 +1517,42 @@ core_memtable_compact(core_handle *spl, uint64 generation, const threadid tid)
     */
    new_branch->root_addr = req.root_addr;
 
+deinit_pack_req:
    btree_pack_req_deinit(&req, spl->heap_id);
+deinit_iterator:
    core_memtable_iterator_deinit(&btree_itor);
+   return rc;
+}
+
+/*
+ * Compacts the memtable with generation generation and builds its filter.
+ * On failure, leaves the original memtable available for reads and publishes
+ * the error through the terminal incorporation-failure state.
+ */
+MIGHT_WAIT static platform_status
+core_memtable_compact(core_handle *spl, uint64 generation, const threadid tid)
+{
+   timestamp comp_start = platform_get_timestamp();
+
+   memtable *mt = core_get_memtable(spl, generation);
+
+   memtable_transition(mt, MEMTABLE_STATE_FINALIZED, MEMTABLE_STATE_COMPACTING);
+   mini_release(&mt->mini);
+
+   core_compacted_memtable *cmt = core_get_compacted_memtable(spl, generation);
+   core_branch             *new_branch = &cmt->branch;
+   ZERO_CONTENTS(new_branch);
+
+   platform_status rc;
+   yield_waiter    waiter = CORE_MEMTABLE_FLUSH_WAITER;
+   do {
+      rc = core_memtable_pack(spl, mt->root_addr, new_branch, tid);
+   } while (core_memtable_flush_should_retry(&waiter, generation, rc));
+   if (!SUCCESS(rc)) {
+      core_memtable_mark_incorporation_failed(spl, generation, rc);
+      return rc;
+   }
+
    if (spl->cfg.use_stats) {
       uint64 comp_time = platform_timestamp_elapsed(comp_start);
       spl->stats[tid].root_compaction_time_ns += comp_time;
@@ -1505,14 +1564,6 @@ core_memtable_compact(core_handle *spl, uint64 generation, const threadid tid)
 
    memtable_transition(mt, MEMTABLE_STATE_COMPACTING, MEMTABLE_STATE_COMPACTED);
    return STATUS_OK;
-
-deinit_pack_req:
-   btree_pack_req_deinit(&req, spl->heap_id);
-deinit_iterator:
-   core_memtable_iterator_deinit(&btree_itor);
-failed:
-   core_memtable_mark_incorporation_failed(spl, generation, rc);
-   return rc;
 }
 
 /*
@@ -1570,7 +1621,11 @@ core_memtable_incorporate(core_handle   *spl,
                           const threadid tid)
 {
    platform_stream_handle stream;
-   platform_status        rc = core_open_log_stream_if_enabled(spl, &stream);
+   platform_status        rc;
+   yield_waiter           waiter = CORE_MEMTABLE_FLUSH_WAITER;
+   do {
+      rc = core_open_log_stream_if_enabled(spl, &stream);
+   } while (core_memtable_flush_should_retry(&waiter, generation, rc));
    if (!SUCCESS(rc)) {
       platform_error_log("core_memtable_incorporate: failed to open log "
                          "stream for generation %lu: %s\n",
@@ -1600,8 +1655,10 @@ core_memtable_incorporate(core_handle   *spl,
    bool32 has_branch = (cmt->branch.root_addr != 0);
    if (has_branch) {
       timestamp trace_start = platform_trace_begin();
-      rc =
-         trunk_incorporate_prepare(&spl->trunk_context, cmt->branch.root_addr);
+      do {
+         rc = trunk_incorporate_prepare(&spl->trunk_context,
+                                        cmt->branch.root_addr);
+      } while (core_memtable_flush_should_retry(&waiter, generation, rc));
       platform_trace_end("trunk_prepare", trace_start, generation, 0);
       if (!SUCCESS(rc)) {
          platform_error_log("trunk_incorporate_prepare failed: %s\n",
@@ -1654,7 +1711,9 @@ core_memtable_incorporate(core_handle   *spl,
 
    core_close_log_stream_if_enabled(spl, &stream);
 
-   rc = memtable_recycle(&spl->mt_ctxt, mt);
+   do {
+      rc = memtable_recycle(&spl->mt_ctxt, mt);
+   } while (core_memtable_flush_should_retry(&waiter, generation, rc));
    if (!SUCCESS(rc)) {
       /* Incorporation itself is durable in the current COW root, but this ring
        * slot cannot be reused.  Publish the allocation error instead of

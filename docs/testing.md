@@ -106,7 +106,8 @@ $ make BUILD_MEMORY_FAULT_INJECTION=1 BUILD_ASAN=1
 `unit/allocation_failure_test` updates, reads and reopens a small database again
 and again, and each time makes another allocation fail. After a failure, the
 library must not crash, leak memory or lose data, and must report every
-operation which failed. If run 1234 breaks that promise, repeat it with
+operation which failed. One failed allocation may make only one operation fail.
+If run 1234 breaks one of these rules, repeat it with
 
 ```shell
 $ ./bin/unit/allocation_failure_test --fault-alloc-range 1234 1 <test>
