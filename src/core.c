@@ -3512,11 +3512,13 @@ core_replay_log(core_handle *spl,
       return STATUS_OK;
    }
 
+   // This needs memory for all records in the log, which can be more than what
+   // a shared heap has. Only this process uses it, so it need not be shared.
    log_iterator   *itor;
    platform_status rc =
       shard_log_iterator_create_recovered(spl->cc,
                                           (shard_log_config *)spl->cfg.log_cfg,
-                                          spl->heap_id,
+                                          PROCESS_PRIVATE_HEAP_ID,
                                           head,
                                           first_unincorporated_generation,
                                           first_invalid_group,

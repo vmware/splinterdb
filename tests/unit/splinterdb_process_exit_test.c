@@ -30,6 +30,85 @@
 #include "unit_tests.h"
 #include "ctest.h" // This is required for all test-case files.
 
+enum { LARGE_LOG_NUM_KEYS = 70 * 1000, LARGE_LOG_VALUE_SIZE = 1000 };
+
+static void
+fill_log(const splinterdb_config *cfg)
+{
+   splinterdb *db;
+   int         rc = splinterdb_create(cfg, &db);
+   platform_assert(rc == 0, "splinterdb_create() failed: rc=%d", rc);
+   for (uint64 i = 0; i < LARGE_LOG_NUM_KEYS; i++) {
+      char value[LARGE_LOG_VALUE_SIZE];
+      memset(value, i % 251, sizeof(value));
+      rc = splinterdb_insert(db,
+                             slice_create(sizeof(i), &i),
+                             message_create(sizeof(value), value),
+                             NULL);
+      platform_assert(rc == 0, "Insert of key %lu failed: rc=%d", i, rc);
+   }
+   rc = splinterdb_durable_barrier(db, SPLINTERDB_NOTIFICATION_BLOCKING);
+   platform_assert(rc == 0, "splinterdb_durable_barrier() failed: rc=%d", rc);
+}
+
+static void
+replay_log(const splinterdb_config *cfg)
+{
+   splinterdb *db;
+   int         rc = splinterdb_open(cfg, &db);
+   platform_assert(rc == 0, "splinterdb_open() failed: rc=%d", rc);
+   splinterdb_lookup_result result;
+   splinterdb_lookup_result_init(db, &result);
+   for (uint64 i = 0; i < LARGE_LOG_NUM_KEYS; i++) {
+      char value[LARGE_LOG_VALUE_SIZE];
+      memset(value, i % 251, sizeof(value));
+      rc = splinterdb_lookup(db, slice_create(sizeof(i), &i), &result);
+      platform_assert(rc == 0, "Lookup of key %lu failed: rc=%d", i, rc);
+      platform_assert(splinterdb_lookup_found(&result), "Key %lu not found", i);
+      slice actual;
+      rc = splinterdb_lookup_result_value(&result, &actual);
+      platform_assert(rc == 0, "No value for key %lu: rc=%d", i, rc);
+      platform_assert(slice_length(actual) == sizeof(value)
+                         && memcmp(slice_data(actual), value, sizeof(value))
+                               == 0,
+                      "Key %lu has a wrong value",
+                      i);
+   }
+   splinterdb_lookup_result_deinit(&result);
+   rc = splinterdb_close(&db, FALSE);
+   platform_assert(rc == 0, "splinterdb_close() failed: rc=%d", rc);
+}
+
+/* The log is larger than all of the shared memory. */
+CTEST(splinterdb_process_exit, large_log_in_shared_memory_survives_process_exit)
+{
+   data_config dcfg;
+   default_data_config_init(&dcfg);
+   const splinterdb_config cfg = {
+      .filename                  = TEST_CONFIG_DEFAULT_IO_FILENAME,
+      .cache_size                = 256 * Mega,
+      .disk_size                 = 1 * Giga,
+      .data_cfg                  = &dcfg,
+      .use_log                   = TRUE,
+      .use_shmem                 = TRUE,
+      .shmem_size                = 64 * Mega,
+      .checkpoint_log_size_bytes = UINT64_MAX,
+   };
+   void (*steps[])(const splinterdb_config *) = {fill_log, replay_log};
+   for (uint64 i = 0; i < ARRAY_SIZE(steps); i++) {
+      pid_t child = fork();
+      ASSERT_TRUE(child >= 0);
+      if (child == 0) {
+         steps[i](&cfg);
+         _exit(0);
+      }
+      int status;
+      ASSERT_EQUAL(child, waitpid(child, &status, 0));
+      ASSERT_TRUE(WIFEXITED(status));
+      ASSERT_EQUAL(0, WEXITSTATUS(status));
+   }
+}
+
 /* The first child never closes, checkpoints, or explicitly makes the log
  * durable. Only the configured automatic threshold can make these records
  * replayable. A second child replays and checks them. */
