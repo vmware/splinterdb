@@ -424,11 +424,17 @@ test_memtable_context_destroy(test_memtable_context *ctxt, platform_heap_id hid)
 platform_status
 test_btree_insert(test_memtable_context *ctxt, key tuple_key, message data)
 {
-   uint64          generation;
-   platform_status rc =
-      memtable_maybe_rotate_and_begin_insert(&ctxt->mt_ctxt, &generation);
+   void           *scratch;
+   platform_status rc = platform_thread_scratch_acquire(
+      btree_scratch_size(ctxt->mt_ctxt.cfg.btree_cfg), &scratch);
    if (!SUCCESS(rc)) {
       return rc;
+   }
+
+   uint64 generation;
+   rc = memtable_maybe_rotate_and_begin_insert(&ctxt->mt_ctxt, &generation);
+   if (!SUCCESS(rc)) {
+      goto release_scratch;
    }
 
    if (generation >= ctxt->max_generation) {
@@ -441,6 +447,7 @@ test_btree_insert(test_memtable_context *ctxt, key tuple_key, message data)
    rc = memtable_insert(&ctxt->mt_ctxt,
                         &ctxt->mt_ctxt.mt[generation],
                         ctxt->heap_id,
+                        scratch,
                         tuple_key,
                         data,
                         &insert_results);
@@ -448,6 +455,8 @@ test_btree_insert(test_memtable_context *ctxt, key tuple_key, message data)
 
 out:
    memtable_end_insert(&ctxt->mt_ctxt);
+release_scratch:
+   platform_thread_scratch_release(scratch);
    return rc;
 }
 

@@ -2942,11 +2942,20 @@ core_insert(core_handle   *spl,
       }
    }
 
+   // Defragmentation may need scratch after the B-tree callback reserves
+   // a log record. Acquire it before locking or preparing the write.
+   void *scratch;
+   rc = platform_thread_scratch_acquire(
+      btree_scratch_size(spl->mt_ctxt.cfg.btree_cfg), &scratch);
+   if (!SUCCESS(rc)) {
+      goto deinit_fetch_results;
+   }
+
    uint64    generation;
    memtable *mt = NULL;
    rc           = core_begin_memtable_insert(spl, &generation, &mt);
    if (!SUCCESS(rc)) {
-      goto deinit_fetch_results;
+      goto release_scratch;
    }
 
    if (fetch_and_update) {
@@ -2962,7 +2971,7 @@ core_insert(core_handle   *spl,
          if (catch_up_rounds == spl->mt_ctxt.cfg.max_memtables) {
             memtable_end_insert(&spl->mt_ctxt);
             rc = STATUS_BUSY;
-            goto deinit_fetch_results;
+            goto release_scratch;
          }
 
          lookup_result_reset(next_result);
@@ -2973,7 +2982,7 @@ core_insert(core_handle   *spl,
                                              prepared_result,
                                              next_result);
          if (!SUCCESS(rc)) {
-            goto deinit_fetch_results;
+            goto release_scratch;
          }
 
          lookup_result *tmp = prepared_result;
@@ -2984,7 +2993,7 @@ core_insert(core_handle   *spl,
 
          rc = core_begin_memtable_insert(spl, &generation, &mt);
          if (!SUCCESS(rc)) {
-            goto deinit_fetch_results;
+            goto release_scratch;
          }
       }
    }
@@ -3025,6 +3034,7 @@ core_insert(core_handle   *spl,
    rc = memtable_insert(&spl->mt_ctxt,
                         mt,
                         PROCESS_PRIVATE_HEAP_ID,
+                        scratch,
                         tuple_key,
                         insert_data,
                         &insert_results);
@@ -3040,6 +3050,7 @@ core_insert(core_handle   *spl,
    }
 
    memtable_end_insert(&spl->mt_ctxt);
+   platform_thread_scratch_release(scratch);
 
    if (write_ctxt.automatic_needed) {
       core_maybe_make_log_durable(spl);
@@ -3087,6 +3098,8 @@ end_insert:
    }
    btree_insert_results_deinit(&insert_results);
    memtable_end_insert(&spl->mt_ctxt);
+release_scratch:
+   platform_thread_scratch_release(scratch);
 deinit_fetch_results:
    if (fetch_and_update) {
       lookup_result_deinit(&preactive_result);

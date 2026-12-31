@@ -5,6 +5,7 @@
 #include "splinterdb/platform_linux/public_platform.h"
 #include "platform_log.h"
 #include "platform_spinlock.h"
+#include "platform_typed_alloc.h"
 #include "wait.h"
 #include <sys/mman.h>
 #include <errno.h>
@@ -56,6 +57,77 @@ static process_state this_process;
 static pthread_once_t process_init_once_control = PTHREAD_ONCE_INIT;
 static pthread_key_t  thread_registration_key;
 static char           thread_registration_key_value;
+
+
+/*
+ * Keep one spare buffer per thread, independent of any database or shared
+ * heap. A callback or task may nest an operation while the outer operation
+ * is using scratch, so keep the outstanding buffers on a stack.
+ */
+typedef struct scratch_buffer {
+   struct scratch_buffer *prev;
+   size_t                 capacity;
+   uint8                  data[] PLATFORM_CACHELINE_ALIGNED;
+} scratch_buffer;
+
+static __thread scratch_buffer *scratch_active;
+static __thread scratch_buffer *scratch_spare;
+
+platform_status
+platform_thread_scratch_acquire(size_t size, void **scratch)
+{
+   *scratch = NULL;
+   if (UNLIKELY(xxxtid == INVALID_TID || size == 0)) {
+      return STATUS_BAD_PARAM;
+   }
+
+   scratch_buffer *buffer = scratch_spare;
+   if (buffer == NULL || buffer->capacity < size) {
+      // Leave room for the header and the allocator's alignment rounding.
+      if (size > SIZE_MAX - sizeof(*buffer) - (PLATFORM_CACHELINE_SIZE - 1)) {
+         return STATUS_NO_MEMORY;
+      }
+      buffer = TYPED_FLEXIBLE_STRUCT_MALLOC(
+         PROCESS_PRIVATE_HEAP_ID, buffer, data, size);
+      if (buffer == NULL) {
+         return STATUS_NO_MEMORY;
+      }
+      buffer->capacity = size;
+      platform_free(PROCESS_PRIVATE_HEAP_ID, scratch_spare);
+   }
+   scratch_spare  = NULL;
+   buffer->prev   = scratch_active;
+   scratch_active = buffer;
+   *scratch       = buffer->data;
+   return STATUS_OK;
+}
+
+void
+platform_thread_scratch_release(void *scratch)
+{
+   scratch_buffer *buffer = scratch_active;
+   platform_assert(buffer != NULL && buffer->data == scratch);
+   scratch_active = buffer->prev;
+   if (scratch_spare == NULL) {
+      scratch_spare = buffer;
+   } else if (scratch_spare->capacity < buffer->capacity) {
+      platform_free(PROCESS_PRIVATE_HEAP_ID, scratch_spare);
+      scratch_spare = buffer;
+   } else {
+      platform_free(PROCESS_PRIVATE_HEAP_ID, buffer);
+   }
+}
+
+static void
+thread_scratch_cleanup(void)
+{
+   while (scratch_active != NULL) {
+      scratch_buffer *buffer = scratch_active;
+      scratch_active         = buffer->prev;
+      platform_free(PROCESS_PRIVATE_HEAP_ID, buffer);
+   }
+   platform_free(PROCESS_PRIVATE_HEAP_ID, scratch_spare);
+}
 
 
 /****************************************
@@ -129,6 +201,8 @@ process_after_fork_child(void)
    /*
     * The child inherits TLS values, but the parent's thread ID still belongs to
     * the parent in the shared allocator. Force the child through registration.
+    * Dispose of the child's private copy of scratch at registration or thread
+    * exit, outside the atfork handler where free would be unsafe.
     */
    xxxtid = INVALID_TID;
    xxxpid = INVALID_TID;
@@ -149,6 +223,8 @@ thread_registration_destructor(void *arg)
 
    if (xxxtid != INVALID_TID) {
       platform_deregister_thread();
+   } else {
+      thread_scratch_cleanup();
    }
 }
 
@@ -576,8 +652,9 @@ platform_deregister_thread()
                    "Error! Attempt to deregister unregistered thread.\n");
 
    thread_registration_cleanup_disarm();
-   // This may run callbacks, so keep the thread ID until it is done.
+   // Callbacks may still need the thread ID and scratch.
    decref_xxxpid();
+   thread_scratch_cleanup();
    deallocate_threadid(tid);
    xxxtid = INVALID_TID;
 }
@@ -639,6 +716,9 @@ platform_try_register_thread(void)
                    "Attempt to register thread that is already "
                    "registered as thread %lu\n",
                    thread_tid);
+
+   // A forked child can inherit the parent's private buffers.
+   thread_scratch_cleanup();
 
    status = id_allocator_init_if_needed();
    if (!SUCCESS(status)) {

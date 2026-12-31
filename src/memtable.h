@@ -129,10 +129,9 @@ typedef struct memtable_config {
 } memtable_config;
 
 typedef struct memtable_context {
-   cache            *cc;
-   memtable_config   cfg;
-   task_system      *ts;
-   platform_heap_id *hid;
+   cache          *cc;
+   memtable_config cfg;
+   task_system    *ts;
 
    /*
     * Optional callback invoked inside the rotation critical section (insert
@@ -166,10 +165,6 @@ typedef struct memtable_context {
 
    // Advisory snapshot; concurrent readers and writers use atomic accesses.
    bool32 is_empty;
-
-   // Effectively thread local, no locking at all:
-   uint64 btree_scratch_sz;
-   char  *btree_scratches;
 
    memtable mt[MAX_MEMTABLES];
 } memtable_context;
@@ -212,6 +207,7 @@ MIGHT_WAIT platform_status
 memtable_insert(memtable_context     *ctxt,
                 memtable             *mt,
                 platform_heap_id      heap_id,
+                btree_scratch        *scratch,
                 key                   tuple_key,
                 message               msg,
                 btree_insert_results *results);
