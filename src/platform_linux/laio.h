@@ -41,6 +41,8 @@ typedef struct io_process_context {
    io_context_t          ctx;
    pthread_t             io_cleaner;
    async_wait_queue      submit_waiters;
+   // Registered while the context is initialized.
+   process_event_callback_list_node pecnode;
 } io_process_context;
 
 /*
@@ -66,8 +68,6 @@ typedef struct laio_handle {
    uint64 logical_size_generation;
    uint64 write_generation;
    uint64 logical_size_refresh_lock;
-
-   process_event_callback_list_node pecnode;
 } laio_handle;
 
 platform_status

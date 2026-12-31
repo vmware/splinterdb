@@ -74,11 +74,24 @@ typedef struct process_event_callback_list_node {
    struct process_event_callback_list_node *next;
 } process_event_callback_list_node;
 
-MIGHT_WAIT platform_status
+/*
+ * Add or remove a callback to run when this process deregisters its last
+ * thread. It shuts down something which this process set up for itself, such as
+ * its context for I/O, even if that is part of an object which other processes
+ * use too.
+ *
+ * So each process has its own list, and a forked child starts with an empty
+ * one. A node may be in shared memory, but only the process that added it may
+ * use it.
+ *
+ * Each callback is removed before it runs. It may wait, but it must not
+ * register or create a thread, because that waits until all callbacks are done.
+ */
+MIGHT_SPIN void
 platform_linux_add_process_event_callback(
    process_event_callback_list_node *node);
 
-MIGHT_WAIT void
+MIGHT_SPIN void
 platform_linux_remove_process_event_callback(
    process_event_callback_list_node *node);
 

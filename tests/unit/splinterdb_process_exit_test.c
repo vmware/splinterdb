@@ -5,17 +5,14 @@
  * -----------------------------------------------------------------------------
  * splinterdb_process_exit_test.c --
  *
- * Test what survives when a process exits without closing SplinterDB.
+ * Test what survives when a process exits without closing SplinterDB, and that
+ * other processes do not notice.
  *
- * The table of thread IDs and process-exit callbacks is shared with all forked
- * children once a process has created it. A child that exits without closing
- * SplinterDB leaves its IDs allocated there, and a callback that points into
- * its own heap. After that, other processes that share the table can hang when
- * they deregister.
- *
- * So the parent must not use SplinterDB here: then each child creates a table
- * of its own. Test cases which do use it in the parent belong in another
- * program, as the compiler may reorder the cases in this one.
+ * The table of thread IDs is shared with all forked children once a process has
+ * created it, and a child that exits without closing SplinterDB leaves its IDs
+ * allocated there. So the parent must not use SplinterDB here: then each child
+ * creates a table of its own. Test cases which do use it in the parent belong
+ * in another program, as the compiler may reorder the cases in this one.
  *
  * Checks in a child must use platform_assert(). A failed ASSERT_*() would jump
  * into the child's copy of the test loop, and go on with the next test case.
@@ -28,6 +25,7 @@
 #include "splinterdb/default_data_config.h"
 #include "splinterdb/splinterdb.h"
 #include "config.h"
+#include "laio.h"
 #include "splinterdb_tests_private.h"
 #include "unit_tests.h"
 #include "ctest.h" // This is required for all test-case files.
@@ -125,4 +123,132 @@ CTEST(splinterdb_process_exit, automatic_log_barriers_survive_process_exit)
       ASSERT_EQUAL(0, WEXITSTATUS(status));
       free(value);
    }
+}
+
+typedef struct test_database {
+   data_config       data_cfg;
+   splinterdb_config cfg;
+   splinterdb       *kvs;
+} test_database;
+
+static void
+create_database(test_database *db, const char *filename, bool32 use_shmem)
+{
+   default_data_config_init(&db->data_cfg);
+   db->cfg = (splinterdb_config){
+      .filename          = filename,
+      .cache_size        = 64 * Mega,
+      .memtable_capacity = 8 * Mega,
+      .disk_size         = 1 * Giga,
+      .use_shmem         = use_shmem,
+      .data_cfg          = &db->data_cfg,
+   };
+   int rc = splinterdb_create(&db->cfg, &db->kvs);
+   platform_assert(rc == 0, "splinterdb_create() failed: rc=%d", rc);
+
+   // Make a checkpoint, for which this process sets up a context for I/O.
+   slice name = slice_create(strlen(filename), filename);
+   rc = splinterdb_insert(db->kvs, name, message_from_slice(name), NULL);
+   platform_assert(rc == 0, "splinterdb_insert() failed: rc=%d", rc);
+   rc = splinterdb_durable_barrier(db->kvs, SPLINTERDB_NOTIFICATION_BLOCKING);
+   platform_assert(rc == 0, "splinterdb_durable_barrier() failed: rc=%d", rc);
+   const laio_handle *io =
+      (const laio_handle *)splinterdb_get_io_handle(db->kvs);
+   platform_assert(io->ctx[platform_linux_get_pid()].state
+                   == PROCESS_CONTEXT_STATE_INITIALIZED);
+}
+
+static void
+close_database(test_database *db)
+{
+   int rc = splinterdb_close(&db->kvs, FALSE);
+   platform_assert(rc == 0, "splinterdb_close() failed: rc=%d", rc);
+   platform_deregister_thread();
+}
+
+static void
+wait_for_success(pid_t pid)
+{
+   int status;
+   platform_assert(waitpid(pid, &status, 0) == pid);
+   platform_assert(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+                   "child failed with status 0x%x",
+                   status);
+}
+
+/*
+ * A process uses its database and deregisters while another has one of its own,
+ * which it opened after the fork.
+ */
+static void
+use_database_next_to_another(bool32 use_shmem, bool32 other_process_dies)
+{
+   const char   *my_file    = TEST_CONFIG_DEFAULT_IO_FILENAME;
+   const char   *other_file = TEST_CONFIG_DEFAULT_IO_FILENAME ".other";
+   test_database db;
+   int           is_open[2];
+   int           may_close[2];
+   char          c = 0;
+   platform_assert(pipe(is_open) == 0 && pipe(may_close) == 0);
+
+   // Create the table of thread IDs, so that both processes share it.
+   create_database(&db, my_file, use_shmem);
+   close_database(&db);
+
+   pid_t pid = fork();
+   platform_assert(pid >= 0);
+   if (pid == 0) {
+      alarm(60);
+      create_database(&db, other_file, use_shmem);
+      platform_assert(write(is_open[1], &c, 1) == 1);
+      if (!other_process_dies) {
+         platform_assert(read(may_close[0], &c, 1) == 1);
+         close_database(&db);
+      }
+      _exit(0);
+   }
+
+   platform_assert(read(is_open[0], &c, 1) == 1);
+   if (other_process_dies) {
+      wait_for_success(pid);
+   }
+   for (uint64 i = 0; i < 2; i++) {
+      create_database(&db, my_file, use_shmem);
+      close_database(&db);
+   }
+   if (!other_process_dies) {
+      platform_assert(write(may_close[1], &c, 1) == 1);
+      wait_for_success(pid);
+   }
+   unlink(other_file);
+}
+
+static void
+test_two_processes(bool32 other_process_dies)
+{
+   for (bool32 use_shmem = FALSE; use_shmem <= TRUE; use_shmem++) {
+      pid_t pid = fork();
+      ASSERT_TRUE(pid >= 0);
+      if (pid == 0) {
+         alarm(60);
+         use_database_next_to_another(use_shmem, other_process_dies);
+         _exit(0);
+      }
+      int status;
+      ASSERT_EQUAL(pid, waitpid(pid, &status, 0));
+      ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+                  "use_shmem=%d failed with status 0x%x",
+                  use_shmem,
+                  status);
+   }
+}
+
+CTEST(splinterdb_process_exit, live_process_with_its_own_database)
+{
+   test_two_processes(FALSE);
+}
+
+CTEST(splinterdb_process_exit, dead_process_with_its_own_database)
+{
+   test_two_processes(TRUE);
 }
