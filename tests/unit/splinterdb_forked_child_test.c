@@ -41,6 +41,12 @@ static void
 do_many_inserts(splinterdb *kvsb, uint64 num_inserts);
 
 static void
+insert_number(splinterdb *kvsb, uint64 number);
+
+static void
+check_numbers(splinterdb *kvsb, uint64 count);
+
+static void
 safe_wait();
 
 static void
@@ -504,6 +510,64 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
 
 /*
  * ------------------------------------------------------------------------------
+ * A child may open another database, next to the one which it shares with its
+ * parent, and then fork to share both with a child of its own.
+ * ------------------------------------------------------------------------------
+ */
+CTEST2(splinterdb_forked_child, test_child_opens_and_shares_another_database)
+{
+   data_config       default_data_cfg;
+   splinterdb_config cfg, child_cfg;
+   splinterdb       *kvsb, *child_kvsb;
+   default_data_config_init(&default_data_cfg);
+   create_default_cfg(&cfg, &default_data_cfg);
+   create_default_cfg(&child_cfg, &default_data_cfg);
+   child_cfg.filename = TEST_CONFIG_DEFAULT_IO_FILENAME ".child";
+
+   ASSERT_EQUAL(0, splinterdb_create(&cfg, &kvsb));
+   insert_number(kvsb, 0);
+
+   pid_t child = fork();
+   ASSERT_TRUE(child >= 0);
+   if (child == 0) {
+      check_numbers(kvsb, 1);
+      insert_number(kvsb, 1);
+      int rc = splinterdb_create(&child_cfg, &child_kvsb);
+      platform_assert(rc == 0, "splinterdb_create() failed: rc=%d", rc);
+      insert_number(child_kvsb, 0);
+      insert_number(child_kvsb, 1);
+
+      pid_t grandchild = fork();
+      platform_assert(grandchild >= 0);
+      if (grandchild == 0) {
+         check_numbers(kvsb, 2);
+         check_numbers(child_kvsb, 2);
+         insert_number(kvsb, 2);
+         insert_number(child_kvsb, 2);
+         platform_deregister_thread();
+         child_exit(0);
+      }
+      safe_wait();
+      check_numbers(kvsb, 3);
+      check_numbers(child_kvsb, 3);
+      rc = splinterdb_close(&child_kvsb, FALSE);
+      platform_assert(rc == 0, "splinterdb_close() failed: rc=%d", rc);
+      insert_number(kvsb, 3);
+      platform_deregister_thread();
+      child_exit(0);
+   }
+   safe_wait();
+   check_numbers(kvsb, 4);
+   ASSERT_EQUAL(0, splinterdb_close(&kvsb, FALSE));
+
+   ASSERT_EQUAL(0, splinterdb_open(&child_cfg, &child_kvsb));
+   check_numbers(child_kvsb, 3);
+   ASSERT_EQUAL(0, splinterdb_close(&child_kvsb, FALSE));
+   ASSERT_EQUAL(0, unlink(child_cfg.filename));
+}
+
+/*
+ * ------------------------------------------------------------------------------
  * Helper functions.
  * ------------------------------------------------------------------------------
  */
@@ -591,6 +655,40 @@ do_many_inserts(splinterdb *kvsb, uint64 num_inserts)
                         ictr, // outer-loop ends at #-of-Millions inserted
                         NSEC_TO_SEC(elapsed_ns),
                         (num_inserts / NSEC_TO_SEC(elapsed_ns)));
+}
+
+static void
+insert_number(splinterdb *kvsb, uint64 number)
+{
+   slice bytes = slice_create(sizeof(number), &number);
+   int   rc = splinterdb_insert(kvsb, bytes, message_from_slice(bytes), NULL);
+   platform_assert(rc == 0, "Insert of %lu failed: rc=%d", number, rc);
+}
+
+/* Checks that insert_number() has inserted exactly the numbers below count. */
+static void
+check_numbers(splinterdb *kvsb, uint64 count)
+{
+   splinterdb_lookup_result result;
+   splinterdb_lookup_result_init(kvsb, &result);
+   for (uint64 number = 0; number <= count; number++) {
+      slice bytes = slice_create(sizeof(number), &number);
+      int   rc    = splinterdb_lookup(kvsb, bytes, &result);
+      platform_assert(rc == 0, "Lookup of %lu failed: rc=%d", number, rc);
+      platform_assert(splinterdb_lookup_found(&result) == (number < count),
+                      "Lookup of %lu, expected only those below %lu",
+                      number,
+                      count);
+      if (number < count) {
+         slice value;
+         rc = splinterdb_lookup_result_value(&result, &value);
+         platform_assert(rc == 0, "No value for %lu: rc=%d", number, rc);
+         platform_assert(slice_length(value) == sizeof(number)
+                         && memcmp(slice_data(value), &number, sizeof(number))
+                               == 0);
+      }
+   }
+   splinterdb_lookup_result_deinit(&result);
 }
 
 static void

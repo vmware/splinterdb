@@ -499,6 +499,9 @@ laio_durable_barrier(io_handle *ioh)
    return CONST_STATUS(saved_errno);
 }
 
+MIGHT_WAIT static void
+laio_process_termination_callback(threadid pid, void *arg);
+
 /*
  * Accessor method: Return opaque handle to IO-context setup by io_setup().
  */
@@ -540,6 +543,9 @@ laio_get_thread_context(laio_handle *io)
                             strerror(pthread_status));
       }
       platform_assert(pthread_status == 0);
+      pctx->pecnode.termination = laio_process_termination_callback;
+      pctx->pecnode.arg         = io;
+      platform_linux_add_process_event_callback(&pctx->pecnode);
       laio_state_store(pctx, PROCESS_CONTEXT_STATE_INITIALIZED);
       __sync_lock_release(&pctx->lock);
    }
@@ -1115,19 +1121,9 @@ laio_handle_create(io_config *cfg, platform_heap_id hid)
 
 #undef EXTENT_SIZE
 
-   io->pecnode.termination = laio_process_termination_callback;
-   io->pecnode.arg         = io;
-   rc = platform_linux_add_process_event_callback(&io->pecnode);
-   if (!SUCCESS(rc)) {
-      platform_error_log("failed to register process event callback: %s\n",
-                         platform_status_to_string(rc));
-      goto process_event_callback_failed;
-   }
-
    // leave req_hand set to 0
    return (io_handle *)io;
 
-process_event_callback_failed:
 write_failed:
 seek_failed:
 no_fallocate_and_bad_size:
@@ -1146,9 +1142,13 @@ laio_handle_destroy(io_handle *ioh)
    laio_handle *io = (laio_handle *)ioh;
    int          status;
 
-   platform_linux_remove_process_event_callback(&io->pecnode);
    threadid pid = platform_linux_get_pid();
-   laio_process_termination_callback(pid, ioh);
+   if (pid < MAX_THREADS
+       && laio_state_load(&io->ctx[pid]) == PROCESS_CONTEXT_STATE_INITIALIZED)
+   {
+      platform_linux_remove_process_event_callback(&io->ctx[pid].pecnode);
+      laio_process_termination_callback(pid, io);
+   }
 
    for (int i = 0; i < MAX_THREADS; i++) {
       if (laio_state_load(&io->ctx[i]) != PROCESS_CONTEXT_STATE_UNINITIALIZED) {
