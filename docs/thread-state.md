@@ -31,8 +31,9 @@ Linux caches the largest released buffer per registered pthread, shared
 across its database handles. Storage is process-private even for a shared
 database. Readers need no scratch. The first write, a larger page size or
 a nested operation can require allocation. Deregistration and thread exit
-free the buffers. After fork the child discards inherited buffers on
-registration or thread exit, outside the fork handler.
+free the buffers after any last-thread callbacks run. After fork the child
+discards inherited buffers on registration or thread exit, outside the fork
+handler.
 
 ## Counting operations
 
@@ -50,7 +51,9 @@ by summing the buckets, saving one atomic increment per write.
 Live reports can see different counters at slightly different times.
 Quiescent reports include all completed operations. Reset requires excluding
 operations and draining background work, as in `splinterdb_stats_reset`.
-Reset reuses the histogram storage.
+Reset reuses the histogram storage. A detaching process also holds a
+statistics read lock during its final checkpoint. A forked child can
+start using the database and request a reset during that checkpoint.
 
 Both stripe counts are independent positive build-time constants. Compile
 all translation units with the same settings. Setting both to one forces

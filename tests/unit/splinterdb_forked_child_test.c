@@ -121,6 +121,8 @@ CTEST2(splinterdb_forked_child, stats_survive_child_exit)
                splinterdb_insert(db, key, message_create(sizeof(n), &n), NULL);
             platform_assert(rc == 0);
          }
+         int rc = splinterdb_close(&db, FALSE);
+         platform_assert(rc == 0 && db == NULL);
          platform_deregister_thread();
          child_exit(0);
       }

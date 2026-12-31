@@ -21,6 +21,9 @@
 MIGHT_WAIT void
 splinterdb_cache_flush(splinterdb *kvs);
 
+bool32
+splinterdb_stats_have_readers(const splinterdb *kvs);
+
 platform_heap_id
 splinterdb_get_heap_id(const splinterdb *kvs);
 

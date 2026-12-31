@@ -377,6 +377,75 @@ CTEST(splinterdb_sharing, test_opener_closes_first)
    run_in_child(close_in_opener_first_without_log);
 }
 
+typedef struct detach_probe {
+   cache_ops        ops;
+   const cache_ops *original;
+   splinterdb      *kvs;
+   event            checkpoint;
+   event            registered;
+} detach_probe;
+
+// The initial WAL barrier does not write back the cache. Intercept the first
+// checkpoint writeback, when the opener has already decided to detach.
+MIGHT_WAIT static platform_status
+register_child_during_checkpoint(cache *cc)
+{
+   const detach_probe *probe = (const detach_probe *)cc->ops;
+   cc->ops                   = probe->original;
+   // No other user has registered yet. Check exclusion without relying on
+   // the timing of the child's reset relative to the rest of the checkpoint.
+   platform_assert(splinterdb_stats_have_readers(probe->kvs));
+   notify(probe->checkpoint);
+   wait_for_event(probe->registered);
+   return cache_writeback_dirty(cc);
+}
+
+static void
+reset_during_detach(void)
+{
+   database db;
+   init_database(&db, 0);
+   db.cfg.use_stats = TRUE;
+   create_database(&db);
+   insert_numbers(&db, 0, 100);
+   cache       *cc     = (cache *)splinterdb_get_cache_handle(db.kvs);
+   detach_probe probe  = {.ops        = *cc->ops,
+                          .original   = cc->ops,
+                          .kvs        = db.kvs,
+                          .checkpoint = create_event(),
+                          .registered = create_event()};
+   event        closed = create_event();
+   pid_t        child  = start_process();
+   if (child == 0) {
+      wait_for_event(probe.checkpoint);
+      platform_assert(platform_register_thread() == 0);
+      notify(probe.registered);
+      splinterdb_stats_reset(db.kvs);
+      wait_for_event(closed);
+      const core_handle *core = splinterdb_get_trunk_handle(db.kvs);
+      for (uint64 i = 0; i < STATS_STRIPES; i++) {
+         const core_stats *stats = &core->stats[i];
+         platform_assert(stats->checkpoints_completed == 0);
+         platform_assert(stats->insertions == 0);
+         platform_assert(histogram_count(stats->insert_latency_histo) == 0);
+      }
+      check_numbers(&db, 100);
+      close_database(&db);
+      exit(0);
+   }
+   probe.ops.writeback_dirty = register_child_during_checkpoint;
+   cc->ops                   = &probe.ops;
+   close_database(&db);
+   notify(closed);
+   wait_for_success(child);
+   check_closed_database(&db, 100, TRUE);
+}
+
+CTEST(splinterdb_sharing, test_reset_during_detach)
+{
+   run_in_child(reset_during_detach);
+}
+
 /* Exactly one process must find that it is the last. */
 static void
 close_in_all_at_once(void)
