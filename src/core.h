@@ -287,7 +287,7 @@ struct core_handle {
     */
    bool32 log_reached_threshold;
 
-   core_stats *stats;
+   core_stats *stats; // STATS_STRIPES shared records when enabled
 
    core_compacted_memtable compacted_memtable[MAX_MEMTABLES];
 };

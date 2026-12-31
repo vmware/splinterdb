@@ -46,6 +46,7 @@
 #include "config.h"
 #include "splinterdb_tests_private.h"
 #include "clockcache.h"
+#include "stats.h"
 #include "superblock.h"
 
 #if defined(__has_feature)
@@ -188,6 +189,7 @@ typedef struct {
    uint64           worker_no;
    volatile uint64 *started;
    volatile bool32 *stop;
+   uint64           limit; // Zero to run until stopped.
    volatile uint64  operations;
    int              rc;
 } stats_reset_worker_args;
@@ -826,7 +828,7 @@ CTEST2(splinterdb_quick, test_stats_reset_clears_cache_io)
    ASSERT_EQUAL_U(0, reads);
    ASSERT_EQUAL_U(0, writes);
    const clockcache *clock = (const clockcache *)cc;
-   for (uint64 i = 0; i < MAX_THREADS; i++) {
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
       ASSERT_EQUAL_U(0, clock->stats[i].writes_issued);
       ASSERT_EQUAL_U(0, clock->stats[i].syncs_issued);
       for (page_type type = 0; type < NUM_PAGE_TYPES; type++) {
@@ -1193,6 +1195,106 @@ CTEST2(splinterdb_quick, test_range_init_error_cleanup_preserves_branches)
    ASSERT_TRUE(SUCCESS(rc));
    ASSERT_EQUAL_U(2, visited);
 }
+
+// All these writes and reads collide in the STATS_STRIPES=1 build. A
+// worker's totals must survive deregistration and reuse of its thread ID.
+CTEST2(splinterdb_quick, stats_survive_worker_exit)
+{
+   ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
+   data->cfg.use_stats = TRUE;
+   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+
+   enum { NUM_WORKERS = 4, NUM_ROUNDS = 2 };
+   const core_handle *core     = splinterdb_get_trunk_handle(data->kvsb);
+   uint64             expected = 0;
+   for (uint64 round = 0; round < NUM_ROUNDS; round++) {
+      volatile uint64         started = 0;
+      volatile bool32         stop    = FALSE;
+      pthread_t               threads[NUM_WORKERS];
+      stats_reset_worker_args args[NUM_WORKERS];
+      for (uint64 i = 0; i < NUM_WORKERS; i++) {
+         args[i] = (stats_reset_worker_args){.kvsb      = data->kvsb,
+                                             .worker_no = i,
+                                             .started   = &started,
+                                             .stop      = &stop,
+                                             .limit     = 256};
+         ASSERT_EQUAL(
+            0, pthread_create(&threads[i], NULL, stats_reset_worker, &args[i]));
+      }
+      for (uint64 i = 0; i < NUM_WORKERS; i++) {
+         ASSERT_EQUAL(0, pthread_join(threads[i], NULL));
+         ASSERT_EQUAL(0, args[i].rc);
+         ASSERT_EQUAL_U(args[i].limit, args[i].operations);
+         expected += args[i].operations;
+      }
+
+      uint64 inserts = 0, lookups = 0, samples = 0;
+      for (uint64 i = 0; i < STATS_STRIPES; i++) {
+         const core_stats *stats   = &core->stats[i];
+         const histogram  *latency = stats->insert_latency_histo;
+         inserts += stats->insertions;
+         lookups += stats->lookups_found;
+         uint64 count = histogram_count(latency);
+         ASSERT_EQUAL_U(stats->insertions, count);
+         samples += count;
+         if (count) {
+            ASSERT_TRUE(latency->min <= latency->max);
+         }
+      }
+      ASSERT_EQUAL_U(expected, inserts);
+      ASSERT_EQUAL_U(expected, lookups);
+      ASSERT_EQUAL_U(expected, samples);
+   }
+
+   splinterdb_stats_reset(data->kvsb);
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
+      const core_stats *stats   = &core->stats[i];
+      const histogram  *latency = stats->insert_latency_histo;
+      ASSERT_EQUAL_U(0, stats->insertions);
+      ASSERT_EQUAL_U(0, stats->lookups_found);
+      ASSERT_EQUAL_U(0, histogram_count(latency));
+      ASSERT_EQUAL_U(0, latency->total);
+      for (uint32 j = 0; j < latency->num_buckets; j++) {
+         ASSERT_EQUAL_U(0, latency->count[j]);
+      }
+   }
+}
+
+#if PLATFORM_MEMORY_FAULT_INJECTION
+CTEST2(splinterdb_quick, scratch_failure_leaves_logged_insert_retryable)
+{
+   ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
+   data->cfg.use_log = TRUE;
+   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+
+   // The thread has no cached scratch. Fail just the first allocation.
+   platform_memory_fault_config saved;
+   platform_memory_fault_config_get(&saved);
+   platform_memory_fault_config fault = {
+      .mode         = PLATFORM_MEMORY_FAULT_RANGE,
+      .range_start  = 1,
+      .range_count  = 1,
+      .max_failures = 1,
+   };
+   slice   k = slice_create(3, "key");
+   message m = message_create(5, "value");
+   platform_memory_fault_config_set(&fault);
+   platform_memory_fault_enable();
+   int rc = splinterdb_insert(data->kvsb, k, m, NULL);
+   platform_memory_fault_disable();
+   platform_memory_fault_config_set(&saved);
+   ASSERT_EQUAL(ENOMEM, rc);
+
+   splinterdb_lookup_result result;
+   splinterdb_lookup_result_init(data->kvsb, &result);
+   ASSERT_EQUAL(0, splinterdb_lookup(data->kvsb, k, &result));
+   ASSERT_FALSE(splinterdb_lookup_found(&result));
+   ASSERT_EQUAL(0, splinterdb_insert(data->kvsb, k, m, NULL));
+   ASSERT_EQUAL(0, splinterdb_lookup(data->kvsb, k, &result));
+   ASSERT_TRUE(splinterdb_lookup_found(&result));
+   splinterdb_lookup_result_deinit(&result);
+}
+#endif
 
 CTEST2(splinterdb_quick, stats_reset_excludes_active_operations)
 {
@@ -4149,11 +4251,13 @@ static uint64
 sum_branch_lookups(const splinterdb *kvsb)
 {
    const core_handle *core  = splinterdb_get_trunk_handle(kvsb);
-   threadid           tid   = platform_get_tid();
    uint64             total = 0;
 
-   for (uint64 height = 0; height < TRUNK_MAX_HEIGHT; height++) {
-      total += core->trunk_context.stats[tid].branch_lookups[height];
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
+      for (uint64 height = 0; height < TRUNK_MAX_HEIGHT; height++) {
+         total +=
+            stats_load(&core->trunk_context.stats[i].branch_lookups[height]);
+      }
    }
 
    return total;
@@ -4235,7 +4339,11 @@ stats_reset_worker(void *arg)
       if (params->rc != 0) {
          break;
       }
-      __atomic_fetch_add(&params->operations, 1, __ATOMIC_RELAXED);
+      uint64 operations =
+         __atomic_add_fetch(&params->operations, 1, __ATOMIC_RELAXED);
+      if (operations == params->limit) {
+         break;
+      }
       yield_turn();
    }
 

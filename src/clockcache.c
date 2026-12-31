@@ -35,7 +35,7 @@
 #define CC_UNMAPPED_ENTRY UINT32_MAX
 #define CC_UNMAPPED_ADDR  UINT64_MAX
 
-// Number of entries to clean/evict/get_free in a per-thread batch
+// Number of entries to clean/evict/get_free in one clock batch
 #define CC_ENTRIES_PER_BATCH 64
 
 // Number of batches that the cleaner hand is ahead of the evictor hand
@@ -950,6 +950,14 @@ clockcache_try_retry_writeback(clockcache *cc, uint32 entry_number)
    return clockcache_clear_flag(cc, entry_number, CC_WRITEBACK_ERROR) != 0;
 }
 
+static inline void
+clockcache_count_sync(clockcache *cc, page_type type)
+{
+   cache_stats *stats = &cc->stats[stats_stripe(platform_get_tid())];
+   stats_add(&stats->page_writes[type], 1);
+   stats_add(&stats->syncs_issued, 1);
+}
+
 /*
  *----------------------------------------------------------------------
  * clockcache_writeback_page_sync
@@ -974,14 +982,12 @@ clockcache_writeback_page_sync(clockcache *cc, uint32 entry_number)
 {
    clockcache_entry *entry = clockcache_get_entry(cc, entry_number);
    uint64            addr  = clockcache_entry_addr(entry);
-   const threadid    tid   = platform_get_tid();
 
    debug_assert(clockcache_test_flag(cc, entry_number, CC_WRITEBACK));
    debug_assert(!clockcache_test_flag(cc, entry_number, CC_WRITEBACK_ERROR));
 
    if (cc->cfg->use_stats) {
-      cc->stats[tid].page_writes[entry->type]++;
-      cc->stats[tid].syncs_issued++;
+      clockcache_count_sync(cc, entry->type);
    }
 
    platform_status rc =
@@ -1495,7 +1501,7 @@ clockcache_batch_start_writeback(clockcache *cc, uint64 batch, bool32 is_urgent)
 
    clockcache_entry *entry, *next_entry;
 
-   debug_assert((tid < MAX_THREADS), "Invalid tid=%lu\n", tid);
+   debug_assert(tid != INVALID_TID);
    debug_assert(cc != NULL);
    debug_assert(batch < cc->cfg->page_capacity / CC_ENTRIES_PER_BATCH);
 
@@ -1575,8 +1581,9 @@ clockcache_batch_start_writeback(clockcache *cc, uint64 batch, bool32 is_urgent)
          }
 
          if (cc->cfg->use_stats) {
-            cc->stats[tid].page_writes[entry->type] += req_count;
-            cc->stats[tid].writes_issued++;
+            cache_stats *stats = &cc->stats[stats_stripe(tid)];
+            stats_add(&stats->page_writes[entry->type], req_count);
+            stats_add(&stats->writes_issued, 1);
          }
 
          /* Drive submission through the completion handler too: a rejected
@@ -1914,10 +1921,12 @@ clockcache_get_free_page(clockcache *cc,
    clockcache_entry *entry;
 
    might_wait_for_io();
-   debug_assert((tid < MAX_THREADS), "Invalid tid=%lu\n", tid);
+   debug_assert(tid != INVALID_TID);
    io_waiter waiter = IO_WAITER(cc->io);
-   uint32    batch  = cc->per_thread[tid].free_hand;
-   bool32    batch_locked =
+   // The batch lock protects the entries. A stale hint only costs a retry.
+   uint32 *hint  = &cc->free_hand[tid % CC_FREE_HAND_STRIPES].batch;
+   uint32  batch = __atomic_load_n(hint, __ATOMIC_RELAXED);
+   bool32  batch_locked =
       batch != CC_UNMAPPED_ENTRY && clockcache_try_lock_batch(cc, batch);
 
    while (TRUE) {
@@ -1943,9 +1952,9 @@ clockcache_get_free_page(clockcache *cc,
             continue;
          }
       }
-      cc->per_thread[tid].free_hand = batch;
-      uint64 start_entry            = batch * CC_ENTRIES_PER_BATCH;
-      uint64 end_entry              = start_entry + CC_ENTRIES_PER_BATCH;
+      __atomic_store_n(hint, batch, __ATOMIC_RELAXED);
+      uint64 start_entry = batch * CC_ENTRIES_PER_BATCH;
+      uint64 end_entry   = start_entry + CC_ENTRIES_PER_BATCH;
       for (entry_no = start_entry; entry_no < end_entry; entry_no++) {
          entry = &cc->entry[entry_no];
          if (clockcache_get_status(cc, entry_no) == CC_FREE_STATUS
@@ -2354,7 +2363,7 @@ clockcache_get_in_cache(clockcache      *cc,           // IN
                    type);
 
    if (cc->cfg->use_stats) {
-      cc->stats[tid].cache_hits[type]++;
+      stats_add(&cc->stats[stats_stripe(tid)].cache_hits[type], 1);
    }
    clockcache_log(addr,
                   entry_number,
@@ -2446,6 +2455,15 @@ clockcache_finish_load(clockcache     *cc,   // IN
    async_wait_queue_release_all(&entry->waiters);
 }
 
+static inline void
+clockcache_count_miss(cache_stats *stats, page_type type, uint64 start)
+{
+   uint64 elapsed = platform_timestamp_elapsed(start);
+   stats_add(&stats->cache_misses[type], 1);
+   stats_add(&stats->page_reads[type], 1);
+   stats_add(&stats->cache_miss_time_ns[type], elapsed);
+}
+
 MIGHT_WAIT static bool32
 clockcache_get_from_disk(clockcache      *cc,   // IN
                          uint64           addr, // IN
@@ -2462,7 +2480,7 @@ clockcache_get_from_disk(clockcache      *cc,   // IN
    }
    clockcache_entry *entry = clockcache_get_entry(cc, entry_number);
 
-   uint64 start, elapsed;
+   uint64 start = 0;
    if (cc->cfg->use_stats) {
       start = platform_get_timestamp();
    }
@@ -2478,10 +2496,7 @@ clockcache_get_from_disk(clockcache      *cc,   // IN
    *rc = status;
 
    if (cc->cfg->use_stats) {
-      elapsed = platform_timestamp_elapsed(start);
-      cc->stats[tid].cache_misses[type]++;
-      cc->stats[tid].page_reads[type]++;
-      cc->stats[tid].cache_miss_time_ns[type] += elapsed;
+      clockcache_count_miss(&cc->stats[stats_stripe(tid)], type, start);
    }
 
    clockcache_finish_load(cc, addr, entry_number, status);
@@ -2575,8 +2590,6 @@ clockcache_get(clockcache  *cc,
    cache_page     *handle = NULL;
    platform_status rc     = STATUS_OK;
 
-   debug_assert(cc->per_thread[platform_get_tid()].enable_sync_get
-                || type == PAGE_TYPE_MEMTABLE);
    while (1) {
       retry = clockcache_get_internal(cc, addr, blocking, type, &handle, &rc);
       if (!retry) {
@@ -2612,7 +2625,7 @@ DEFINE_ASYNC_STATE(clockcache_get_async_state, 3,
    local, cache_page *, __async_result,
    local, platform_status, result_status,
    local, bool32, succeeded,
-   local, threadid, tid,
+   local, uint64, stats_idx,
    local, uint64, entry_number,
    local, clockcache_entry *, entry,
    local, uint64, io_start_time,
@@ -2635,9 +2648,6 @@ MIGHT_WAIT static async_status
 clockcache_get_in_cache_async(clockcache_get_async_state *state, uint64 depth)
 {
    async_begin(state, depth);
-
-   state->tid        = platform_get_tid();
-   state->ref_stripe = state->tid % CC_RC_WIDTH;
 
    // We don't bother yielding for writers because they are expected to be
    // fast.  We do yield (below) if someone else is loading the page.
@@ -2691,7 +2701,7 @@ clockcache_get_in_cache_async(clockcache_get_async_state *state, uint64 depth)
    }
 
    if (state->cc->cfg->use_stats) {
-      state->cc->stats[state->tid].cache_hits[state->type]++;
+      stats_add(&state->cc->stats[state->stats_idx].cache_hits[state->type], 1);
    }
    clockcache_log(
       state->addr,
@@ -2807,10 +2817,9 @@ clockcache_get_from_disk_async(clockcache_get_async_state *state, uint64 depth)
    }
 
    if (state->cc->cfg->use_stats) {
-      uint64 elapsed = platform_timestamp_elapsed(state->io_start_time);
-      state->cc->stats[state->tid].cache_misses[state->type]++;
-      state->cc->stats[state->tid].page_reads[state->type]++;
-      state->cc->stats[state->tid].cache_miss_time_ns[state->type] += elapsed;
+      clockcache_count_miss(&state->cc->stats[state->stats_idx],
+                            state->type,
+                            state->io_start_time);
    }
 
    state->__async_result = &state->entry->page;
@@ -2824,8 +2833,10 @@ clockcache_get_internal_async(clockcache_get_async_state *state, uint64 depth)
 {
    async_begin(state, depth);
 
-   state->tid        = platform_get_tid();
-   state->ref_stripe = state->tid % CC_RC_WIDTH;
+   // A different thread may complete this attempt. Remember both stripes.
+   threadid tid      = platform_get_tid();
+   state->stats_idx  = stats_stripe(tid);
+   state->ref_stripe = tid % CC_RC_WIDTH;
    clockcache_assert_page_type_valid(state->addr, state->type);
 
    uint32 entry_number;
@@ -2848,9 +2859,6 @@ MIGHT_WAIT async_status
 clockcache_get_async(clockcache_get_async_state *state)
 {
    async_begin(state, 0);
-
-   debug_assert(state->cc->per_thread[platform_get_tid()].enable_sync_get
-                || state->type == PAGE_TYPE_MEMTABLE);
 
    state->succeeded      = FALSE;
    state->result_status  = STATUS_OK;
@@ -3191,7 +3199,6 @@ clockcache_writeback_page(clockcache              *cc,
    uint32          entry_number = clockcache_page_to_entry_number(cc, page);
    async_io_state *state;
    uint64          addr = page_handle_addr(page);
-   const threadid  tid  = platform_get_tid();
    platform_status status;
 
    req->addr      = addr;
@@ -3211,8 +3218,7 @@ clockcache_writeback_page(clockcache              *cc,
    }
 
    if (cc->cfg->use_stats) {
-      cc->stats[tid].page_writes[type]++;
-      cc->stats[tid].syncs_issued++;
+      clockcache_count_sync(cc, type);
    }
 
    state     = clockcache_io_state_acquire(cc);
@@ -3277,7 +3283,6 @@ clockcache_writeback_extent(clockcache              *cc,
    uint32          entry_number;
    uint64          req_addr;
    uint64          page_addr;
-   const threadid  tid     = platform_get_tid();
    uint64          max_gen = 0;
    platform_status result  = STATUS_OK;
 
@@ -3300,8 +3305,7 @@ clockcache_writeback_extent(clockcache              *cc,
 
       if (claim == CC_WRITEBACK_CLAIMED) {
          if (cc->cfg->use_stats) {
-            cc->stats[tid].page_writes[type]++;
-            cc->stats[tid].syncs_issued++;
+            clockcache_count_sync(cc, type);
          }
 
          if (state == NULL) {
@@ -3565,9 +3569,9 @@ clockcache_prefetch_issue(clockcache      *cc,
    platform_assert(PAGE_TYPE_FIRST <= type && type < NUM_PAGE_TYPES);
 
    if (cc->cfg->use_stats) {
-      threadid tid = platform_get_tid();
-      cc->stats[tid].page_reads[type] += *state_num_pages;
-      cc->stats[tid].prefetches_issued[type]++;
+      cache_stats *stats = &cc->stats[stats_stripe(platform_get_tid())];
+      stats_add(&stats->page_reads[type], *state_num_pages);
+      stats_add(&stats->prefetches_issued[type], 1);
    }
 
    /* A synchronous submission failure needs the same handling as a failed
@@ -3911,10 +3915,10 @@ clockcache_io_stats(clockcache *cc, uint64 *read_bytes, uint64 *write_bytes)
 
    uint64 read_pages  = 0;
    uint64 write_pages = 0;
-   for (uint64 i = 0; i < MAX_THREADS; i++) {
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
       for (page_type type = 0; type < NUM_PAGE_TYPES; type++) {
-         write_pages += cc->stats[i].page_writes[type];
-         read_pages += cc->stats[i].page_reads[type];
+         write_pages += stats_load(&cc->stats[i].page_writes[type]);
+         read_pages += stats_load(&cc->stats[i].page_reads[type]);
       }
    }
 
@@ -3935,35 +3939,44 @@ clockcache_print_stats(platform_log_handle *log_handle, clockcache *cc)
 
    uint64 page_writes = 0;
    ZERO_CONTENTS(&global_stats);
-   for (i = 0; i < MAX_THREADS; i++) {
+   for (i = 0; i < STATS_STRIPES; i++) {
+      const cache_stats *stats = &cc->stats[i];
       for (type = 0; type < NUM_PAGE_TYPES; type++) {
-         global_stats.cache_hits[type] += cc->stats[i].cache_hits[type];
-         global_stats.cache_misses[type] += cc->stats[i].cache_misses[type];
+         global_stats.cache_hits[type] += stats_load(&stats->cache_hits[type]);
+         global_stats.cache_misses[type] +=
+            stats_load(&stats->cache_misses[type]);
          global_stats.cache_miss_time_ns[type] +=
-            cc->stats[i].cache_miss_time_ns[type];
-         global_stats.page_writes[type] += cc->stats[i].page_writes[type];
-         page_writes += cc->stats[i].page_writes[type];
-         global_stats.page_reads[type] += cc->stats[i].page_reads[type];
+            stats_load(&stats->cache_miss_time_ns[type]);
+         global_stats.page_writes[type] +=
+            stats_load(&stats->page_writes[type]);
+         global_stats.page_reads[type] += stats_load(&stats->page_reads[type]);
          global_stats.prefetches_issued[type] +=
-            cc->stats[i].prefetches_issued[type];
+            stats_load(&stats->prefetches_issued[type]);
       }
-      global_stats.writes_issued += cc->stats[i].writes_issued;
-      global_stats.syncs_issued += cc->stats[i].syncs_issued;
+      global_stats.writes_issued += stats_load(&stats->writes_issued);
+      global_stats.syncs_issued += stats_load(&stats->syncs_issued);
    }
 
    fraction miss_time[NUM_PAGE_TYPES];
    fraction avg_prefetch_pages[NUM_PAGE_TYPES];
    fraction avg_write_pages;
 
+   // Concurrent snapshots can observe the two halves of an update separately.
+   // Avoid unsigned wraparound in the derived averages.
    for (type = 0; type < NUM_PAGE_TYPES; type++) {
+      page_writes += global_stats.page_writes[type];
       miss_time[type] =
          init_fraction(global_stats.cache_miss_time_ns[type], SEC_TO_NSEC(1));
-      avg_prefetch_pages[type] = init_fraction(
-         global_stats.page_reads[type] - global_stats.cache_misses[type],
-         global_stats.prefetches_issued[type]);
+      uint64 reads  = global_stats.page_reads[type];
+      uint64 misses = global_stats.cache_misses[type];
+      avg_prefetch_pages[type] =
+         init_fraction(reads >= misses ? reads - misses : 0,
+                       global_stats.prefetches_issued[type]);
    }
-   avg_write_pages = init_fraction(page_writes - global_stats.syncs_issued,
-                                   global_stats.writes_issued);
+   uint64 syncs = global_stats.syncs_issued;
+   avg_write_pages =
+      init_fraction(page_writes >= syncs ? page_writes - syncs : 0,
+                    global_stats.writes_issued);
 
    // clang-format off
    platform_log(log_handle, "Cache Statistics\n");
@@ -4083,12 +4096,6 @@ bool32
 clockcache_present(clockcache *cc, page_handle *page)
 {
    return clockcache_lookup(cc, page_handle_addr(page)) != CC_UNMAPPED_ENTRY;
-}
-
-static void
-clockcache_enable_sync_get(clockcache *cc, bool32 enabled)
-{
-   cc->per_thread[platform_get_tid()].enable_sync_get = enabled;
 }
 
 MIGHT_SPIN static platform_status
@@ -4400,13 +4407,6 @@ clockcache_present_virtual(cache *c, page_handle *page)
    return clockcache_present(cc, page);
 }
 
-void
-clockcache_enable_sync_get_virtual(cache *c, bool32 enabled)
-{
-   clockcache *cc = (clockcache *)c;
-   clockcache_enable_sync_get(cc, enabled);
-}
-
 MIGHT_SPIN static platform_status
 clockcache_range_is_readable_virtual(cache  *c,
                                      uint64  addr,
@@ -4472,7 +4472,6 @@ static cache_ops clockcache_ops = {
    .count_dirty          = clockcache_count_dirty_virtual,
    .page_get_read_ref    = clockcache_get_read_ref_virtual,
    .cache_present        = clockcache_present_virtual,
-   .enable_sync_get      = clockcache_enable_sync_get_virtual,
    .range_is_readable    = clockcache_range_is_readable_virtual,
    .get_allocator        = clockcache_get_allocator_virtual,
    .get_io_handle        = clockcache_get_io_handle_virtual,
@@ -4520,8 +4519,7 @@ clockcache_init(clockcache        *cc,   // OUT
                 platform_heap_id   hid,  // IN
                 platform_module_id mid)  // IN
 {
-   uint64   i;
-   threadid thr_i;
+   uint64 i;
 
    platform_assert(cc != NULL);
    ZERO_CONTENTS(cc);
@@ -4652,11 +4650,9 @@ clockcache_init(clockcache        *cc,   // OUT
    cc->pincount = platform_buffer_getaddr(&cc->pincount_bh);
 
    /* The hands and associated page */
-   cc->free_hand  = 0;
    cc->evict_hand = 1;
-   for (thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      cc->per_thread[thr_i].free_hand       = CC_UNMAPPED_ENTRY;
-      cc->per_thread[thr_i].enable_sync_get = TRUE;
+   for (i = 0; i < CC_FREE_HAND_STRIPES; i++) {
+      cc->free_hand[i].batch = CC_UNMAPPED_ENTRY;
    }
 
    rc = platform_buffer_init(&cc->batch_bh,

@@ -18,7 +18,6 @@ typedef struct histogram {
    unsigned int  num_buckets;
    const long   *bucket_limits;
    long          min, max, total;
-   unsigned long num; // no. of elements
    unsigned long count[];
 } histogram;
 
@@ -29,6 +28,10 @@ histogram_create(platform_heap_id   heap_id,
 
 void
 histogram_destroy(platform_heap_id heap_id, histogram *histo);
+
+// Only during initialization or with all users quiescent.
+void
+histogram_reset(histogram *histo);
 
 void
 histogram_print(histogram           *histo,
@@ -55,40 +58,60 @@ histogram_insert(histogram *histo, int64 datum)
       }
    }
    platform_assert(lo < histo->num_buckets);
-   histo->count[lo]++;
-   if (histo->num == 0) {
-      histo->min = histo->max = datum;
-   } else {
-      histo->max = MAX(histo->max, datum);
-      histo->min = MIN(histo->min, datum);
+   // The initial extrema allow concurrent first samples to compete normally.
+   int64 min = __atomic_load_n(&histo->min, __ATOMIC_RELAXED);
+   while (
+      datum < min
+      && !__atomic_compare_exchange_n(
+         &histo->min, &min, datum, TRUE, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+   {
+      // A failed exchange refreshes min.
    }
-   histo->total += datum;
-   histo->num++;
+   int64 max = __atomic_load_n(&histo->max, __ATOMIC_RELAXED);
+   while (
+      datum > max
+      && !__atomic_compare_exchange_n(
+         &histo->max, &max, datum, TRUE, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+   {
+      // A failed exchange refreshes max.
+   }
+   __atomic_fetch_add(&histo->total, datum, __ATOMIC_RELAXED);
+   // Publish this sample only after updating its extrema and total.
+   __atomic_fetch_add(&histo->count[lo], 1, __ATOMIC_RELEASE);
 }
 
-static inline void
-histogram_merge_in(histogram *dest_histo, histogram *src_histo)
+static inline uint64
+histogram_count(const histogram *histo)
 {
-   uint32 i;
-   if (src_histo->num == 0) {
+   uint64 count = 0;
+   for (uint32 i = 0; i < histo->num_buckets; i++) {
+      count += __atomic_load_n(&histo->count[i], __ATOMIC_ACQUIRE);
+   }
+   return count;
+}
+
+// Merge a live stripe into a private report. Updates can overlap the scan.
+static inline void
+histogram_merge_in(histogram *dest_histo, const histogram *src_histo)
+{
+   platform_assert(dest_histo->num_buckets == src_histo->num_buckets);
+   bool32 nonempty = FALSE;
+   for (uint32 i = 0; i < src_histo->num_buckets; i++) {
+      if (i + 1 < src_histo->num_buckets) {
+         platform_assert(dest_histo->bucket_limits[i]
+                         == src_histo->bucket_limits[i]);
+      }
+      uint64 count = __atomic_load_n(&src_histo->count[i], __ATOMIC_ACQUIRE);
+      dest_histo->count[i] += count;
+      nonempty |= count != 0;
+   }
+   // A writer can be preparing the first sample without publishing it yet.
+   if (!nonempty) {
       return;
    }
-
-   platform_assert(dest_histo->num_buckets == src_histo->num_buckets);
-   for (i = 0; i < dest_histo->num_buckets - 1; i++) {
-      platform_assert(dest_histo->bucket_limits[i]
-                      == src_histo->bucket_limits[i]);
-   }
-   if (src_histo->min < dest_histo->min || dest_histo->num == 0) {
-      dest_histo->min = src_histo->min;
-   }
-   if (src_histo->max > dest_histo->max || dest_histo->num == 0) {
-      dest_histo->max = src_histo->max;
-   }
-   dest_histo->total += src_histo->total;
-   dest_histo->num += src_histo->num;
-
-   for (i = 0; i < dest_histo->num_buckets; i++) {
-      dest_histo->count[i] += src_histo->count[i];
-   }
+   int64 min       = __atomic_load_n(&src_histo->min, __ATOMIC_RELAXED);
+   int64 max       = __atomic_load_n(&src_histo->max, __ATOMIC_RELAXED);
+   dest_histo->min = MIN(dest_histo->min, min);
+   dest_histo->max = MAX(dest_histo->max, max);
+   dest_histo->total += __atomic_load_n(&src_histo->total, __ATOMIC_RELAXED);
 }

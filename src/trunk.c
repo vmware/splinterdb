@@ -22,7 +22,14 @@
 #include "prefetch.h"
 #include "platform_trace.h"
 #include "wait.h"
+#include "stats.h"
 #include "poison.h"
+
+static inline trunk_stats *
+trunk_current_stats(trunk_context *context)
+{
+   return &context->stats[stats_stripe(platform_get_tid())];
+}
 
 typedef VECTOR(routing_filter) routing_filter_vector;
 
@@ -3395,7 +3402,6 @@ trunk_node_serialize(trunk_context          *context,
    page_handle           *header_page  = NULL;
    page_handle           *current_page = NULL;
    trunk_ondisk_node_ref *result       = NULL;
-   threadid               tid          = platform_get_tid();
    key_buffer            *blob_keys    = NULL;
    uint64                 node_bytes;
    bool32                 has_blobs;
@@ -3423,15 +3429,16 @@ trunk_node_serialize(trunk_context          *context,
       if (TRUNK_MAX_DISTRIBUTION_VALUE <= fanout) {
          fanout = TRUNK_MAX_DISTRIBUTION_VALUE - 1;
       }
-      context->stats[tid].fanout_distribution[fanout][node->height]++;
+      trunk_stats *stats = trunk_current_stats(context);
+      stats_add(&stats->fanout_distribution[fanout][node->height], 1);
 
       uint64 ifbundles = vector_length(&node->inflight_bundles)
                          - trunk_node_first_live_inflight_bundle(node);
       if (TRUNK_MAX_DISTRIBUTION_VALUE <= ifbundles) {
          ifbundles = TRUNK_MAX_DISTRIBUTION_VALUE - 1;
       }
-      context->stats[tid]
-         .num_inflight_bundles_distribution[ifbundles][node->height]++;
+      stats_add(
+         &stats->num_inflight_bundles_distribution[ifbundles][node->height], 1);
    }
 
    if (trunk_node_is_leaf(node)) {
@@ -3531,8 +3538,10 @@ trunk_node_serialize(trunk_context          *context,
             if (TRUNK_MAX_DISTRIBUTION_VALUE <= bundle_size) {
                bundle_size = TRUNK_MAX_DISTRIBUTION_VALUE - 1;
             }
-            context->stats[tid]
-               .bundle_num_branches_distribution[bundle_size][node->height]++;
+            trunk_stats *stats = trunk_current_stats(context);
+            stats_add(&stats->bundle_num_branches_distribution[bundle_size]
+                                                              [node->height],
+                      1);
          }
       }
 
@@ -3628,8 +3637,9 @@ trunk_node_serialize(trunk_context          *context,
       if (TRUNK_MAX_DISTRIBUTION_VALUE <= num_pages) {
          num_pages = TRUNK_MAX_DISTRIBUTION_VALUE - 1;
       }
-      context->stats[tid]
-         .node_size_pages_distribution[num_pages][node->height]++;
+      trunk_stats *stats = trunk_current_stats(context);
+      stats_add(&stats->node_size_pages_distribution[num_pages][node->height],
+                1);
    }
 
    if (current_page != header_page) {
@@ -4534,7 +4544,6 @@ trunk_pivot_state_destroy_detached_protected(
    task_tracker_list                    *completed)
 {
    trunk_context *context = state->context;
-   threadid       tid     = platform_get_tid();
 
    routing_filter_dec_ref(context->cc, &detached->maplet);
    bundle_compaction *bc = detached->bundle_compactions;
@@ -4542,9 +4551,10 @@ trunk_pivot_state_destroy_detached_protected(
       if (context->stats && bundle_compaction_succeeded(bc)) {
          // Any completed bundle compactions still hanging off of this state
          // were never applied.
-         context->stats[tid].compactions_discarded[state->height]++;
-         context->stats[tid].compaction_time_wasted_ns[state->height] +=
-            bc->output.time_ns;
+         trunk_stats *stats = trunk_current_stats(context);
+         stats_add(&stats->compactions_discarded[state->height], 1);
+         stats_add(&stats->compaction_time_wasted_ns[state->height],
+                   bc->output.time_ns);
       }
       bundle_compaction *next = bc->next;
       bundle_compaction_destroy(
@@ -4565,8 +4575,7 @@ trunk_pivot_state_deinit_protected(trunk_pivot_state *state,
 MIGHT_SPIN static bool32
 trunk_pivot_state_abort_bundle_compaction_if_abandoned(
    trunk_pivot_state *state,
-   bundle_compaction *compaction,
-   threadid           tid)
+   bundle_compaction *compaction)
 {
    bool32         result  = FALSE;
    trunk_context *context = state->context;
@@ -4574,7 +4583,8 @@ trunk_pivot_state_abort_bundle_compaction_if_abandoned(
    trunk_pivot_state_lock(state);
    if (state->protected.abandoned) {
       if (context->stats) {
-         context->stats[tid].compactions_aborted[state->height]++;
+         trunk_stats *stats = trunk_current_stats(context);
+         stats_add(&stats->compactions_aborted[state->height], 1);
       }
 
       bundle_compaction_publish_terminal(
@@ -4637,7 +4647,6 @@ trunk_pivot_state_append_compaction(trunk_pivot_state *state,
 MIGHT_WAIT static platform_status
 trunk_pivot_state_prepare_maplet_compaction(
    trunk_pivot_state          *state,
-   threadid                    tid,
    routing_filter             *new_maplet,
    bool32                     *new_maplet_owned,
    maplet_compaction_snapshot *snapshot)
@@ -4651,12 +4660,15 @@ trunk_pivot_state_prepare_maplet_compaction(
    if (state->protected.abandoned) {
       result.abandoned = TRUE;
       if (context->stats) {
+         uint64 aborted = 0;
          for (bundle_compaction *bc = state->protected.bundle_compactions;
               bc != NULL;
               bc = bc->next)
          {
-            context->stats[tid].maplet_builds_aborted[state->height]++;
+            aborted++;
          }
+         trunk_stats *stats = trunk_current_stats(context);
+         stats_add(&stats->maplet_builds_aborted[state->height], aborted);
       }
       trunk_pivot_state_unlock(state);
       *snapshot = result;
@@ -5426,7 +5438,6 @@ maplet_compaction_task(task *arg)
    routing_filter     new_maplet = NULL_ROUTING_FILTER;
    bool32             new_maplet_owned = FALSE;
    maplet_compaction_apply_args apply_args;
-   threadid                     tid;
    bundle_compaction           *bc                  = NULL;
    uint64                       num_builds          = 0;
    uint64                       total_build_time_ns = 0;
@@ -5434,7 +5445,6 @@ maplet_compaction_task(task *arg)
    maplet_compaction_snapshot   snapshot;
    task_tracker_list            completed;
 
-   tid = platform_get_tid();
    task_tracker_list_init(&completed);
 
    ZERO_STRUCT(apply_args);
@@ -5442,7 +5452,7 @@ maplet_compaction_task(task *arg)
    vector_init(&apply_args.branches, PROCESS_PRIVATE_HEAP_ID);
 
    rc = trunk_pivot_state_prepare_maplet_compaction(
-      state, tid, &new_maplet, &new_maplet_owned, &snapshot);
+      state, &new_maplet, &new_maplet_owned, &snapshot);
    if (!SUCCESS(rc)) {
       platform_error_log(
          "maplet_compaction_task: retaining the base maplet failed: %s\n",
@@ -5492,14 +5502,14 @@ maplet_compaction_task(task *arg)
             platform_timestamp_elapsed(filter_build_start);
          total_build_time_ns += filter_build_time_ns;
          if (context->stats) {
-            context->stats[tid].maplet_builds[state->height]++;
-            context->stats[tid].maplet_build_time_ns[state->height] +=
-               filter_build_time_ns;
-            context->stats[tid].maplet_tuples[state->height] +=
-               new_maplet.num_fingerprints;
-            context->stats[tid].maplet_build_time_max_ns[state->height] =
-               MAX(context->stats[tid].maplet_build_time_max_ns[state->height],
-                   filter_build_time_ns);
+            trunk_stats *stats = trunk_current_stats(context);
+            stats_add(&stats->maplet_builds[state->height], 1);
+            stats_add(&stats->maplet_build_time_ns[state->height],
+                      filter_build_time_ns);
+            stats_add(&stats->maplet_tuples[state->height],
+                      new_maplet.num_fingerprints);
+            stats_max(&stats->maplet_build_time_max_ns[state->height],
+                      filter_build_time_ns);
          }
       }
 
@@ -5544,10 +5554,10 @@ maplet_compaction_task(task *arg)
 
    if (attempted_apply && (!SUCCESS(rc) || !apply_args.found_match)) {
       if (context->stats) {
-         context->stats[tid].maplet_builds_discarded[state->height] +=
-            num_builds;
-         context->stats[tid].maplet_build_time_wasted_ns[state->height] +=
-            total_build_time_ns;
+         trunk_stats *stats = trunk_current_stats(context);
+         stats_add(&stats->maplet_builds_discarded[state->height], num_builds);
+         stats_add(&stats->maplet_build_time_wasted_ns[state->height],
+                   total_build_time_ns);
       }
    }
 
@@ -5627,16 +5637,15 @@ bundle_compaction_task(task *arg)
    bundle_compaction *bc      = container_of(arg, bundle_compaction, tsk);
    trunk_pivot_state *state   = bc->input.pivot_state;
    trunk_context     *context = state->context;
-   threadid           tid     = platform_get_tid();
    task_tracker_list  completed;
 
    task_tracker_list_init(&completed);
 
    if (context->stats) {
-      context->stats[tid].compactions[state->height]++;
+      stats_add(&trunk_current_stats(context)->compactions[state->height], 1);
    }
 
-   if (trunk_pivot_state_abort_bundle_compaction_if_abandoned(state, bc, tid)) {
+   if (trunk_pivot_state_abort_bundle_compaction_if_abandoned(state, bc)) {
       bc = NULL; // Cannot touch bc after switching to terminal state
 
       trunk_pivot_state_map_release_entry(
@@ -5724,8 +5733,9 @@ bundle_compaction_task(task *arg)
       goto cleanup_pack_req;
    }
    if (context->stats) {
-      context->stats[tid].compaction_pack_time_ns[state->height] +=
-         platform_timestamp_elapsed(pack_start);
+      trunk_stats *stats = trunk_current_stats(context);
+      stats_add(&stats->compaction_pack_time_ns[state->height],
+                platform_timestamp_elapsed(pack_start));
    }
 
    bc->output.branch = create_branch_ref(pack_req.root_addr, pack_req.format);
@@ -5737,17 +5747,14 @@ bundle_compaction_task(task *arg)
    pack_req.fingerprint_arr = NULL;
 
    if (context->stats) {
-      context->stats[tid].compaction_tuples[state->height] +=
-         pack_req.num_tuples;
-      context->stats[tid].compaction_max_tuples[state->height] =
-         MAX(context->stats[tid].compaction_max_tuples[state->height],
-             pack_req.num_tuples);
+      trunk_stats *stats = trunk_current_stats(context);
+      stats_add(&stats->compaction_tuples[state->height], pack_req.num_tuples);
+      stats_max(&stats->compaction_max_tuples[state->height],
+                pack_req.num_tuples);
       bc->output.time_ns = platform_timestamp_elapsed(compaction_start);
-      context->stats[tid].compaction_time_ns[state->height] +=
-         bc->output.time_ns;
-      context->stats[tid].compaction_time_max_ns[state->height] =
-         MAX(context->stats[tid].compaction_time_max_ns[state->height],
-             bc->output.time_ns);
+      stats_add(&stats->compaction_time_ns[state->height], bc->output.time_ns);
+      stats_max(&stats->compaction_time_max_ns[state->height],
+                bc->output.time_ns);
    }
 
 cleanup_pack_req:
@@ -6556,7 +6563,6 @@ leaf_split(trunk_context     *context,
    platform_status rc;
    uint64          target_num_leaves;
    uint64          start_time = platform_get_timestamp();
-   threadid        tid        = platform_get_tid();
 
    rc = leaf_split_target_num_leaves(context, leaf, &target_num_leaves);
    if (!SUCCESS(rc)) {
@@ -6578,7 +6584,7 @@ leaf_split(trunk_context     *context,
        && !needs_branch_compaction)
    {
       if (context->stats) {
-         context->stats[tid].single_leaf_splits++;
+         stats_add(&trunk_current_stats(context)->single_leaf_splits, 1);
       }
       *abandon_compactions = FALSE;
       return VECTOR_EMPLACE_APPEND(
@@ -6586,14 +6592,15 @@ leaf_split(trunk_context     *context,
    }
 
    if (context->stats) {
+      trunk_stats *stats = trunk_current_stats(context);
       if (target_num_leaves == 1 && force_full_compaction
           && !needs_branch_compaction)
       {
-         context->stats[tid].single_leaf_splits++;
+         stats_add(&stats->single_leaf_splits, 1);
       } else {
-         context->stats[tid].node_splits[leaf->height]++;
-         context->stats[tid].node_splits_nodes_created[leaf->height] +=
-            target_num_leaves - 1;
+         stats_add(&stats->node_splits[leaf->height], 1);
+         stats_add(&stats->node_splits_nodes_created[leaf->height],
+                   target_num_leaves - 1);
       }
    }
 
@@ -6629,10 +6636,10 @@ leaf_split(trunk_context     *context,
    *abandon_compactions = TRUE;
 
    if (context->stats) {
-      uint64 elapsed_time = platform_timestamp_elapsed(start_time);
-      context->stats[tid].leaf_split_time_ns += elapsed_time;
-      context->stats[tid].leaf_split_time_max_ns =
-         MAX(context->stats[tid].leaf_split_time_max_ns, elapsed_time);
+      uint64       elapsed_time = platform_timestamp_elapsed(start_time);
+      trunk_stats *stats        = trunk_current_stats(context);
+      stats_add(&stats->leaf_split_time_ns, elapsed_time);
+      stats_max(&stats->leaf_split_time_max_ns, elapsed_time);
    }
 
 cleanup_new_leaves:
@@ -6750,10 +6757,10 @@ index_split(trunk_context     *context,
    }
 
    if (context->stats && 1 < num_nodes) {
-      threadid tid = platform_get_tid();
-      context->stats[tid].node_splits[index->height]++;
-      context->stats[tid].node_splits_nodes_created[index->height] +=
-         num_nodes - 1;
+      trunk_stats *stats = trunk_current_stats(context);
+      stats_add(&stats->node_splits[index->height], 1);
+      stats_add(&stats->node_splits_nodes_created[index->height],
+                num_nodes - 1);
    }
 
 
@@ -7112,13 +7119,12 @@ flush_to_one_child(trunk_context                *context,
    platform_assert_status_ok(rc);
 
    if (context->stats) {
-      uint64   flush_time = platform_timestamp_elapsed(flush_start);
-      threadid tid        = platform_get_tid();
-      context->stats[tid].count_flushes[trunk_node_height(index)]++;
-      context->stats[tid].flush_time_ns[trunk_node_height(index)] += flush_time;
-      context->stats[tid].flush_time_max_ns[trunk_node_height(index)] =
-         MAX(context->stats[tid].flush_time_max_ns[trunk_node_height(index)],
-             flush_time);
+      uint64       flush_time = platform_timestamp_elapsed(flush_start);
+      uint64       height     = trunk_node_height(index);
+      trunk_stats *stats      = trunk_current_stats(context);
+      stats_add(&stats->count_flushes[height], 1);
+      stats_add(&stats->flush_time_ns[height], flush_time);
+      stats_max(&stats->flush_time_max_ns[height], flush_time);
    }
 
 cleanup_new_pivot_bundles:
@@ -7146,7 +7152,6 @@ restore_balance_index(trunk_context                *context,
                       const trunk_flush_policy     *policy)
 {
    platform_status rc;
-   threadid        tid     = platform_get_tid();
    uint64          rflimit = trunk_node_filter_limit(context, index);
 
    policy = trunk_flush_policy_or_default(policy);
@@ -7179,7 +7184,8 @@ restore_balance_index(trunk_context                *context,
          }
 
          if (policy->type == TRUNK_FLUSH_POLICY_STANDARD && context->stats) {
-            context->stats[tid].full_flushes[trunk_node_height(index)]++;
+            trunk_stats *stats = trunk_current_stats(context);
+            stats_add(&stats->full_flushes[trunk_node_height(index)], 1);
          }
 
          i += num_new_children;
@@ -7513,12 +7519,12 @@ trunk_flush_prepare(trunk_context            *context,
    }
 
    if (context->stats) {
-      threadid tid       = platform_get_tid();
-      uint64   footprint = vector_length(&context->tasks.node_compactions);
+      uint64 footprint = vector_length(&context->tasks.node_compactions);
       if (TRUNK_MAX_DISTRIBUTION_VALUE <= footprint) {
          footprint = TRUNK_MAX_DISTRIBUTION_VALUE - 1;
       }
-      context->stats[tid].incorporation_footprint_distribution[footprint]++;
+      trunk_stats *stats = trunk_current_stats(context);
+      stats_add(&stats->incorporation_footprint_distribution[footprint], 1);
    }
 
 finish:
@@ -7837,8 +7843,7 @@ trunk_ondisk_bundle_merge_lookup(trunk_context       *context,
                                  lookup_result       *result,
                                  platform_log_handle *log)
 {
-   threadid tid = platform_get_tid();
-   uint64   found_values;
+   uint64 found_values;
 
    platform_status rc;
 
@@ -7874,7 +7879,7 @@ trunk_ondisk_bundle_merge_lookup(trunk_context       *context,
       }
 
       if (context->stats) {
-         context->stats[tid].maplet_lookups[height]++;
+         stats_add(&trunk_current_stats(context)->maplet_lookups[height], 1);
       }
    }
 
@@ -7913,9 +7918,10 @@ trunk_ondisk_bundle_merge_lookup(trunk_context       *context,
       }
 
       if (context->stats) {
-         context->stats[tid].branch_lookups[height]++;
+         trunk_stats *stats = trunk_current_stats(context);
+         stats_add(&stats->branch_lookups[height], 1);
          if (!branch_found) {
-            context->stats[tid].maplet_false_positives[height]++;
+            stats_add(&stats->maplet_false_positives[height], 1);
          }
       }
 
@@ -7968,9 +7974,6 @@ MIGHT_WAIT static async_status
 trunk_ondisk_bundle_merge_lookup_async(trunk_merge_lookup_async_state *state,
                                        uint64                          depth)
 {
-   // Get the current thread id after every yield.
-   threadid tid = platform_get_tid();
-
    async_begin(state, depth);
 
    if (state->bndl == NULL || state->bndl->num_branches > MAX_FILTERS) {
@@ -8011,7 +8014,8 @@ trunk_ondisk_bundle_merge_lookup_async(trunk_merge_lookup_async_state *state,
       }
 
       if (state->context->stats) {
-         state->context->stats[tid].maplet_lookups[state->height]++;
+         trunk_stats *stats = trunk_current_stats(state->context);
+         stats_add(&stats->maplet_lookups[state->height], 1);
       }
    }
 
@@ -8056,9 +8060,10 @@ trunk_ondisk_bundle_merge_lookup_async(trunk_merge_lookup_async_state *state,
       }
 
       if (state->context->stats) {
-         state->context->stats[tid].branch_lookups[state->height]++;
+         trunk_stats *stats = trunk_current_stats(state->context);
+         stats_add(&stats->branch_lookups[state->height], 1);
          if (key_is_null(state->work.bundle.btree_state.work.found_key)) {
-            state->context->stats[tid].maplet_false_positives[state->height]++;
+            stats_add(&stats->maplet_false_positives[state->height], 1);
          }
       }
 
@@ -8688,17 +8693,16 @@ trunk_context_init(trunk_context      *context,
 
    context->stats = NULL;
    if (cfg->use_stats) {
-      context->stats = TYPED_ARRAY_MALLOC(hid, context->stats, MAX_THREADS);
+      context->stats = TYPED_ARRAY_ZALLOC(hid, context->stats, STATS_STRIPES);
       if (context->stats == NULL) {
          platform_error_log("trunk_node_context_init: "
-                            "TYPED_ARRAY_MALLOC failed\n");
+                            "TYPED_ARRAY_ZALLOC failed\n");
          if (context->root != NULL) {
             trunk_ondisk_node_ref_destroy(context->root, context, hid);
             context->root = NULL;
          }
          return STATUS_NO_MEMORY;
       }
-      memset(context->stats, 0, sizeof(trunk_stats) * MAX_THREADS);
    }
 
    trunk_pivot_state_map_init(&context->pivot_states);
@@ -8729,7 +8733,7 @@ trunk_context_deinit(trunk_context *context)
  ************************************/
 
 static void
-trunk_stats_accumulate(trunk_stats *dst, trunk_stats *src)
+trunk_stats_accumulate(trunk_stats *dst, const trunk_stats *src)
 {
    STATS_FIELD_ADD(dst, src, fanout_distribution);
    STATS_FIELD_ADD(dst, src, num_inflight_bundles_distribution);
@@ -8840,10 +8844,9 @@ trunk_print_insertion_stats(platform_log_handle *log_handle,
    trunk_ondisk_node_handle_deinit(&root_handle);
 
    // Merge all the stats
-   trunk_stats global_stats;
-   memcpy(&global_stats, &context->stats[0], sizeof(trunk_stats));
-   for (threadid tid = 1; tid < MAX_THREADS; tid++) {
-      trunk_stats_accumulate(&global_stats, &context->stats[tid]);
+   trunk_stats global_stats = {0};
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
+      trunk_stats_accumulate(&global_stats, &context->stats[i]);
    }
 
    //
@@ -8959,10 +8962,11 @@ trunk_print_insertion_stats(platform_log_handle *log_handle,
                    global_stats.compaction_time_ns,
                    global_stats.compactions);
    uint64 setup_time_ns[TRUNK_MAX_HEIGHT];
-   arrays_subtract(TRUNK_MAX_HEIGHT,
-                   setup_time_ns,
-                   global_stats.compaction_time_ns,
-                   global_stats.compaction_pack_time_ns);
+   // A live snapshot can see pack time before the total is recorded.
+   arrays_subtract_saturating(TRUNK_MAX_HEIGHT,
+                              setup_time_ns,
+                              global_stats.compaction_time_ns,
+                              global_stats.compaction_pack_time_ns);
    fraction avg_setup_time_ns[TRUNK_MAX_HEIGHT];
    arrays_fraction(TRUNK_MAX_HEIGHT,
                    avg_setup_time_ns,
@@ -9310,6 +9314,6 @@ void
 trunk_reset_stats(trunk_context *context)
 {
    if (context->stats) {
-      memset(context->stats, 0, sizeof(trunk_stats) * MAX_THREADS);
+      memset(context->stats, 0, sizeof(trunk_stats) * STATS_STRIPES);
    }
 }

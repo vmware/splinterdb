@@ -263,13 +263,6 @@ memtable_add_tuple(memtable_context *ctxt)
    memtable_mark_nonempty(ctxt);
 }
 
-static btree_scratch *
-get_btree_scratch(memtable_context *ctxt, uint64 tid)
-{
-   return (btree_scratch *)(ctxt->btree_scratches
-                            + tid * ctxt->btree_scratch_sz);
-}
-
 platform_status
 memtable_root_inc_ref(memtable_context *ctxt, uint64 root_addr)
 {
@@ -287,14 +280,12 @@ platform_status
 memtable_insert(memtable_context     *ctxt,
                 memtable             *mt,
                 platform_heap_id      heap_id,
+                btree_scratch        *scratch,
                 key                   tuple_key,
                 message               msg,
                 btree_insert_results *results)
 {
-   const threadid tid = platform_get_tid();
-
-   btree_scratch  *scratch = get_btree_scratch(ctxt, tid);
-   platform_status rc      = btree_insert(ctxt->cc,
+   platform_status rc = btree_insert(ctxt->cc,
                                      ctxt->cfg.btree_cfg,
                                      heap_id,
                                      scratch,
@@ -488,7 +479,6 @@ memtable_context_init_at_generation(memtable_context *ctxt,
    ZERO_CONTENTS(ctxt);
    ctxt->cc  = cc;
    ctxt->cfg = *cfg;
-   ctxt->hid = hid;
 
    if (cfg->max_memtables == 0 || MAX_MEMTABLES < cfg->max_memtables) {
       platform_error_log("Configured number of memtables (%lu) must be "
@@ -512,14 +502,6 @@ memtable_context_init_at_generation(memtable_context *ctxt,
       return rc;
    }
 
-   ctxt->btree_scratch_sz = btree_scratch_size(cfg->btree_cfg);
-   ctxt->btree_scratches  = TYPED_MANUAL_ZALLOC(
-      hid, ctxt->btree_scratches, ctxt->btree_scratch_sz * MAX_THREADS);
-   if (ctxt->btree_scratches == NULL) {
-      platform_mutex_destroy(&ctxt->incorporation_mutex);
-      return STATUS_NO_MEMORY;
-   }
-
    batch_rwlock_init(&ctxt->rwlock);
 
    uint64 generation_offset = 0;
@@ -539,8 +521,6 @@ memtable_context_init_at_generation(memtable_context *ctxt,
             memtable_deinit(cc, &ctxt->mt[initialized_mt_no]);
          }
          batch_rwlock_deinit(&ctxt->rwlock);
-         platform_free(hid, ctxt->btree_scratches);
-         ctxt->btree_scratches = NULL;
          platform_mutex_destroy(&ctxt->incorporation_mutex);
          return rc;
       }
@@ -589,8 +569,6 @@ memtable_context_deinit(memtable_context *ctxt)
 
    platform_mutex_destroy(&ctxt->incorporation_mutex);
    batch_rwlock_deinit(&ctxt->rwlock);
-
-   platform_free(ctxt->hid, ctxt->btree_scratches);
 }
 
 platform_status

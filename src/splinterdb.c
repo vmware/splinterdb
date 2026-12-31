@@ -905,7 +905,12 @@ splinterdb_detach(splinterdb *kvs, bool32 may_be_last_user, bool32 force)
       // If nobody closes the database after this, then the next open recovers.
       // Do not make it replay the log. This comes second, because a process
       // that has crashed may keep it from ever finishing.
+
+      // A forked child can first register and reset statistics while this
+      // checkpoint is running, even if we were the only registered user.
+      splinterdb_stats_read_lock(kvs);
       platform_status checkpoint_rc = core_checkpoint(&kvs->spl, 0);
+      splinterdb_stats_read_unlock(kvs);
       if (!SUCCESS(checkpoint_rc)) {
          platform_error_log("The checkpoint failed, so the next open may have "
                             "to replay the log: %s\n",
@@ -1768,6 +1773,19 @@ splinterdb_cache_flush(splinterdb *kvs)
    splinterdb_stats_read_lock(kvs);
    cache_flush(kvs->spl.cc);
    splinterdb_stats_read_unlock(kvs);
+}
+
+bool32
+splinterdb_stats_have_readers(const splinterdb *kvs)
+{
+   for (uint64 i = 0; i < BATCH_RWLOCK_READER_STRIPES; i++) {
+      const volatile uint32 *readers =
+         &kvs->stats_lock.read_counter[i][SPLINTERDB_STATS_LOCK_IDX];
+      if (__atomic_load_n(readers, __ATOMIC_SEQ_CST) != 0) {
+         return TRUE;
+      }
+   }
+   return FALSE;
 }
 
 platform_heap_id

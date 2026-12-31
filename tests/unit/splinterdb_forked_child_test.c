@@ -22,6 +22,7 @@
 #include "splinterdb/splinterdb.h"
 #include "config.h"
 #include "splinterdb_tests_private.h"
+#include "stats.h"
 #include "test_common.h"
 #include "unit_tests.h"
 #include "ctest.h" // This is required for all test-case files.
@@ -96,6 +97,51 @@ CTEST_SETUP(splinterdb_forked_child)
 
 // Optional teardown function for suite, called after every test in suite
 CTEST_TEARDOWN(splinterdb_forked_child) {}
+
+// With STATS_STRIPES=1 both processes update the same counters and histogram.
+CTEST2(splinterdb_forked_child, stats_survive_child_exit)
+{
+   data_config config;
+   default_data_config_init(&config);
+   splinterdb_config cfg;
+   create_default_cfg(&cfg, &config);
+   cfg.use_stats = TRUE;
+   splinterdb *db;
+   ASSERT_EQUAL(0, splinterdb_create(&cfg, &db));
+
+   enum { NUM_CHILDREN = 2, NUM_INSERTS = 1024 };
+   for (uint64 i = 0; i < NUM_CHILDREN; i++) {
+      pid_t pid = fork();
+      ASSERT_TRUE(pid >= 0);
+      if (pid == 0) {
+         platform_assert(platform_register_thread() == 0);
+         slice key = slice_create(sizeof(i), &i);
+         for (uint64 n = 0; n < NUM_INSERTS; n++) {
+            int rc =
+               splinterdb_insert(db, key, message_create(sizeof(n), &n), NULL);
+            platform_assert(rc == 0);
+         }
+         int rc = splinterdb_close(&db, FALSE);
+         platform_assert(rc == 0 && db == NULL);
+         platform_deregister_thread();
+         child_exit(0);
+      }
+   }
+   for (uint64 i = 0; i < NUM_CHILDREN; i++) {
+      safe_wait();
+   }
+
+   const core_handle *core    = splinterdb_get_trunk_handle(db);
+   uint64             inserts = 0, samples = 0;
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
+      const core_stats *stats = &core->stats[i];
+      inserts += stats->insertions;
+      samples += histogram_count(stats->insert_latency_histo);
+   }
+   ASSERT_EQUAL_U(NUM_CHILDREN * NUM_INSERTS, inserts);
+   ASSERT_EQUAL_U(inserts, samples);
+   ASSERT_EQUAL(0, splinterdb_close(&db, FALSE));
+}
 
 /*
  * ------------------------------------------------------------------------------
@@ -645,16 +691,16 @@ do_many_inserts(splinterdb *kvsb, uint64 num_inserts)
             (ictr + 1));
       }
    }
-   uint64 elapsed_ns = platform_timestamp_elapsed(start_time);
-
+   // A short run can finish in less than one second.
+   double elapsed_s = (double)platform_timestamp_elapsed(start_time) / BILLION;
    platform_default_log("%s()::%d:Thread-%lu Inserted %lu million KV-pairs in "
-                        "%lu s, %lu rows/s\n",
+                        "%.3f s, %.0f rows/s\n",
                         __func__,
                         __LINE__,
                         thread_idx,
                         ictr, // outer-loop ends at #-of-Millions inserted
-                        NSEC_TO_SEC(elapsed_ns),
-                        (num_inserts / NSEC_TO_SEC(elapsed_ns)));
+                        elapsed_s,
+                        elapsed_s > 0 ? num_inserts / elapsed_s : 0.0);
 }
 
 static void

@@ -16,7 +16,14 @@
 #include "platform_util.h"
 #include "prefetch.h"
 #include "platform_trace.h"
+#include "stats.h"
 #include "poison.h"
+
+static inline core_stats *
+core_current_stats(core_handle *spl)
+{
+   return &spl->stats[stats_stripe(platform_get_tid())];
+}
 
 #define LATENCYHISTO_SIZE 15
 
@@ -796,10 +803,7 @@ core_checkpoint_advance(core_handle *spl, core_checkpoint_result *result)
    platform_mutex_unlock(&spl->checkpoint_state_lock);
 
    if (SUCCESS(rc) && spl->cfg.use_stats) {
-      // Another thread may be printing the statistics.
-      __atomic_fetch_add(&spl->stats[platform_get_tid()].checkpoints_completed,
-                         1,
-                         __ATOMIC_RELAXED);
+      stats_add(&core_current_stats(spl)->checkpoints_completed, 1);
    }
 
 out:
@@ -1461,10 +1465,9 @@ core_memtable_flush_should_retry(yield_waiter   *waiter,
  * leaves nothing behind, so it can be repeated.
  */
 MIGHT_WAIT static platform_status
-core_memtable_pack(core_handle   *spl,
-                   uint64         memtable_root_addr,
-                   core_branch   *new_branch,
-                   const threadid tid)
+core_memtable_pack(core_handle *spl,
+                   uint64       memtable_root_addr,
+                   core_branch *new_branch)
 {
    btree_iterator btree_itor;
    iterator      *itor = &btree_itor.super;
@@ -1489,7 +1492,7 @@ core_memtable_pack(core_handle   *spl,
    }
    uint64 pack_start;
    if (spl->cfg.use_stats) {
-      spl->stats[tid].root_compactions++;
+      stats_add(&core_current_stats(spl)->root_compactions, 1);
       pack_start = platform_get_timestamp();
    }
 
@@ -1500,12 +1503,11 @@ core_memtable_pack(core_handle   *spl,
 
    platform_assert(req.num_tuples <= rflimit);
    if (spl->cfg.use_stats) {
-      spl->stats[tid].root_compaction_pack_time_ns +=
-         platform_timestamp_elapsed(pack_start);
-      spl->stats[tid].root_compaction_tuples += req.num_tuples;
-      if (req.num_tuples > spl->stats[tid].root_compaction_max_tuples) {
-         spl->stats[tid].root_compaction_max_tuples = req.num_tuples;
-      }
+      core_stats *stats = core_current_stats(spl);
+      stats_add(&stats->root_compaction_pack_time_ns,
+                platform_timestamp_elapsed(pack_start));
+      stats_add(&stats->root_compaction_tuples, req.num_tuples);
+      stats_max(&stats->root_compaction_max_tuples, req.num_tuples);
    }
    /*
     * A forced rotation (see memtable_force_rotation(), used by
@@ -1530,7 +1532,7 @@ deinit_iterator:
  * the error through the terminal incorporation-failure state.
  */
 MIGHT_WAIT static platform_status
-core_memtable_compact(core_handle *spl, uint64 generation, const threadid tid)
+core_memtable_compact(core_handle *spl, uint64 generation)
 {
    timestamp comp_start = platform_get_timestamp();
 
@@ -1546,7 +1548,7 @@ core_memtable_compact(core_handle *spl, uint64 generation, const threadid tid)
    platform_status rc;
    yield_waiter    waiter = CORE_MEMTABLE_FLUSH_WAITER;
    do {
-      rc = core_memtable_pack(spl, mt->root_addr, new_branch, tid);
+      rc = core_memtable_pack(spl, mt->root_addr, new_branch);
    } while (core_memtable_flush_should_retry(&waiter, generation, rc));
    if (!SUCCESS(rc)) {
       core_memtable_mark_incorporation_failed(spl, generation, rc);
@@ -1554,11 +1556,10 @@ core_memtable_compact(core_handle *spl, uint64 generation, const threadid tid)
    }
 
    if (spl->cfg.use_stats) {
-      uint64 comp_time = platform_timestamp_elapsed(comp_start);
-      spl->stats[tid].root_compaction_time_ns += comp_time;
-      if (comp_time > spl->stats[tid].root_compaction_time_max_ns) {
-         spl->stats[tid].root_compaction_time_max_ns = comp_time;
-      }
+      uint64      comp_time = platform_timestamp_elapsed(comp_start);
+      core_stats *stats     = core_current_stats(spl);
+      stats_add(&stats->root_compaction_time_ns, comp_time);
+      stats_max(&stats->root_compaction_time_max_ns, comp_time);
       cmt->wait_start = platform_get_timestamp();
    }
 
@@ -1616,9 +1617,7 @@ unlock_incorp_lock:
 }
 
 MIGHT_WAIT static platform_status
-core_memtable_incorporate(core_handle   *spl,
-                          uint64         generation,
-                          const threadid tid)
+core_memtable_incorporate(core_handle *spl, uint64 generation)
 {
    platform_stream_handle stream;
    platform_status        rc;
@@ -1670,8 +1669,8 @@ core_memtable_incorporate(core_handle   *spl,
       btree_dec_ref(
          spl->cc, spl->cfg.btree_cfg, cmt->branch.root_addr, PAGE_TYPE_BRANCH);
       if (spl->cfg.use_stats) {
-         spl->stats[tid].memtable_flush_wait_time_ns +=
-            platform_timestamp_elapsed(cmt->wait_start);
+         stats_add(&core_current_stats(spl)->memtable_flush_wait_time_ns,
+                   platform_timestamp_elapsed(cmt->wait_start));
       }
    }
 
@@ -1724,13 +1723,11 @@ core_memtable_incorporate(core_handle   *spl,
    }
 
    if (spl->cfg.use_stats) {
-      const threadid tid = platform_get_tid();
-      flush_start        = platform_timestamp_elapsed(flush_start);
-      spl->stats[tid].memtable_flush_time_ns += flush_start;
-      spl->stats[tid].memtable_flushes++;
-      if (flush_start > spl->stats[tid].memtable_flush_time_max_ns) {
-         spl->stats[tid].memtable_flush_time_max_ns = flush_start;
-      }
+      core_stats *stats = core_current_stats(spl);
+      flush_start       = platform_timestamp_elapsed(flush_start);
+      stats_add(&stats->memtable_flush_time_ns, flush_start);
+      stats_add(&stats->memtable_flushes, 1);
+      stats_max(&stats->memtable_flush_time_max_ns, flush_start);
    }
 
    return STATUS_OK;
@@ -1746,9 +1743,8 @@ core_memtable_incorporate(core_handle   *spl,
 MIGHT_WAIT static platform_status
 core_memtable_flush_internal(core_handle *spl, uint64 generation)
 {
-   const threadid tid = platform_get_tid();
    // pack and build filter.
-   platform_status rc = core_memtable_compact(spl, generation, tid);
+   platform_status rc = core_memtable_compact(spl, generation);
    if (!SUCCESS(rc)) {
       return rc;
    }
@@ -1758,7 +1754,7 @@ core_memtable_flush_internal(core_handle *spl, uint64 generation)
       goto out;
    }
    do {
-      rc = core_memtable_incorporate(spl, generation, tid);
+      rc = core_memtable_incorporate(spl, generation);
       if (!SUCCESS(rc)) {
          return rc;
       }
@@ -2909,7 +2905,6 @@ core_insert(core_handle   *spl,
             lookup_result *old_result)
 {
    timestamp       ts;
-   const threadid  tid = platform_get_tid();
    platform_status rc;
    lookup_result   base_result;
    lookup_result   preactive_result;
@@ -2942,11 +2937,20 @@ core_insert(core_handle   *spl,
       }
    }
 
+   // Defragmentation may need scratch after the B-tree callback reserves
+   // a log record. Acquire it before locking or preparing the write.
+   void *scratch;
+   rc = platform_thread_scratch_acquire(
+      btree_scratch_size(spl->mt_ctxt.cfg.btree_cfg), &scratch);
+   if (!SUCCESS(rc)) {
+      goto deinit_fetch_results;
+   }
+
    uint64    generation;
    memtable *mt = NULL;
    rc           = core_begin_memtable_insert(spl, &generation, &mt);
    if (!SUCCESS(rc)) {
-      goto deinit_fetch_results;
+      goto release_scratch;
    }
 
    if (fetch_and_update) {
@@ -2962,7 +2966,7 @@ core_insert(core_handle   *spl,
          if (catch_up_rounds == spl->mt_ctxt.cfg.max_memtables) {
             memtable_end_insert(&spl->mt_ctxt);
             rc = STATUS_BUSY;
-            goto deinit_fetch_results;
+            goto release_scratch;
          }
 
          lookup_result_reset(next_result);
@@ -2973,7 +2977,7 @@ core_insert(core_handle   *spl,
                                              prepared_result,
                                              next_result);
          if (!SUCCESS(rc)) {
-            goto deinit_fetch_results;
+            goto release_scratch;
          }
 
          lookup_result *tmp = prepared_result;
@@ -2984,7 +2988,7 @@ core_insert(core_handle   *spl,
 
          rc = core_begin_memtable_insert(spl, &generation, &mt);
          if (!SUCCESS(rc)) {
-            goto deinit_fetch_results;
+            goto release_scratch;
          }
       }
    }
@@ -3025,6 +3029,7 @@ core_insert(core_handle   *spl,
    rc = memtable_insert(&spl->mt_ctxt,
                         mt,
                         PROCESS_PRIVATE_HEAP_ID,
+                        scratch,
                         tuple_key,
                         insert_data,
                         &insert_results);
@@ -3040,6 +3045,7 @@ core_insert(core_handle   *spl,
    }
 
    memtable_end_insert(&spl->mt_ctxt);
+   platform_thread_scratch_release(scratch);
 
    if (write_ctxt.automatic_needed) {
       core_maybe_make_log_durable(spl);
@@ -3057,20 +3063,21 @@ core_insert(core_handle   *spl,
    core_maybe_cut_oversized_log(spl);
 
    if (spl->cfg.use_stats) {
+      core_stats *stats = core_current_stats(spl);
       switch (message_class(data)) {
          case MESSAGE_TYPE_INSERT:
-            spl->stats[tid].insertions++;
-            histogram_insert(spl->stats[tid].insert_latency_histo,
+            stats_add(&stats->insertions, 1);
+            histogram_insert(stats->insert_latency_histo,
                              platform_timestamp_elapsed(ts));
             break;
          case MESSAGE_TYPE_UPDATE:
-            spl->stats[tid].updates++;
-            histogram_insert(spl->stats[tid].update_latency_histo,
+            stats_add(&stats->updates, 1);
+            histogram_insert(stats->update_latency_histo,
                              platform_timestamp_elapsed(ts));
             break;
          case MESSAGE_TYPE_DELETE:
-            spl->stats[tid].deletions++;
-            histogram_insert(spl->stats[tid].delete_latency_histo,
+            stats_add(&stats->deletions, 1);
+            histogram_insert(stats->delete_latency_histo,
                              platform_timestamp_elapsed(ts));
             break;
          default:
@@ -3087,6 +3094,8 @@ end_insert:
    }
    btree_insert_results_deinit(&insert_results);
    memtable_end_insert(&spl->mt_ctxt);
+release_scratch:
+   platform_thread_scratch_release(scratch);
 deinit_fetch_results:
    if (fetch_and_update) {
       lookup_result_deinit(&preactive_result);
@@ -3135,11 +3144,11 @@ core_lookup(core_handle *spl, key target, lookup_result *result)
    }
 
    if (spl->cfg.use_stats) {
-      threadid tid = platform_get_tid();
+      core_stats *stats = core_current_stats(spl);
       if (lookup_result_found(result)) {
-         spl->stats[tid].lookups_found++;
+         stats_add(&stats->lookups_found, 1);
       } else {
-         spl->stats[tid].lookups_not_found++;
+         stats_add(&stats->lookups_not_found, 1);
       }
    }
 
@@ -3205,11 +3214,11 @@ found_final_answer:
    }
 
    if (state->spl->cfg.use_stats) {
-      threadid tid = platform_get_tid();
+      core_stats *stats = core_current_stats(state->spl);
       if (lookup_result_found(state->result)) {
-         state->spl->stats[tid].lookups_found++;
+         stats_add(&stats->lookups_found, 1);
       } else {
-         state->spl->stats[tid].lookups_not_found++;
+         stats_add(&stats->lookups_not_found, 1);
       }
    }
 
@@ -3274,7 +3283,7 @@ core_stats_destroy(platform_heap_id heap_id, core_stats *stats)
       return;
    }
 
-   for (uint64 i = 0; i < MAX_THREADS; i++) {
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
       histogram_destroy(heap_id, stats[i].insert_latency_histo);
       histogram_destroy(heap_id, stats[i].update_latency_histo);
       histogram_destroy(heap_id, stats[i].delete_latency_histo);
@@ -3285,15 +3294,15 @@ core_stats_destroy(platform_heap_id heap_id, core_stats *stats)
 static core_stats *
 core_stats_create(platform_heap_id heap_id)
 {
-   core_stats *stats = TYPED_ARRAY_ZALLOC(heap_id, stats, MAX_THREADS);
+   core_stats *stats = TYPED_ARRAY_ZALLOC(heap_id, stats, STATS_STRIPES);
    if (stats == NULL) {
       platform_error_log("core_stats_create: failed to allocate stats array "
-                         "for %u threads\n",
-                         MAX_THREADS);
+                         "for %lu stripes\n",
+                         (uint64)STATS_STRIPES);
       return NULL;
    }
 
-   for (uint64 i = 0; i < MAX_THREADS; i++) {
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
       stats[i].insert_latency_histo = histogram_create(
          heap_id, LATENCYHISTO_SIZE + 1, latency_histo_buckets);
       if (stats[i].insert_latency_histo == NULL) {
@@ -4914,7 +4923,6 @@ core_print_insertion_stats(platform_log_handle *log_handle, core_handle *spl)
 
    uint64 avg_flush_wait_time, avg_flush_time, num_flushes;
    uint64 avg_compaction_tuples, pack_time_per_tuple, avg_setup_time;
-   threadid thr_i;
 
    core_stats *global;
 
@@ -4950,44 +4958,30 @@ core_print_insertion_stats(platform_log_handle *log_handle, core_handle *spl)
       return;
    }
 
-   for (thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      histogram_merge_in(insert_lat_accum,
-                              spl->stats[thr_i].insert_latency_histo);
-      histogram_merge_in(update_lat_accum,
-                              spl->stats[thr_i].update_latency_histo);
-      histogram_merge_in(delete_lat_accum,
-                              spl->stats[thr_i].delete_latency_histo);
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
+      const core_stats *src = &spl->stats[i];
+      histogram_merge_in(insert_lat_accum, src->insert_latency_histo);
+      histogram_merge_in(update_lat_accum, src->update_latency_histo);
+      histogram_merge_in(delete_lat_accum, src->delete_latency_histo);
 
-          global->root_compactions                    += spl->stats[thr_i].root_compactions;
-          global->root_compaction_pack_time_ns        += spl->stats[thr_i].root_compaction_pack_time_ns;
-          global->root_compaction_tuples              += spl->stats[thr_i].root_compaction_tuples;
-          if (spl->stats[thr_i].root_compaction_max_tuples >
-               global->root_compaction_max_tuples) {
-             global->root_compaction_max_tuples =
-               spl->stats[thr_i].root_compaction_max_tuples;
-          }
-          global->root_compaction_time_ns             += spl->stats[thr_i].root_compaction_time_ns;
-          if (spl->stats[thr_i].root_compaction_time_max_ns >
-               global->root_compaction_time_max_ns) {
-             global->root_compaction_time_max_ns =
-               spl->stats[thr_i].root_compaction_time_max_ns;
-          }
+      STATS_FIELD_ADD(global, src, root_compactions);
+      STATS_FIELD_ADD(global, src, root_compaction_pack_time_ns);
+      STATS_FIELD_ADD(global, src, root_compaction_tuples);
+      STATS_FIELD_MAX(global, src, root_compaction_max_tuples);
+      STATS_FIELD_ADD(global, src, root_compaction_time_ns);
+      STATS_FIELD_MAX(global, src, root_compaction_time_max_ns);
 
-      global->insertions                  += spl->stats[thr_i].insertions;
-      global->updates                     += spl->stats[thr_i].updates;
-      global->deletions                   += spl->stats[thr_i].deletions;
-      global->discarded_deletes           += spl->stats[thr_i].discarded_deletes;
+      STATS_FIELD_ADD(global, src, insertions);
+      STATS_FIELD_ADD(global, src, updates);
+      STATS_FIELD_ADD(global, src, deletions);
+      STATS_FIELD_ADD(global, src, discarded_deletes);
 
-      global->memtable_flushes            += spl->stats[thr_i].memtable_flushes;
-      global->memtable_flush_wait_time_ns += spl->stats[thr_i].memtable_flush_wait_time_ns;
-      global->memtable_flush_time_ns      += spl->stats[thr_i].memtable_flush_time_ns;
-      if (spl->stats[thr_i].memtable_flush_time_max_ns >
-          global->memtable_flush_time_max_ns) {
-         global->memtable_flush_time_max_ns =
-            spl->stats[thr_i].memtable_flush_time_max_ns;
-      }
-      global->memtable_flush_root_full    += spl->stats[thr_i].memtable_flush_root_full;
-      global->checkpoints_completed       += __atomic_load_n(&spl->stats[thr_i].checkpoints_completed, __ATOMIC_RELAXED);
+      STATS_FIELD_ADD(global, src, memtable_flushes);
+      STATS_FIELD_ADD(global, src, memtable_flush_wait_time_ns);
+      STATS_FIELD_ADD(global, src, memtable_flush_time_ns);
+      STATS_FIELD_MAX(global, src, memtable_flush_time_max_ns);
+      STATS_FIELD_ADD(global, src, memtable_flush_root_full);
+      STATS_FIELD_ADD(global, src, checkpoints_completed);
    }
 
    platform_log(log_handle, "Overall Statistics\n");
@@ -5033,9 +5027,11 @@ core_print_insertion_stats(platform_log_handle *log_handle, core_handle *spl)
    platform_log(log_handle, "  height | compactions | avg setup time (ns) | time / tuple (ns) | avg tuples | max tuples | max time (ns) | empty | aborted | discarded |\n");
    platform_log(log_handle, "---------|-------------|---------------------|-------------------|------------|------------|---------------|-------|---------|-----------|\n");
 
-   avg_setup_time = global->root_compactions == 0 ? 0
-      : (global->root_compaction_time_ns - global->root_compaction_pack_time_ns)
-            / global->root_compactions;
+   // A live snapshot can see pack time before the total is recorded.
+   uint64 total_ns = global->root_compaction_time_ns;
+   uint64 pack_ns  = global->root_compaction_pack_time_ns;
+   avg_setup_time = global->root_compactions && total_ns >= pack_ns
+      ? (total_ns - pack_ns) / global->root_compactions : 0;
    avg_compaction_tuples = global->root_compactions == 0 ? 0
       : global->root_compaction_tuples / global->root_compactions;
    pack_time_per_tuple = global->root_compaction_tuples == 0 ? 0
@@ -5072,9 +5068,9 @@ core_print_lookup_stats(platform_log_handle *log_handle, core_handle *spl)
 
    uint64 lookups_found = 0;
    uint64 lookups_not_found = 0;
-   for (threadid thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      lookups_found     += spl->stats[thr_i].lookups_found;
-      lookups_not_found += spl->stats[thr_i].lookups_not_found;
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
+      lookups_found     += stats_load(&spl->stats[i].lookups_found);
+      lookups_not_found += stats_load(&spl->stats[i].lookups_not_found);
    }
    uint64 lookups = lookups_found + lookups_not_found;
 
@@ -5164,16 +5160,20 @@ cleanup_lookup:
 void
 core_reset_stats(core_handle *spl)
 {
-   if (spl->cfg.use_stats) {
-      core_stats *new_stats = core_stats_create(spl->heap_id);
-      if (new_stats == NULL) {
-         platform_error_log("core_reset_stats: failed to reset stats: %s\n",
-                            platform_status_to_string(STATUS_NO_MEMORY));
-         return;
-      }
+   if (!spl->cfg.use_stats) {
+      return;
+   }
 
-      core_destroy_stats(spl);
-      spl->stats = new_stats;
+   // The caller excludes updates and reports. Keep the allocated histograms.
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
+      core_stats *stats = &spl->stats[i];
+      histogram_reset(stats->insert_latency_histo);
+      histogram_reset(stats->update_latency_histo);
+      histogram_reset(stats->delete_latency_histo);
+      *stats =
+         (core_stats){.insert_latency_histo = stats->insert_latency_histo,
+                      .update_latency_histo = stats->update_latency_histo,
+                      .delete_latency_histo = stats->delete_latency_histo};
    }
 }
 

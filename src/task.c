@@ -159,16 +159,17 @@ task_group_get_next_task(task_group *group)
 MIGHT_HELP static void
 task_group_run_task(task_group *group, task *assigned_task, bool32 foreground)
 {
-   const threadid tid = platform_get_tid();
-   timestamp      current;
-
+   task_stats *stats   = NULL;
+   timestamp   current = 0;
    if (group->use_stats) {
-      current                   = platform_get_timestamp();
+      stats   = &group->stats[stats_stripe(platform_get_tid())];
+      current = platform_get_timestamp();
       timestamp queue_wait_time = current - assigned_task->enqueue_time;
-      group->stats[tid].total_queue_wait_time_ns += queue_wait_time;
-      if (queue_wait_time > group->stats[tid].max_queue_wait_time_ns) {
-         group->stats[tid].max_queue_wait_time_ns = queue_wait_time;
-      }
+      stats_add(&stats->total_queue_wait_time_ns, queue_wait_time);
+      stats_max(&stats->max_queue_wait_time_ns, queue_wait_time);
+      stats_add(foreground ? &stats->total_fg_task_executions
+                           : &stats->total_bg_task_executions,
+                1);
    }
 
    task_fn func          = assigned_task->func;
@@ -180,11 +181,17 @@ task_group_run_task(task_group *group, task *assigned_task, bool32 foreground)
                       group - group->ts->group,
                       (uint64)(uintptr_t)func);
 
-   if (group->use_stats) {
-      current = platform_timestamp_elapsed(current);
-      if (current > group->stats[tid].max_runtime_ns) {
-         group->stats[tid].max_runtime_ns   = current;
-         group->stats[tid].max_runtime_func = func;
+   if (stats) {
+      timestamp elapsed = platform_timestamp_elapsed(current);
+      // Only take the queue lock for a possible new maximum. Readers
+      // take the same lock to keep the duration and function together.
+      if (elapsed > stats_load(&stats->max_runtime_ns)) {
+         task_group_lock(group);
+         if (elapsed > stats_load(&stats->max_runtime_ns)) {
+            __atomic_store_n(&stats->max_runtime_ns, elapsed, __ATOMIC_RELAXED);
+            stats->max_runtime_func = func;
+         }
+         task_group_unlock(group);
       }
    }
 
@@ -216,8 +223,6 @@ task_worker_thread(void *arg)
       if (task_to_run != NULL) {
          __sync_fetch_and_add(&group->current_executing_tasks, 1);
          task_group_unlock(group);
-         const threadid tid = platform_get_tid();
-         group->stats[tid].total_bg_task_executions++;
          task_group_run_task(group, task_to_run, FALSE);
          task_group_lock(group);
          __sync_fetch_and_sub(&group->current_executing_tasks, 1);
@@ -340,13 +345,9 @@ task_enqueue(task_system *ts,
 
    if (group->use_stats) {
       new_task->enqueue_time = platform_get_timestamp();
-      const threadid tid     = platform_get_tid();
-      if (group->current_waiting_tasks
-          > group->stats[tid].max_outstanding_tasks)
-      {
-         group->stats[tid].max_outstanding_tasks = group->current_waiting_tasks;
-      }
-      group->stats[tid].total_tasks_enqueued += 1;
+      task_stats *stats      = &group->stats[stats_stripe(platform_get_tid())];
+      stats_max(&stats->max_outstanding_tasks, group->current_waiting_tasks);
+      stats_add(&stats->total_tasks_enqueued, 1);
    }
    platform_condvar_signal(&group->cv);
    task_group_unlock(group);
@@ -394,8 +395,6 @@ task_group_perform_one(task_group *group, uint64 queue_scale_percent)
    __sync_fetch_and_add(&group->current_executing_tasks, 1);
    task_group_unlock(group);
 
-   const threadid tid = platform_get_tid();
-   group->stats[tid].total_fg_task_executions++;
    task_group_run_task(group, assigned_task, TRUE);
    __sync_fetch_and_sub(&group->current_executing_tasks, 1);
    return STATUS_OK;
@@ -625,7 +624,7 @@ task_system_deinit(task_system *ts)
    }
 }
 
-static void
+MIGHT_WAIT static void
 task_group_print_stats(task_group *group, task_type type)
 {
    if (!group->use_stats) {
@@ -635,26 +634,28 @@ task_group_print_stats(task_group *group, task_type type)
 
    task_stats global = {0};
 
-   for (threadid i = 0; i < MAX_THREADS; i++) {
+   task_group_lock(group);
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
+      const task_stats *stats = &group->stats[i];
       global.total_bg_task_executions +=
-         group->stats[i].total_bg_task_executions;
+         stats_load(&stats->total_bg_task_executions);
       global.total_fg_task_executions +=
-         group->stats[i].total_fg_task_executions;
+         stats_load(&stats->total_fg_task_executions);
       global.total_queue_wait_time_ns +=
-         group->stats[i].total_queue_wait_time_ns;
-      if (group->stats[i].max_runtime_ns > global.max_runtime_ns) {
-         global.max_runtime_ns   = group->stats[i].max_runtime_ns;
-         global.max_runtime_func = group->stats[i].max_runtime_func;
+         stats_load(&stats->total_queue_wait_time_ns);
+      uint64 runtime = stats_load(&stats->max_runtime_ns);
+      if (runtime > global.max_runtime_ns) {
+         global.max_runtime_ns   = runtime;
+         global.max_runtime_func = stats->max_runtime_func;
       }
-      if (group->stats[i].max_queue_wait_time_ns
-          > global.max_queue_wait_time_ns)
-      {
-         global.max_queue_wait_time_ns = group->stats[i].max_queue_wait_time_ns;
-      }
-      global.max_outstanding_tasks = MAX(global.max_outstanding_tasks,
-                                         group->stats[i].max_outstanding_tasks);
-      global.total_tasks_enqueued += group->stats[i].total_tasks_enqueued;
+      uint64 wait = stats_load(&stats->max_queue_wait_time_ns);
+      global.max_queue_wait_time_ns = MAX(global.max_queue_wait_time_ns, wait);
+      uint64 outstanding            = stats_load(&stats->max_outstanding_tasks);
+      global.max_outstanding_tasks =
+         MAX(global.max_outstanding_tasks, outstanding);
+      global.total_tasks_enqueued += stats_load(&stats->total_tasks_enqueued);
    }
+   task_group_unlock(group);
 
    switch (type) {
       case TASK_TYPE_NORMAL:

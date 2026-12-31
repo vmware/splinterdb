@@ -154,6 +154,49 @@ CTEST2(task_system, test_basic_create_destroy)
    ASSERT_EQUAL(main_thread_idx, 0);
 }
 
+static void
+stats_test_task(task *t)
+{
+   (void)t;
+}
+
+CTEST2(task_system, execution_stats_count_each_task_once)
+{
+   task_system_deinit(&data->tasks);
+   ASSERT_TRUE(SUCCESS(create_task_system_with_bg_threads(data, 1, 3)));
+
+   task jobs[128];
+   for (uint64 i = 0; i < ARRAY_SIZE(jobs); i++) {
+      task_enqueue(
+         &data->tasks, TASK_TYPE_NORMAL, &jobs[i], stats_test_task, FALSE);
+   }
+   ASSERT_TRUE(SUCCESS(task_perform_until_quiescent(&data->tasks)));
+
+   task_group *group    = &data->tasks.group[TASK_TYPE_NORMAL];
+   uint64      enqueued = 0, executed = 0;
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
+      task_stats *stats = &group->stats[i];
+      enqueued += stats->total_tasks_enqueued;
+      executed +=
+         stats->total_fg_task_executions + stats->total_bg_task_executions;
+      if (stats->max_runtime_ns != 0) {
+         ASSERT_TRUE(stats->max_runtime_func == stats_test_task);
+      }
+   }
+   ASSERT_EQUAL_U(ARRAY_SIZE(jobs), enqueued);
+   ASSERT_EQUAL_U(enqueued, executed);
+
+   task_reset_stats(&data->tasks);
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
+      task_stats *stats = &group->stats[i];
+      ASSERT_EQUAL_U(0, stats->total_tasks_enqueued);
+      ASSERT_EQUAL_U(0, stats->total_fg_task_executions);
+      ASSERT_EQUAL_U(0, stats->total_bg_task_executions);
+      ASSERT_EQUAL_U(0, stats->max_runtime_ns);
+      ASSERT_NULL(stats->max_runtime_func);
+   }
+}
+
 CTEST2(task_system, test_rejects_oversized_thread_counts)
 {
    task_system_config cfg;

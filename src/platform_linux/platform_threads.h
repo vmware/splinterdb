@@ -12,11 +12,8 @@
 #include <pthread.h>
 
 /*
- * MAX_THREADS is used primarily for convenience, where allocations made on a
- * per-thread basis create an array with MAX_THREADS items, e.g. the
- * trunk_stats field in trunk_handle. The task subsystem also uses a 64-bit
- * bit-array to track thread IDs in use. This could be changed relatively
- * easily if needed.
+ * Registration still uses a bounded ID allocator. Task workers, blocking
+ * wait guards, WAL participants and process I/O contexts depend on it.
  */
 #define MAX_THREADS (64)
 #define INVALID_TID (MAX_THREADS)
@@ -42,6 +39,20 @@ platform_deregister_thread(void);
  */
 MIGHT_WAIT platform_status
 platform_try_register_thread(void);
+
+/*
+ * Borrow at least size bytes of uninitialized, cache-line-aligned storage
+ * from the calling registered logical thread. The storage must follow that
+ * thread across yields and migration. Nested acquisitions are independent.
+ * Release on the same thread in reverse order, before deregistration. No
+ * buffer or reference to it may be shared with another thread or process.
+ * On failure *scratch is NULL and earlier acquisitions remain valid.
+ */
+platform_status
+platform_thread_scratch_acquire(size_t size, void **scratch);
+
+void
+platform_thread_scratch_release(void *scratch);
 
 MIGHT_WAIT static inline platform_status
 platform_ensure_thread_registered()

@@ -14,6 +14,7 @@
 #include "allocator.h"
 #include "cache.h"
 #include "platform_io.h"
+#include "stats.h"
 
 // #define ADDR_TRACING
 #define TRACE_ADDR  (UINT64_MAX - 1)
@@ -23,6 +24,13 @@
 
 /* how distributed the rw locks are */
 #define CC_RC_WIDTH 4
+
+/* Independent of the reader stripes. Any number of callers can share a
+ * preferred batch, so this only controls contention and locality. */
+#ifndef CC_FREE_HAND_STRIPES
+#   define CC_FREE_HAND_STRIPES 64
+#endif
+_Static_assert(CC_FREE_HAND_STRIPES > 0, "need at least one free hand");
 
 /*
  * Configuration struct to setup the clock cache sub-system.
@@ -127,10 +135,10 @@ _Static_assert(sizeof(clockcache_batch) == PLATFORM_CACHELINE_SIZE,
  *         count before checking the write lock bit, so the ref count should
  *         generally be treated as a lower bound.
  *
- *      Each thread remembers a preferred batch in per_thread[tid].free_hand.
- *      This is a hint, not ownership: batches are locked only while allocating,
- *      evicting, or cleaning, so idle threads cannot reserve unused capacity.
- *      When a thread doesn't find a free page in its batch, it obtains a pair
+ *      Each free-hand stripe remembers a preferred batch. Threads sharing
+ *      the hint still lock batches while allocating, evicting or cleaning.
+ *      Idle threads cannot reserve unused capacity. When a thread doesn't
+ *      find a free page in its preferred batch, it obtains a pair
  *      of new batches: one to evict (from cc->evict_hand) and one to clean.
  *      The batch to clean is
  *      cc->cleaner_gap batches ahead of the current evictor head, so that
@@ -178,7 +186,6 @@ struct clockcache {
 
    // Clock hands and related metadata
    volatile uint32   evict_hand;
-   volatile uint32   free_hand;
    buffer_handle     batch_bh;
    clockcache_batch *batches; // Convenience pointer for batch_bh
    uint64            cleaner_gap;
@@ -198,13 +205,12 @@ struct clockcache {
    async_io_state *io_state_pool;
    volatile uint64 io_state_pool_free;
 
-   volatile struct {
-      volatile uint32 free_hand;
-      bool32          enable_sync_get;
-   } PLATFORM_CACHELINE_ALIGNED per_thread[MAX_THREADS];
+   struct {
+      uint32 batch;
+   } PLATFORM_CACHELINE_ALIGNED free_hand[CC_FREE_HAND_STRIPES];
 
    // Stats
-   cache_stats stats[MAX_THREADS];
+   cache_stats stats[STATS_STRIPES];
 };
 
 _Static_assert(CC_RC_WIDTH <= UINT64_MAX / UINT32_MAX,

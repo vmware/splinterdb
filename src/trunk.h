@@ -181,7 +181,7 @@ typedef struct trunk_context {
    cache                 *cc;
    allocator             *al;
    task_system           *ts;
-   trunk_stats           *stats;
+   trunk_stats           *stats; // STATS_STRIPES shared records when enabled
    trunk_pivot_state_map  pivot_states;
    batch_rwlock           root_lock;
    trunk_ondisk_node_ref *root;

@@ -24,6 +24,7 @@ enum {
    CHILD_INVALID_PID_AFTER_REGISTER,
    CHILD_TID_LEAKED_AFTER_DEREGISTER,
    CHILD_PID_LEAKED_AFTER_DEREGISTER,
+   CHILD_BAD_SCRATCH,
    CHILD_FUNCTION_RETURNED,
 };
 
@@ -45,6 +46,8 @@ child_status_to_string(int status)
          return "tid leaked after deregister";
       case CHILD_PID_LEAKED_AFTER_DEREGISTER:
          return "pid leaked after deregister";
+      case CHILD_BAD_SCRATCH:
+         return "invalid scratch state after fork";
       case CHILD_FUNCTION_RETURNED:
          return "child function returned";
       default:
@@ -163,6 +166,150 @@ CTEST_SETUP(platform_threads)
 CTEST_TEARDOWN(platform_threads)
 {
    platform_deregister_thread();
+}
+
+CTEST2(platform_threads, scratch_grows_and_reuses_largest_buffer)
+{
+   (void)data;
+   void *scratch;
+   ASSERT_TRUE(SUCCESS(platform_thread_scratch_acquire(4096, &scratch)));
+   ASSERT_EQUAL_U(0, (uintptr_t)scratch % PLATFORM_CACHELINE_SIZE);
+   platform_thread_scratch_release(scratch);
+
+   void *outer;
+   ASSERT_TRUE(SUCCESS(platform_thread_scratch_acquire(65536, &outer)));
+   ASSERT_EQUAL_U(0, (uintptr_t)outer % PLATFORM_CACHELINE_SIZE);
+   memset(outer, 0xa5, 65536);
+   void *inner;
+   ASSERT_TRUE(SUCCESS(platform_thread_scratch_acquire(123, &inner)));
+   ASSERT_TRUE(inner != outer);
+   ASSERT_EQUAL_U(0, (uintptr_t)inner % PLATFORM_CACHELINE_SIZE);
+   memset(inner, 0x5a, 123);
+   platform_thread_scratch_release(inner);
+   ASSERT_EQUAL(0xa5, ((uint8 *)outer)[0]);
+   ASSERT_EQUAL(0xa5, ((uint8 *)outer)[65535]);
+   platform_thread_scratch_release(outer);
+
+   ASSERT_TRUE(SUCCESS(platform_thread_scratch_acquire(4096, &scratch)));
+   ASSERT_TRUE(scratch == outer);
+   platform_thread_scratch_release(scratch);
+}
+
+CTEST2(platform_threads, scratch_rejects_invalid_size_and_unregistered_thread)
+{
+   (void)data;
+   void *scratch = data;
+   ASSERT_TRUE(STATUS_IS_EQ(platform_thread_scratch_acquire(0, &scratch),
+                            STATUS_BAD_PARAM));
+   ASSERT_NULL(scratch);
+   ASSERT_TRUE(STATUS_IS_EQ(platform_thread_scratch_acquire(SIZE_MAX, &scratch),
+                            STATUS_NO_MEMORY));
+   ASSERT_NULL(scratch);
+   ASSERT_TRUE(SUCCESS(platform_thread_scratch_acquire(4096, &scratch)));
+   platform_thread_scratch_release(scratch);
+   platform_deregister_thread();
+   platform_status rc = platform_thread_scratch_acquire(4096, &scratch);
+   ASSERT_EQUAL(0, platform_register_thread());
+   ASSERT_TRUE(STATUS_IS_EQ(rc, STATUS_BAD_PARAM));
+   ASSERT_NULL(scratch);
+   ASSERT_TRUE(SUCCESS(platform_thread_scratch_acquire(4096, &scratch)));
+   platform_thread_scratch_release(scratch);
+}
+
+#if PLATFORM_MEMORY_FAULT_INJECTION
+CTEST2(platform_threads, scratch_allocation_failure_preserves_existing_buffers)
+{
+   (void)data;
+   void *small;
+   ASSERT_TRUE(SUCCESS(platform_thread_scratch_acquire(4096, &small)));
+   platform_thread_scratch_release(small);
+
+   platform_memory_fault_config saved;
+   platform_memory_fault_config_get(&saved);
+   platform_memory_fault_config fault = {
+      .mode         = PLATFORM_MEMORY_FAULT_RANGE,
+      .range_start  = 1,
+      .range_count  = 2,
+      .max_failures = 2,
+   };
+   platform_memory_fault_config_set(&fault);
+   platform_memory_fault_enable();
+   void           *larger, *outer, *inner;
+   platform_status grow  = platform_thread_scratch_acquire(8192, &larger);
+   platform_status reuse = platform_thread_scratch_acquire(4096, &outer);
+   platform_status nest  = platform_thread_scratch_acquire(4096, &inner);
+   platform_memory_fault_disable();
+   platform_memory_fault_config_set(&saved);
+
+   ASSERT_TRUE(STATUS_IS_EQ(grow, STATUS_NO_MEMORY));
+   ASSERT_NULL(larger);
+   ASSERT_TRUE(SUCCESS(reuse));
+   ASSERT_TRUE(outer == small);
+   ASSERT_TRUE(STATUS_IS_EQ(nest, STATUS_NO_MEMORY));
+   ASSERT_NULL(inner);
+   platform_thread_scratch_release(outer);
+}
+#endif
+
+static void *
+scratch_worker(void *arg)
+{
+   void *scratch;
+   if (platform_register_thread() != 0
+       || !SUCCESS(platform_thread_scratch_acquire(4096, &scratch)))
+   {
+      return NULL;
+   }
+   memset(scratch, 0x5a, 4096);
+   platform_thread_scratch_release(scratch);
+   // Exercise the thread-exit destructor with an idle buffer.
+   return arg;
+}
+
+CTEST2(platform_threads, scratch_is_private_and_cleaned_up_on_thread_exit)
+{
+   void *outer;
+   ASSERT_TRUE(SUCCESS(platform_thread_scratch_acquire(4096, &outer)));
+   memset(outer, 0xa5, 4096);
+   for (int i = 0; i < 4; i++) {
+      pthread_t thread;
+      ASSERT_EQUAL(0, pthread_create(&thread, NULL, scratch_worker, data));
+      void *result;
+      ASSERT_EQUAL(0, pthread_join(thread, &result));
+      ASSERT_TRUE(result == data);
+      ASSERT_EQUAL(1, platform_num_threads());
+      ASSERT_EQUAL(0xa5, ((uint8 *)outer)[0]);
+   }
+   platform_thread_scratch_release(outer);
+}
+
+CTEST2(platform_threads, scratch_is_private_after_fork)
+{
+   (void)data;
+   void *outer;
+   ASSERT_TRUE(SUCCESS(platform_thread_scratch_acquire(4096, &outer)));
+   memset(outer, 0xa5, 4096);
+
+   pid_t pid = fork();
+   ASSERT_TRUE(pid >= 0);
+   if (pid == 0) {
+      void *scratch;
+      if (SUCCESS(platform_thread_scratch_acquire(4096, &scratch))) {
+         _exit(CHILD_BAD_SCRATCH);
+      }
+      child_register_and_check_ids();
+      if (!SUCCESS(platform_thread_scratch_acquire(4096, &scratch))) {
+         _exit(CHILD_BAD_SCRATCH);
+      }
+      memset(scratch, 0x5a, 4096);
+      platform_thread_scratch_release(scratch);
+      platform_deregister_thread();
+      _exit(CHILD_OK);
+   }
+   wait_for_child(pid, 0);
+   ASSERT_EQUAL(1, platform_num_threads());
+   ASSERT_EQUAL(0xa5, ((uint8 *)outer)[0]);
+   platform_thread_scratch_release(outer);
 }
 
 CTEST2(platform_threads, test_forked_child_pid_slots_are_reused)

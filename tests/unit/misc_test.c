@@ -96,11 +96,73 @@ CTEST2(misc, test_histogram_bucket_boundaries)
    histogram_insert(histo, 30);
    histogram_insert(histo, 31);
 
+   ASSERT_EQUAL_U(6, histogram_count(histo));
    ASSERT_EQUAL(1, histo->count[0]);
    ASSERT_EQUAL(2, histo->count[1]);
    ASSERT_EQUAL(2, histo->count[2]);
    ASSERT_EQUAL(1, histo->count[3]);
 
+   histogram_destroy(PROCESS_PRIVATE_HEAP_ID, histo);
+}
+
+CTEST2(misc, test_histogram_report_from_buckets)
+{
+   const int64 limits[] = {0, 10};
+   histogram  *report   = histogram_create(PROCESS_PRIVATE_HEAP_ID, 3, limits);
+   histogram  *stripe   = histogram_create(PROCESS_PRIVATE_HEAP_ID, 3, limits);
+   ASSERT_NOT_NULL(report);
+   ASSERT_NOT_NULL(stripe);
+
+   histogram_insert(stripe, -2);
+   histogram_insert(stripe, 2);
+   histogram_merge_in(report, stripe);
+   histogram_reset(stripe);
+   ASSERT_EQUAL_U(0, histogram_count(stripe));
+
+   // A writer has updated the sum and extrema but has not published a bucket.
+   stripe->min = stripe->max = stripe->total = 99;
+   histogram_merge_in(report, stripe);
+   ASSERT_EQUAL(0, report->total);
+   ASSERT_EQUAL(2, report->max);
+
+   histogram_reset(stripe);
+   histogram_insert(stripe, 9);
+   histogram_insert(stripe, 11);
+   histogram_merge_in(report, stripe);
+   ASSERT_EQUAL_U(4, histogram_count(report));
+   ASSERT_EQUAL_U(1, report->count[0]);
+   ASSERT_EQUAL_U(2, report->count[1]);
+   ASSERT_EQUAL_U(1, report->count[2]);
+
+   platform_stream_handle stream;
+   ASSERT_TRUE(SUCCESS(platform_open_log_stream(&stream)));
+   platform_log_handle *handle = platform_log_stream_to_log_handle(&stream);
+   histogram_print(report, "merged", handle);
+   const char *output = platform_log_stream_to_string(&stream);
+   ASSERT_NOT_NULL(output);
+   const char expected[] = "merged\nmin: -2\nmax: 11\nmean: 5\ncount: 4\n";
+   ASSERT_STREQN(expected, output, strlen(expected));
+   platform_close_log_stream(&stream, data->log_output);
+   histogram_destroy(PROCESS_PRIVATE_HEAP_ID, stripe);
+   histogram_destroy(PROCESS_PRIVATE_HEAP_ID, report);
+}
+
+CTEST2(misc, test_histogram_only_overflow_bucket)
+{
+   histogram *histo = histogram_create(PROCESS_PRIVATE_HEAP_ID, 1, NULL);
+   ASSERT_NOT_NULL(histo);
+   platform_stream_handle stream;
+   ASSERT_TRUE(SUCCESS(platform_open_log_stream(&stream)));
+   platform_log_handle *handle = platform_log_stream_to_log_handle(&stream);
+   histogram_print(histo, "empty", handle);
+   histogram_insert(histo, 0);
+   histogram_print(histo, "single", handle);
+   const char *output = platform_log_stream_to_string(&stream);
+   ASSERT_NOT_NULL(output);
+   const char expected[] = "single\nmin: 0\nmax: 0\nmean: 0\ncount: 1\n";
+   ASSERT_STREQN(expected, output, strlen(expected));
+   ASSERT_NOT_NULL(strstr(output, "  all\n"));
+   platform_close_log_stream(&stream, data->log_output);
    histogram_destroy(PROCESS_PRIVATE_HEAP_ID, histo);
 }
 
