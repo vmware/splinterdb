@@ -21,22 +21,45 @@
  *-----------------------------------------------------------------------------
  */
 
+/* Stripe count controls reader contention, not the number of participants.
+ * It is fixed for a lock's lifetime; builds may tune it for the hardware. */
+#ifndef BATCH_RWLOCK_READER_STRIPES
+#   define BATCH_RWLOCK_READER_STRIPES 32
+#endif
+
+#define BATCH_RWLOCK_LOCKS_PER_BATCH (PLATFORM_CACHELINE_SIZE / 2)
+
+_Static_assert(BATCH_RWLOCK_READER_STRIPES > 0,
+               "batch locks need at least one reader stripe");
+
 // Distributed Batch RW Lock
 typedef struct {
    volatile uint8 lock;
    volatile uint8 claim;
 } batch_claimlock;
 
-typedef struct {
-   batch_claimlock write_lock[PLATFORM_CACHELINE_SIZE / 2];
-   // Each thread writes its own cache line. Half-line rows make adjacent
-   // threads invalidate one another even when all callers only hold reads.
-   volatile uint8 read_counter[MAX_THREADS][PLATFORM_CACHELINE_SIZE];
-} PLATFORM_CACHELINE_ALIGNED batch_rwlock;
+typedef struct batch_rwlock batch_rwlock;
 
-_Static_assert(sizeof(batch_rwlock)
-                  == PLATFORM_CACHELINE_SIZE * (MAX_THREADS + 1),
-               "Missized batch_rwlock\n");
+struct batch_rwlock {
+   batch_claimlock write_lock[BATCH_RWLOCK_LOCKS_PER_BATCH];
+   /* Each stripe starts on its own cache line. Threads sharing a stripe
+    * contribute to an aggregate count; no row belongs to one thread. */
+   volatile uint32 read_counter[BATCH_RWLOCK_READER_STRIPES]
+                               [BATCH_RWLOCK_LOCKS_PER_BATCH];
+#if SPLINTER_DEBUG
+   /* Configure only while the lock is quiescent. Used to force the reader
+    * increment versus writer admission race in deterministic tests. */
+   void (*after_read_increment)(batch_rwlock *, uint64 lock_idx, void *);
+   void *after_read_increment_arg;
+#endif
+} PLATFORM_CACHELINE_ALIGNED;
+
+_Static_assert(sizeof(((batch_rwlock *)0)->read_counter[0])
+                     % PLATFORM_CACHELINE_SIZE
+                  == 0,
+               "reader stripes must not share cache lines");
+_Static_assert(offsetof(batch_rwlock, read_counter) == PLATFORM_CACHELINE_SIZE,
+               "reader stripes must start on a cache-line boundary");
 
 
 /*
@@ -48,6 +71,10 @@ _Static_assert(sizeof(batch_rwlock)
  *
  * Note that try_claim() may fail, in which case the state of the lock
  * is unchanged, i.e. the caller still holds a read lock.
+ *
+ * A successful claim removes that read reference. The claim may transfer to
+ * another thread, which can lock it and then unclaim or fully unlock it.
+ * Unclaim creates a new read reference in the receiving thread's stripe.
  */
 
 
@@ -57,7 +84,8 @@ batch_rwlock_init(batch_rwlock *lock);
 void
 batch_rwlock_deinit(batch_rwlock *lock);
 
-/* no lock -> shared lock */
+/* no lock -> shared lock. A live shared reference must be released on the
+ * same thread (and hence stripe) that acquired it. */
 MIGHT_WAIT void
 batch_rwlock_get(batch_rwlock *lock, uint64 lock_idx);
 

@@ -27,7 +27,7 @@ typedef struct cache_page {
 typedef struct page_handle {
    cache_page *page;
    /* Stripe receipt, independent of the thread that later owns the handle. */
-   threadid read_ref_tid;
+   uint32 read_ref_stripe;
 } page_handle;
 
 static inline bool32
@@ -85,12 +85,9 @@ typedef struct cache_stats {
  */
 #define MAX_PAGES_PER_EXTENT 32lu
 
-/*
- * The Maximum ref count on a single page that a thread is allowed to
- * have. The sum of all threads' ref counts is MAX_THREADS times this.
- * See cache_get_read_ref() below.
- */
-#define MAX_READ_REFCOUNT UINT16_MAX
+/* Maximum references per stripe. Reserve the high bit so the first
+ * overflowing atomic increment leaves the stripe visibly occupied. */
+#define MAX_READ_REFCOUNT INT32_MAX
 
 // This is probably necessary:
 _Static_assert(IS_POWER_OF_2(MAX_PAGES_PER_EXTENT),
@@ -241,7 +238,7 @@ typedef void (*page_addr_fn)(cache *cc, uint64 addr);
 typedef void (*validate_page_fn)(cache *cc, page_handle *page, uint64 addr);
 typedef void (*io_stats_fn)(cache *cc, uint64 *read_bytes, uint64 *write_bytes);
 typedef uint32 (*count_dirty_fn)(cache *cc);
-typedef uint16 (*page_get_read_ref_fn)(cache *cc, page_handle *page);
+typedef uint64 (*page_get_read_ref_fn)(cache *cc, page_handle *page);
 typedef bool32 (*cache_present_fn)(cache *cc, page_handle *page);
 typedef void (*enable_sync_get_fn)(cache *cc, bool32 enabled);
 typedef platform_status (*cache_range_is_readable_fn)(cache  *cc,
@@ -976,10 +973,11 @@ cache_count_dirty(cache *cc)
  * cache_get_read_ref
  *
  * Testing facility.
- * Returns the number of threads with references to page.
+ * Returns the sum of the page's reader stripes in a 64-bit value.
+ * This is a concurrent diagnostic snapshot, not an ownership check.
  *-----------------------------------------------------------------------------
  */
-static inline uint32
+static inline uint64
 cache_get_read_ref(cache *cc, page_handle *page)
 {
    return cc->ops->page_get_read_ref(cc, page);

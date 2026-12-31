@@ -554,6 +554,7 @@ $(BINDIR)/$(UNITDIR)/rc_allocator_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ) $(PLA
                                         $(OBJDIR)/$(SRCDIR)/rc_allocator_disk.o
 
 $(BINDIR)/$(UNITDIR)/platform_threads_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ)
+$(BINDIR)/$(UNITDIR)/batch_rwlock_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ) $(OBJDIR)/$(SRCDIR)/batch_rwlock.o
 
 $(BINDIR)/$(UNITDIR)/util_test: $(UTIL_SYS)            \
                                 $(COMMON_UNIT_TESTOBJ)

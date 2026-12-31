@@ -15,8 +15,8 @@
 #include "cache.h"
 #include "pcq.h"
 
-// Per thread max async inflight. This is limited by clockcache
-#define TEST_MAX_ASYNC_INFLIGHT MAX_READ_REFCOUNT
+// Bound the per-thread context allocation independently of cache counter width.
+#define TEST_MAX_ASYNC_INFLIGHT UINT16_MAX
 
 // A single async context
 typedef struct {

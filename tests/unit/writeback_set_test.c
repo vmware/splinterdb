@@ -989,8 +989,10 @@ page_handoff_receive(void *arg)
       cache_unget(cc, handoff->page);
       return;
    }
-   platform_assert(second.read_ref_tid == handoff->receiver_tid);
-   platform_assert(handoff->page->read_ref_tid == handoff->source_tid);
+   platform_assert(second.read_ref_stripe
+                   == handoff->receiver_tid % CC_RC_WIDTH);
+   platform_assert(handoff->page->read_ref_stripe
+                   == handoff->source_tid % CC_RC_WIDTH);
    cache_unget(cc, &second);
    platform_assert(cache_try_claim(cc, handoff->page));
    cache_lock(cc, handoff->page);
@@ -1077,14 +1079,14 @@ CTEST2(writeback_set, test_page_handle_outlives_acquiring_thread)
    ASSERT_TRUE(SUCCESS(platform_thread_join(&source)));
    ASSERT_TRUE(SUCCESS(handoff.rc));
    ASSERT_NOT_EQUAL(platform_get_tid() % CC_RC_WIDTH,
-                    handoff.page.read_ref_tid % CC_RC_WIDTH);
+                    handoff.page.read_ref_stripe);
    /* A new thread can reuse the registration while the old reference exists. */
    exited_handoff reused = {.cc = cc, .addr = addr};
    ASSERT_TRUE(SUCCESS(platform_thread_create(
       &source, FALSE, page_handoff_acquire_and_exit, &reused, data->hid)));
    ASSERT_TRUE(SUCCESS(platform_thread_join(&source)));
    ASSERT_TRUE(SUCCESS(reused.rc));
-   ASSERT_EQUAL(handoff.page.read_ref_tid, reused.page.read_ref_tid);
+   ASSERT_EQUAL(handoff.page.read_ref_stripe, reused.page.read_ref_stripe);
    ASSERT_EQUAL(2, cache_get_read_ref(cc, &handoff.page));
    cache_unget(cc, &reused.page);
    ASSERT_TRUE(cache_try_claim(cc, &handoff.page));
@@ -1442,3 +1444,103 @@ CTEST2(writeback_set, test_extent_page_removed)
    test_neighbor_race(data, FALSE, 2, NEIGHBOR_REMOVED);
 }
 #endif
+
+/* More live references than the former uint16 stripe could represent. Every
+ * acquisition has its own receipt so this also checks balanced release. */
+CTEST2(writeback_set, test_read_stripe_exceeds_uint16)
+{
+   cache       *cc    = (cache *)&data->cc;
+   uint64       addr  = alloc_and_dirty_extent(&data->cc, &data->al);
+   uint64       count = (uint64)UINT16_MAX + 2;
+   page_handle *pages = TYPED_ARRAY_ZALLOC(data->hid, pages, count);
+   ASSERT_NOT_NULL(pages);
+   for (uint64 i = 0; i < count; i++) {
+      ASSERT_TRUE(
+         SUCCESS(cache_get(cc, addr, TRUE, PAGE_TYPE_MISC, &pages[i])));
+   }
+   ASSERT_EQUAL_U(count, cache_get_read_ref(cc, &pages[0]));
+   for (uint64 i = 1; i < count; i++) {
+      cache_unget(cc, &pages[i]);
+   }
+   ASSERT_EQUAL_U(1, cache_get_read_ref(cc, &pages[0]));
+   cache_unget(cc, &pages[0]);
+   platform_free(data->hid, pages);
+   cache_assert_free(cc);
+}
+
+/* Pins are shared independently of reader stripes and must not wrap at 256. */
+CTEST2(writeback_set, test_pin_count_exceeds_uint8)
+{
+   cache      *cc   = (cache *)&data->cc;
+   uint64      addr = alloc_and_dirty_extent(&data->cc, &data->al);
+   page_handle page;
+   ASSERT_TRUE(SUCCESS(cache_get(cc, addr, TRUE, PAGE_TYPE_MISC, &page)));
+   ASSERT_TRUE(cache_try_claim(cc, &page));
+   cache_lock(cc, &page);
+   uint64 entry = (clockcache_entry *)page.page - data->cc.entry;
+   uint64 rc_number =
+      entry % data->cc.cfg->cacheline_capacity * PLATFORM_CACHELINE_SIZE
+      + entry / data->cc.cfg->cacheline_capacity;
+   uint64 count = (uint64)UINT8_MAX + 2;
+   for (uint64 i = 0; i < count; i++) {
+      cache_pin(cc, &page);
+   }
+   ASSERT_EQUAL_U(
+      count, __atomic_load_n(&data->cc.pincount[rc_number], __ATOMIC_SEQ_CST));
+   for (uint64 i = 1; i < count; i++) {
+      cache_unpin(cc, &page);
+   }
+   ASSERT_EQUAL_U(
+      1, __atomic_load_n(&data->cc.pincount[rc_number], __ATOMIC_SEQ_CST));
+   cache_unpin(cc, &page);
+   ASSERT_EQUAL_U(
+      0, __atomic_load_n(&data->cc.pincount[rc_number], __ATOMIC_SEQ_CST));
+
+   // Also exercise the last valid pin without allocating billions of handles.
+   volatile uint32 *pins = &data->cc.pincount[rc_number];
+   __atomic_store_n(pins, INT32_MAX - 1, __ATOMIC_SEQ_CST);
+   cache_pin(cc, &page);
+   ASSERT_EQUAL_U(INT32_MAX, __atomic_load_n(pins, __ATOMIC_SEQ_CST));
+   cache_unpin(cc, &page);
+   ASSERT_EQUAL_U(INT32_MAX - 1, __atomic_load_n(pins, __ATOMIC_SEQ_CST));
+   __atomic_store_n(pins, 0, __ATOMIC_SEQ_CST);
+   cache_unlock(cc, &page);
+   cache_unclaim(cc, &page);
+   cache_unget(cc, &page);
+   cache_assert_free(cc);
+}
+
+/* Seed the stripes so one more get reaches the last valid count. Restore
+ * the original reference before releasing the page. */
+CTEST2(writeback_set, test_read_ref_total_exceeds_uint32)
+{
+   cache      *cc   = (cache *)&data->cc;
+   uint64      addr = alloc_and_dirty_extent(&data->cc, &data->al);
+   page_handle page;
+   ASSERT_TRUE(SUCCESS(cache_get(cc, addr, TRUE, PAGE_TYPE_MISC, &page)));
+   uint64 entry = (clockcache_entry *)page.page - data->cc.entry;
+   uint64 rc_number =
+      entry % data->cc.cfg->cacheline_capacity * PLATFORM_CACHELINE_SIZE
+      + entry / data->cc.cfg->cacheline_capacity;
+   uint64 expected = (uint64)MAX_READ_REFCOUNT * CC_RC_WIDTH;
+   for (uint32 stripe = 0; stripe < CC_RC_WIDTH; stripe++) {
+      __atomic_store_n(
+         &data->cc.refcount[stripe * data->cc.cfg->page_capacity + rc_number],
+         MAX_READ_REFCOUNT - (stripe == page.read_ref_stripe),
+         __ATOMIC_SEQ_CST);
+   }
+   ASSERT_EQUAL_U(expected - 1, cache_get_read_ref(cc, &page));
+   page_handle last;
+   ASSERT_TRUE(SUCCESS(cache_get(cc, addr, TRUE, PAGE_TYPE_MISC, &last)));
+   ASSERT_EQUAL_U(expected, cache_get_read_ref(cc, &page));
+   cache_unget(cc, &last);
+   ASSERT_EQUAL_U(expected - 1, cache_get_read_ref(cc, &page));
+   for (uint32 stripe = 0; stripe < CC_RC_WIDTH; stripe++) {
+      __atomic_store_n(
+         &data->cc.refcount[stripe * data->cc.cfg->page_capacity + rc_number],
+         stripe == page.read_ref_stripe,
+         __ATOMIC_SEQ_CST);
+   }
+   cache_unget(cc, &page);
+   cache_assert_free(cc);
+}

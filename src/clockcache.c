@@ -17,6 +17,10 @@
 #include "allocator.h"
 #include "platform_io.h"
 
+#ifdef RECORD_ACQUISITION_STACKS
+#   include "platform_backtrace.h"
+#endif
+
 #include "poison.h"
 
 /*
@@ -328,6 +332,9 @@ clockcache_dirty_complete_writeback(clockcache *cc, uint32 entry_number)
 }
 
 #ifdef RECORD_ACQUISITION_STACKS
+static inline uint64
+clockcache_total_refs(clockcache *cc, uint32 entry_number);
+
 static void
 clockcache_record_backtrace(clockcache *cc, uint32 entry_number)
 {
@@ -343,13 +350,10 @@ clockcache_record_backtrace(clockcache *cc, uint32 entry_number)
 
    myEntry->history[myhistindex].status =
       __atomic_load_n(&myEntry->status, __ATOMIC_SEQ_CST);
-   myEntry->history[myhistindex].refcount = 0;
-   for (threadid i = 0; i < MAX_THREADS; i++) {
-      myEntry->history[myhistindex].refcount += __atomic_load_n(
-         &cc->refcount[i * cc->cfg->page_capacity + entry_number],
-         __ATOMIC_SEQ_CST);
-   }
-   backtrace(myEntry->history[myhistindex].backtrace, NUM_HISTORY_RECORDS);
+   myEntry->history[myhistindex].refcount =
+      clockcache_total_refs(cc, entry_number);
+   platform_backtrace(myEntry->history[myhistindex].backtrace,
+                      NUM_HISTORY_RECORDS);
 }
 #else
 #   define clockcache_record_backtrace(a, b)
@@ -568,7 +572,7 @@ clockcache_get_ref_internal(clockcache *cc, uint32 entry_number)
           + entry_number / cc->cfg->cacheline_capacity;
 }
 
-static inline uint16
+static inline uint32
 clockcache_get_ref_by_number(clockcache *cc,
                              uint64      rc_number,
                              uint64      counter_no)
@@ -580,11 +584,23 @@ clockcache_get_ref_by_number(clockcache *cc,
       __ATOMIC_SEQ_CST);
 }
 
-static inline uint16
+static inline uint32
 clockcache_get_ref(clockcache *cc, uint32 entry_number, uint64 counter_no)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
    return clockcache_get_ref_by_number(cc, rc_number, counter_no);
+}
+
+/* Diagnostic snapshot only. Each stripe can change during the scan. */
+static inline uint64
+clockcache_total_refs(clockcache *cc, uint32 entry_number)
+{
+   uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
+   uint64 total     = 0;
+   for (uint64 stripe = 0; stripe < CC_RC_WIDTH; stripe++) {
+      total += clockcache_get_ref_by_number(cc, rc_number, stripe);
+   }
+   return total;
 }
 
 static inline void
@@ -596,10 +612,12 @@ clockcache_inc_ref_by_number(clockcache *cc,
    counter_no %= CC_RC_WIDTH;
    debug_assert(rc_number < cc->cfg->page_capacity);
 
-   uint16 refcount = __sync_fetch_and_add(
-      &cc->refcount[counter_no * cc->cfg->page_capacity + rc_number], 1);
-   platform_assert(refcount != MAX_READ_REFCOUNT,
-                   "Read refcount overflow for entry %u, counter %lu\n",
+   uint32 count = __atomic_add_fetch(
+      &cc->refcount[counter_no * cc->cfg->page_capacity + rc_number],
+      1,
+      __ATOMIC_SEQ_CST);
+   platform_assert(count <= MAX_READ_REFCOUNT,
+                   "Read refcount overflow for entry %u, stripe %lu\n",
                    entry_number,
                    counter_no);
 }
@@ -626,10 +644,10 @@ clockcache_dec_ref_by_number(clockcache *cc,
                 rc_number,
                 cc->cfg->page_capacity);
 
-   uint16 refcount = __sync_fetch_and_sub(
+   uint32 refcount = __sync_fetch_and_sub(
       &cc->refcount[counter_no * cc->cfg->page_capacity + rc_number], 1);
    platform_assert((refcount != 0),
-                   "Invalid refcount, %u, after decrement."
+                   "Invalid refcount, %u, before decrement."
                    " input counter_no=%lu, rc_number=%lu, counter_no=%lu\n",
                    refcount,
                    input_counter_no,
@@ -644,14 +662,14 @@ clockcache_dec_ref(clockcache *cc, uint32 entry_number, threadid counter_no)
    clockcache_dec_ref_by_number(cc, entry_number, rc_number, counter_no);
 }
 
-static inline uint8
+static inline uint32
 clockcache_get_pin_by_number(clockcache *cc, uint64 rc_number)
 {
    debug_assert(rc_number < cc->cfg->page_capacity);
    return __atomic_load_n(&cc->pincount[rc_number], __ATOMIC_SEQ_CST);
 }
 
-static inline uint8
+static inline uint32
 clockcache_get_pin(clockcache *cc, uint32 entry_number)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
@@ -663,9 +681,10 @@ clockcache_inc_pin(clockcache *cc, uint32 entry_number)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
    debug_assert(rc_number < cc->cfg->page_capacity);
-   debug_only uint8 refcount =
-      __sync_fetch_and_add(&cc->pincount[rc_number], 1);
-   debug_assert(refcount != UINT8_MAX);
+   uint32 count =
+      __atomic_add_fetch(&cc->pincount[rc_number], 1, __ATOMIC_SEQ_CST);
+   platform_assert(
+      count <= INT32_MAX, "Pin count overflow for entry %u\n", entry_number);
 }
 
 static inline void
@@ -673,9 +692,8 @@ clockcache_dec_pin(clockcache *cc, uint32 entry_number)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
    debug_assert(rc_number < cc->cfg->page_capacity);
-   debug_only uint8 refcount =
-      __sync_fetch_and_sub(&cc->pincount[rc_number], 1);
-   debug_assert(refcount != 0);
+   uint32 refcount = __sync_fetch_and_sub(&cc->pincount[rc_number], 1);
+   platform_assert(refcount != 0);
 }
 
 static inline void
@@ -693,7 +711,7 @@ clockcache_assert_no_refs(clockcache *cc)
 {
    threadid        i;
    volatile uint32 j;
-   for (i = 0; i < MAX_THREADS; i++) {
+   for (i = 0; i < CC_RC_WIDTH; i++) {
       for (j = 0; j < cc->cfg->page_capacity; j++) {
          if (clockcache_get_ref(cc, j, i) != 0) {
             clockcache_get_ref(cc, j, i);
@@ -708,7 +726,7 @@ clockcache_assert_no_refs_and_pins(clockcache *cc)
 {
    threadid i;
    uint32   j;
-   for (i = 0; i < MAX_THREADS; i++) {
+   for (i = 0; i < CC_RC_WIDTH; i++) {
       for (j = 0; j < cc->cfg->page_capacity; j++) {
          platform_assert(clockcache_get_ref(cc, j, i) == 0);
       }
@@ -2107,8 +2125,8 @@ clockcache_alloc(clockcache *cc, uint64 addr, page_type type, page_handle *page)
                   "alloc: entry %u addr %lu\n",
                   entry_no,
                   clockcache_entry_addr(entry));
-   page->page         = &entry->page;
-   page->read_ref_tid = platform_get_tid();
+   page->page            = &entry->page;
+   page->read_ref_stripe = platform_get_tid() % CC_RC_WIDTH;
    return page;
 }
 
@@ -2563,8 +2581,8 @@ clockcache_get(clockcache  *cc,
       retry = clockcache_get_internal(cc, addr, blocking, type, &handle, &rc);
       if (!retry) {
          if (SUCCESS(rc)) {
-            page->page         = handle;
-            page->read_ref_tid = platform_get_tid();
+            page->page            = handle;
+            page->read_ref_stripe = platform_get_tid() % CC_RC_WIDTH;
          }
          return rc;
       }
@@ -2587,6 +2605,8 @@ DEFINE_ASYNC_STATE(clockcache_get_async_state, 3,
    param, clockcache *, cc,
    param, uint64, addr,
    param, page_type, type,
+   // Use the page-type padding for the acquisition stripe receipt.
+   local, uint32, ref_stripe,
    param, async_callback_fn, callback,
    param, void *, callback_arg,
    local, cache_page *, __async_result,
@@ -2616,7 +2636,8 @@ clockcache_get_in_cache_async(clockcache_get_async_state *state, uint64 depth)
 {
    async_begin(state, depth);
 
-   state->tid = platform_get_tid();
+   state->tid        = platform_get_tid();
+   state->ref_stripe = state->tid % CC_RC_WIDTH;
 
    // We don't bother yielding for writers because they are expected to be
    // fast.  We do yield (below) if someone else is loading the page.
@@ -2634,7 +2655,7 @@ clockcache_get_in_cache_async(clockcache_get_async_state *state, uint64 depth)
    state->entry = clockcache_get_entry(state->cc, state->entry_number);
    if (clockcache_entry_addr(state->entry) != state->addr) {
       // this also means we raced with eviction and really lost
-      clockcache_dec_ref(state->cc, state->entry_number, state->tid);
+      clockcache_dec_ref(state->cc, state->entry_number, state->ref_stripe);
       state->succeeded = FALSE;
       async_return(state);
    }
@@ -2657,14 +2678,14 @@ clockcache_get_in_cache_async(clockcache_get_async_state *state, uint64 depth)
       // and then wake waiters for its replacement. A wakeup does not imply
       // that our load finished. Drop the reference and retry the full lookup
       // to recheck both the address and CC_LOADING.
-      clockcache_dec_ref(state->cc, state->entry_number, state->tid);
+      clockcache_dec_ref(state->cc, state->entry_number, state->ref_stripe);
       state->succeeded = FALSE;
       async_return(state);
    }
 
    if (!SUCCESS(state->entry->read_status)) {
       state->result_status = state->entry->read_status;
-      clockcache_dec_ref(state->cc, state->entry_number, state->tid);
+      clockcache_dec_ref(state->cc, state->entry_number, state->ref_stripe);
       state->succeeded = TRUE;
       async_return(state);
    }
@@ -2678,7 +2699,7 @@ clockcache_get_in_cache_async(clockcache_get_async_state *state, uint64 depth)
       "get (cached): entry %u addr %lu rc %u\n",
       state->entry_number,
       state->addr,
-      clockcache_get_ref(state->cc, state->entry_number, state->tid));
+      clockcache_get_ref(state->cc, state->entry_number, state->ref_stripe));
    state->__async_result = &state->entry->page;
    state->succeeded      = TRUE;
    async_return(state);
@@ -2742,7 +2763,7 @@ clockcache_get_from_disk_async(clockcache_get_async_state *state, uint64 depth)
    if (!SUCCESS(rc)) {
       clockcache_finish_load(state->cc, state->addr, state->entry_number, rc);
       state->result_status = rc;
-      clockcache_dec_ref(state->cc, state->entry_number, state->tid);
+      clockcache_dec_ref(state->cc, state->entry_number, state->ref_stripe);
       state->succeeded = TRUE;
       async_return(state);
    }
@@ -2753,7 +2774,7 @@ clockcache_get_from_disk_async(clockcache_get_async_state *state, uint64 depth)
       io_async_state_deinit(state->work.iostate);
       clockcache_finish_load(state->cc, state->addr, state->entry_number, rc);
       state->result_status = rc;
-      clockcache_dec_ref(state->cc, state->entry_number, state->tid);
+      clockcache_dec_ref(state->cc, state->entry_number, state->ref_stripe);
       state->succeeded = TRUE;
       async_return(state);
    }
@@ -2780,7 +2801,7 @@ clockcache_get_from_disk_async(clockcache_get_async_state *state, uint64 depth)
    io_async_state_deinit(state->work.iostate);
    if (!SUCCESS(rc)) {
       state->result_status = rc;
-      clockcache_dec_ref(state->cc, state->entry_number, state->tid);
+      clockcache_dec_ref(state->cc, state->entry_number, state->ref_stripe);
       state->succeeded = TRUE;
       async_return(state);
    }
@@ -2803,7 +2824,8 @@ clockcache_get_internal_async(clockcache_get_async_state *state, uint64 depth)
 {
    async_begin(state, depth);
 
-   state->tid = platform_get_tid();
+   state->tid        = platform_get_tid();
+   state->ref_stripe = state->tid % CC_RC_WIDTH;
    clockcache_assert_page_type_valid(state->addr, state->type);
 
    uint32 entry_number;
@@ -2842,8 +2864,8 @@ clockcache_get_async(clockcache_get_async_state *state)
 void
 clockcache_unget(clockcache *cc, page_handle *page)
 {
-   uint32         entry_number = clockcache_page_to_entry_number(cc, page);
-   const threadid tid          = page->read_ref_tid;
+   uint32       entry_number = clockcache_page_to_entry_number(cc, page);
+   const uint32 stripe       = page->read_ref_stripe;
 
    clockcache_record_backtrace(cc, entry_number);
 
@@ -2857,8 +2879,8 @@ clockcache_unget(clockcache *cc, page_handle *page)
                   "unget: entry %u addr %lu rc %u\n",
                   entry_number,
                   page_handle_addr(page),
-                  clockcache_get_ref(cc, entry_number, tid) - 1);
-   clockcache_dec_ref(cc, entry_number, tid);
+                  clockcache_get_ref(cc, entry_number, stripe) - 1);
+   clockcache_dec_ref(cc, entry_number, stripe);
 }
 
 
@@ -2930,7 +2952,7 @@ clockcache_lock(clockcache *cc, page_handle *page)
                   "lock: entry %u addr %lu\n",
                   entry_number,
                   page_handle_addr(page));
-   clockcache_get_write(cc, entry_number, page->read_ref_tid);
+   clockcache_get_write(cc, entry_number, page->read_ref_stripe);
    // A write lock marks the page dirty (and stamps its dirty generation). The
    // CC_WRITEBACK exclusion in clockcache_get_write guarantees this cannot race
    // a writeback completion.
@@ -3822,10 +3844,9 @@ clockcache_prefetch_page(clockcache *cc, uint64 addr, page_type type)
 void
 clockcache_print(platform_log_handle *log_handle, clockcache *cc)
 {
-   uint64   i;
-   uint32   status;
-   uint16   refcount;
-   threadid thr_i;
+   uint64 i;
+   uint32 status;
+   uint64 refcount;
 
    platform_log(log_handle,
                 "************************** CACHE CONTENTS "
@@ -3842,11 +3863,8 @@ clockcache_print(platform_log_handle *log_handle, clockcache *cc)
                       i + 63);
       }
       status   = clockcache_get_status(cc, i);
-      refcount = 0;
-      for (thr_i = 0; thr_i < CC_RC_WIDTH; thr_i++) {
-         refcount += clockcache_get_ref(cc, i, thr_i);
-      }
-      platform_log(log_handle, "0x%02x-%u ", status, refcount);
+      refcount = clockcache_total_refs(cc, i);
+      platform_log(log_handle, "0x%02x-%lu ", status, refcount);
    }
 
    platform_log(log_handle, "\n\n");
@@ -3869,10 +3887,10 @@ clockcache_assert_ungot(clockcache *cc, uint64 addr)
 
    if (entry_number != CC_UNMAPPED_ENTRY) {
       for (threadid tid = 0; tid < CC_RC_WIDTH; tid++) {
-         debug_only uint16 ref_count =
+         debug_only uint32 ref_count =
             clockcache_get_ref(cc, entry_number, tid);
          debug_assert(ref_count == 0,
-                      "Entry %u addr %lu has ref count %u for thread %lu",
+                      "Entry %u addr %lu has ref count %u for stripe %lu",
                       entry_number,
                       addr,
                       ref_count,
@@ -4053,17 +4071,12 @@ clockcache_in_use(clockcache *cc, uint64 addr)
    return clockcache_test_flag(cc, entry_no, CC_WRITELOCKED);
 }
 
-uint16
+uint64
 clockcache_get_read_ref(clockcache *cc, page_handle *page)
 {
    uint32 entry_no = clockcache_page_to_entry_number(cc, page);
    platform_assert(entry_no != CC_UNMAPPED_ENTRY);
-   uint64 rc_number = clockcache_get_ref_internal(cc, entry_no);
-   uint16 ref_count = 0;
-   for (threadid thr_i = 0; thr_i < CC_RC_WIDTH; thr_i++) {
-      ref_count += clockcache_get_ref_by_number(cc, rc_number, thr_i);
-   }
-   return ref_count;
+   return clockcache_total_refs(cc, entry_no);
 }
 
 bool32
@@ -4248,8 +4261,8 @@ clockcache_get_async_state_result_virtual(void *payload, page_handle *page)
 {
    clockcache_get_async_state *state = (clockcache_get_async_state *)payload;
    if (SUCCESS(state->result_status)) {
-      page->page         = state->__async_result;
-      page->read_ref_tid = state->tid;
+      page->page            = state->__async_result;
+      page->read_ref_stripe = state->ref_stripe;
    }
    return state->result_status;
 }
@@ -4373,7 +4386,7 @@ clockcache_count_dirty_virtual(cache *c)
    return clockcache_count_dirty(cc);
 }
 
-uint16
+uint64
 clockcache_get_read_ref_virtual(cache *c, page_handle *page)
 {
    clockcache *cc = (clockcache *)c;
@@ -4612,9 +4625,9 @@ clockcache_init(clockcache        *cc,   // OUT
       async_wait_queue_init(&cc->entry[i].waiters);
    }
 
-   /* Entry per-thread ref counts */
+   /* Each reader stripe has a counter for every cache entry. */
    size_t refcount_size =
-      cc->cfg->page_capacity * CC_RC_WIDTH * sizeof(cc->refcount[0]);
+      sizeof(cc->refcount[0]) * CC_RC_WIDTH * cc->cfg->page_capacity;
 
    rc = platform_buffer_init(&cc->rc_bh, refcount_size);
    if (!SUCCESS(rc)) {

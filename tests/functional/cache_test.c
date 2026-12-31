@@ -54,11 +54,11 @@ test_rc_allocator_bounded_scan(rc_allocator *al)
                    == AL_FREE);
 }
 
-static uint32
+static uint64
 test_cache_released_read_refs(cache *cc, uint64 addr)
 {
    page_handle page = test_cache_get_page(cc, addr, TRUE, PAGE_TYPE_MISC);
-   uint32      refs = cache_get_read_ref(cc, &page) - 1;
+   uint64      refs = cache_get_read_ref(cc, &page) - 1;
    cache_unget(cc, &page);
    return refs;
 }
@@ -1283,9 +1283,9 @@ test_cache_basic(cache *cc, clockcache_config *cfg, platform_heap_id hid)
          uint64 page_idx = j + i;
          page_arr[i] =
             test_cache_get_page(cc, addr_arr[page_idx], TRUE, PAGE_TYPE_MISC);
-         uint32 refcount = cache_get_read_ref(cc, &page_arr[i]);
+         uint64 refcount = cache_get_read_ref(cc, &page_arr[i]);
          if (refcount != 1) {
-            platform_error_log("Expected one reference, but found %u\n",
+            platform_error_log("Expected one reference, but found %lu\n",
                                refcount);
             rc = STATUS_TEST_FAILED;
             goto exit;
@@ -1293,9 +1293,9 @@ test_cache_basic(cache *cc, clockcache_config *cfg, platform_heap_id hid)
       }
       for (i = 0; i < cfg->page_capacity; i++) {
          cache_unget(cc, &page_arr[i]);
-         uint32 refcount = test_cache_released_read_refs(cc, addr_arr[j + i]);
+         uint64 refcount = test_cache_released_read_refs(cc, addr_arr[j + i]);
          if (refcount != 0) {
-            platform_error_log("Expected zero references, but found %u\n",
+            platform_error_log("Expected zero references, but found %lu\n",
                                refcount);
             rc = STATUS_TEST_FAILED;
             goto exit;
@@ -1329,9 +1329,9 @@ test_cache_basic(cache *cc, clockcache_config *cfg, platform_heap_id hid)
             rc = STATUS_TEST_FAILED;
          }
          cache_lock(cc, &page_arr[i]);
-         uint32 refcount = cache_get_read_ref(cc, &page_arr[i]);
+         uint64 refcount = cache_get_read_ref(cc, &page_arr[i]);
          if (refcount != 1) {
-            platform_error_log("Expected one reference, but found %u\n",
+            platform_error_log("Expected one reference, but found %lu\n",
                                refcount);
             rc = STATUS_TEST_FAILED;
          }
@@ -1340,9 +1340,9 @@ test_cache_basic(cache *cc, clockcache_config *cfg, platform_heap_id hid)
          cache_unlock(cc, &page_arr[i]);
          cache_unclaim(cc, &page_arr[i]);
          cache_unget(cc, &page_arr[i]);
-         uint32 refcount = test_cache_released_read_refs(cc, addr_arr[j + i]);
+         uint64 refcount = test_cache_released_read_refs(cc, addr_arr[j + i]);
          if (refcount != 0) {
-            platform_error_log("Expected zero references, but found %u\n",
+            platform_error_log("Expected zero references, but found %lu\n",
                                refcount);
             rc = STATUS_TEST_FAILED;
          }
@@ -1375,9 +1375,9 @@ test_cache_basic(cache *cc, clockcache_config *cfg, platform_heap_id hid)
             rc = STATUS_TEST_FAILED;
          }
          cache_lock(cc, &page_arr[i]);
-         uint32 refcount = cache_get_read_ref(cc, &page_arr[i]);
+         uint64 refcount = cache_get_read_ref(cc, &page_arr[i]);
          if (refcount != 1) {
-            platform_error_log("Expected one reference, but found %u\n",
+            platform_error_log("Expected one reference, but found %lu\n",
                                refcount);
             rc = STATUS_TEST_FAILED;
          }
@@ -1386,9 +1386,9 @@ test_cache_basic(cache *cc, clockcache_config *cfg, platform_heap_id hid)
          cache_unlock(cc, &page_arr[i]);
          cache_unclaim(cc, &page_arr[i]);
          cache_unget(cc, &page_arr[i]);
-         uint32 refcount = test_cache_released_read_refs(cc, addr_arr[j + i]);
+         uint64 refcount = test_cache_released_read_refs(cc, addr_arr[j + i]);
          if (refcount != 0) {
-            platform_error_log("Expected zero references, but found %u\n",
+            platform_error_log("Expected zero references, but found %lu\n",
                                refcount);
             rc = STATUS_TEST_FAILED;
          }
@@ -1565,9 +1565,10 @@ cache_test_dirty_flush(cache                 *cc,
          rc = STATUS_TEST_FAILED;
       }
       cache_lock(cc, ph);
-      uint32 refcount = cache_get_read_ref(cc, ph);
+      uint64 refcount = cache_get_read_ref(cc, ph);
       if (refcount != 1) {
-         platform_error_log("Expected one reference, but found %u\n", refcount);
+         platform_error_log("Expected one reference, but found %lu\n",
+                            refcount);
          rc = STATUS_TEST_FAILED;
          break;
       }
@@ -1576,7 +1577,7 @@ cache_test_dirty_flush(cache                 *cc,
       cache_unget(cc, ph);
       refcount = test_cache_released_read_refs(cc, addr_arr[idx]);
       if (refcount != 0) {
-         platform_error_log("Expected zero references, but found %u\n",
+         platform_error_log("Expected zero references, but found %lu\n",
                             refcount);
          rc = STATUS_TEST_FAILED;
          break;
