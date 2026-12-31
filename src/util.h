@@ -5,6 +5,7 @@
 
 #include "splinterdb/public_util.h"
 #include "platform_heap.h"
+#include "stats.h"
 
 #define bitsizeof(x) (8 * sizeof(x))
 
@@ -415,19 +416,21 @@ array_sum(uint64 len, uint64 *arr)
    return sum;
 }
 
+/* A report accumulates shared counters into a private destination. */
 static inline void
-array_accumulate_add(uint64 len, uint64 *dst, uint64 *src)
+array_accumulate_add(uint64 len, uint64 *dst, const uint64 *src)
 {
    for (uint64 i = 0; i < len; i++) {
-      dst[i] += src[i];
+      dst[i] += stats_load(&src[i]);
    }
 }
 
 static inline void
-array_accumulate_max(uint64 len, uint64 *dst, uint64 *src)
+array_accumulate_max(uint64 len, uint64 *dst, const uint64 *src)
 {
    for (uint64 i = 0; i < len; i++) {
-      dst[i] = MAX(dst[i], src[i]);
+      uint64 value = stats_load(&src[i]);
+      dst[i]       = MAX(dst[i], value);
    }
 }
 
@@ -440,22 +443,25 @@ arrays_fraction(uint64 len, fraction *result, uint64 *num, uint64 *den)
 }
 
 static inline void
-arrays_subtract(uint64 len, uint64 *result, uint64 *a, uint64 *b)
+arrays_subtract_saturating(uint64        len,
+                           uint64       *result,
+                           const uint64 *a,
+                           const uint64 *b)
 {
    for (uint64 i = 0; i < len; i++) {
-      result[i] = a[i] - b[i];
+      result[i] = a[i] >= b[i] ? a[i] - b[i] : 0;
    }
 }
 
 #define STATS_FIELD_ADD(dst, src, field)                                       \
    array_accumulate_add(sizeof(dst->field) / sizeof(uint64),                   \
                         (uint64 *)&dst->field,                                 \
-                        (uint64 *)&src->field)
+                        (const uint64 *)&src->field)
 
 #define STATS_FIELD_MAX(dst, src, field)                                       \
    array_accumulate_max(sizeof(dst->field) / sizeof(uint64),                   \
                         (uint64 *)&dst->field,                                 \
-                        (uint64 *)&src->field)
+                        (const uint64 *)&src->field)
 
 
 /************************************

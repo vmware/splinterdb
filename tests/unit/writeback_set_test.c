@@ -842,7 +842,7 @@ CTEST2(writeback_set, test_prefetch_with_one_free_slot)
                                        data->hid,
                                        platform_get_module_id())));
    cache       *cc    = &clock.super;
-   cache_stats *stats = &clock.stats[platform_get_tid()];
+   cache_stats *stats = &clock.stats[stats_stripe(platform_get_tid())];
    ASSERT_EQUAL_U(1, cfg.batch_capacity);
 
    // Model another caller publishing a hint just before a cleaner claims
@@ -854,7 +854,7 @@ CTEST2(writeback_set, test_prefetch_with_one_free_slot)
    clock.batches[0].busy = TRUE;
    cache_prefetch_page(cc, addr, PAGE_TYPE_MISC);
    ASSERT_TRUE(clock.batches[0].busy);
-   ASSERT_EQUAL_U(0, stats->prefetches_issued[PAGE_TYPE_MISC]);
+   ASSERT_EQUAL_U(0, stats_load(&stats->prefetches_issued[PAGE_TYPE_MISC]));
    clock.batches[0].busy = FALSE;
    __atomic_store_n(hint, UINT32_MAX, __ATOMIC_RELAXED);
 
@@ -875,8 +875,8 @@ CTEST2(writeback_set, test_prefetch_with_one_free_slot)
    // submitted even though the rest of the extent cannot be admitted.
    read_fault_install(data->io);
    cache_prefetch(cc, addr, PAGE_TYPE_MISC);
-   ASSERT_EQUAL_U(1, stats->prefetches_issued[PAGE_TYPE_MISC]);
-   ASSERT_EQUAL_U(1, stats->page_reads[PAGE_TYPE_MISC]);
+   ASSERT_EQUAL_U(1, stats_load(&stats->prefetches_issued[PAGE_TYPE_MISC]));
+   ASSERT_EQUAL_U(1, stats_load(&stats->page_reads[PAGE_TYPE_MISC]));
    read_fault_complete = TRUE;
    read_fault_callback(read_fault_callback_arg);
    data->io->ops = read_saved_ops;
@@ -886,8 +886,9 @@ CTEST2(writeback_set, test_prefetch_with_one_free_slot)
    cache_prefetch(cc, addr, PAGE_TYPE_MISC);
    io_wait_all(data->io);
    ASSERT_EQUAL_U(cfg.pages_per_extent,
-                  stats->prefetches_issued[PAGE_TYPE_MISC]);
-   ASSERT_EQUAL_U(cfg.pages_per_extent, stats->page_reads[PAGE_TYPE_MISC]);
+                  stats_load(&stats->prefetches_issued[PAGE_TYPE_MISC]));
+   ASSERT_EQUAL_U(cfg.pages_per_extent,
+                  stats_load(&stats->page_reads[PAGE_TYPE_MISC]));
    uint64      last = cfg.pages_per_extent - 1;
    page_handle page =
       test_cache_get_page(cc, addr + last * page_size, FALSE, PAGE_TYPE_MISC);
@@ -1011,9 +1012,11 @@ page_handoff_receive(void *arg)
 
 CTEST2(writeback_set, test_page_handle_thread_handoff)
 {
-   cache *cc   = (cache *)&data->cc;
-   uint64 addr = alloc_and_dirty_extent(&data->cc, &data->al);
+   cache *cc                 = (cache *)&data->cc;
+   uint64 addr               = alloc_and_dirty_extent(&data->cc, &data->al);
+   data->cache_cfg.use_stats = TRUE;
    for (unsigned mode = 0; mode < 3; mode++) {
+      cache_reset_stats(cc);
       page_handle                 owned;
       page_get_async_state_buffer state;
       page_handle                *page = &owned;
@@ -1052,6 +1055,18 @@ CTEST2(writeback_set, test_page_handle_thread_handoff)
       ASSERT_TRUE(SUCCESS(handoff.rc));
       ASSERT_NOT_EQUAL(handoff.source_tid % CC_RC_WIDTH,
                        handoff.receiver_tid % CC_RC_WIDTH);
+      // The receiver always gets a second reference. Its hit must survive
+      // thread exit, even when both threads update the same statistics stripe.
+      uint64 source   = stats_stripe(handoff.source_tid);
+      uint64 receiver = stats_stripe(handoff.receiver_tid);
+      for (uint64 i = 0; i < STATS_STRIPES; i++) {
+         const cache_stats *stats = &data->cc.stats[i];
+         uint64             hits = (i == receiver) + (mode == 0 && i == source);
+         uint64             misses = mode == 1 && i == source;
+         ASSERT_EQUAL_U(hits, stats_load(&stats->cache_hits[PAGE_TYPE_MISC]));
+         ASSERT_EQUAL_U(misses,
+                        stats_load(&stats->cache_misses[PAGE_TYPE_MISC]));
+      }
       cache_assert_free(cc);
       ASSERT_TRUE(
          SUCCESS(cache_get(cc, page_addr, TRUE, PAGE_TYPE_MISC, &owned)));

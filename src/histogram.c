@@ -28,13 +28,19 @@ histogram_create(platform_heap_id   heap_id,
    }
    hh->num_buckets   = num_buckets;
    hh->bucket_limits = bucket_limits;
-   hh->total         = 0;
-   hh->min           = INT64_MAX;
-   hh->max           = INT64_MIN;
-   hh->num           = 0;
-   memset(hh->count, 0, hh->num_buckets * sizeof(hh->count[0]));
+   histogram_reset(hh);
 
    return hh;
+}
+
+void
+histogram_reset(histogram *histo)
+{
+   histo->total = 0;
+   histo->min   = INT64_MAX;
+   histo->max   = INT64_MIN;
+   histo->num   = 0;
+   memset(histo->count, 0, histo->num_buckets * sizeof(histo->count[0]));
 }
 
 void
@@ -51,28 +57,29 @@ histogram_print(histogram           *histo,
                 const char          *name,
                 platform_log_handle *log_handle)
 {
-   if (histo->num == 0) {
+   uint64 num = __atomic_load_n(&histo->num, __ATOMIC_ACQUIRE);
+   if (num == 0) {
       return;
    }
 
+   int64 min   = __atomic_load_n(&histo->min, __ATOMIC_RELAXED);
+   int64 max   = __atomic_load_n(&histo->max, __ATOMIC_RELAXED);
+   int64 total = __atomic_load_n(&histo->total, __ATOMIC_RELAXED);
    platform_log(log_handle, "%s\n", name);
-   platform_log(log_handle, "min: %ld\n", histo->min);
-   platform_log(log_handle, "max: %ld\n", histo->max);
-   platform_log(log_handle,
-                "mean: %ld\n",
-                histo->num == 0 ? 0 : histo->total / histo->num);
-   platform_log(log_handle, "count: %ld\n", histo->num);
+   platform_log(log_handle, "min: %ld\n", min);
+   platform_log(log_handle, "max: %ld\n", max);
+   platform_log(log_handle, "mean: %ld\n", total / (int64)num);
+   platform_log(log_handle, "count: %lu\n", num);
    for (uint32 i = 0; i < histo->num_buckets; i++) {
+      uint64 count = stats_load(&histo->count[i]);
       if (i == histo->num_buckets - 1) {
          platform_log(log_handle,
-                      "%-12ld  > %12ld\n",
-                      histo->count[i],
+                      "%-12lu  > %12ld\n",
+                      count,
                       histo->bucket_limits[i - 1]);
       } else {
-         platform_log(log_handle,
-                      "%-12ld <= %12ld\n",
-                      histo->count[i],
-                      histo->bucket_limits[i]);
+         platform_log(
+            log_handle, "%-12lu <= %12ld\n", count, histo->bucket_limits[i]);
       }
    }
    platform_log(log_handle, "\n");

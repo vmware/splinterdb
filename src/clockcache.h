@@ -14,6 +14,7 @@
 #include "allocator.h"
 #include "cache.h"
 #include "platform_io.h"
+#include "stats.h"
 
 // #define ADDR_TRACING
 #define TRACE_ADDR  (UINT64_MAX - 1)
@@ -209,7 +210,7 @@ struct clockcache {
    } PLATFORM_CACHELINE_ALIGNED free_hand[CC_FREE_HAND_STRIPES];
 
    // Stats
-   cache_stats stats[MAX_THREADS];
+   cache_stats stats[STATS_STRIPES];
 };
 
 _Static_assert(CC_RC_WIDTH <= UINT64_MAX / UINT32_MAX,

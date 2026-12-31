@@ -61,8 +61,8 @@ typedef struct cache        cache;
 
 /*
  * Cache usage statistics structure, for different page types in the cache.
- * An array of this structure, one for each thread configured, is stored in
- * the global clockcache structure.
+ * Clockcache stores one of these per statistics stripe. Multiple threads can
+ * update a stripe, including completions of another thread's async requests.
  */
 typedef struct cache_stats {
    uint64 cache_hits[NUM_PAGE_TYPES];
@@ -903,7 +903,7 @@ cache_print_stats(platform_log_handle *log_handle, cache *cc)
  * cache_reset_stats
  *
  * Analysis facility.
- * Resets performance statistics counters.
+ * Resets performance statistics counters while the cache is quiescent.
  *-----------------------------------------------------------------------------
  */
 static inline void

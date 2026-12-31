@@ -25,8 +25,8 @@ for diagnostics.
 
 `page_handle.read_ref_stripe` records the acquiring cache stripe explicitly.
 Release and write upgrade use that receipt even after a thread handoff or the
-acquiring thread exits. The async cache state retains a separate statistics TID;
-its stripe uses existing alignment padding, keeping the 320-byte inline state
+acquiring thread exits. The async cache state retains a separate statistics stripe.
+The reader stripe uses existing alignment padding, keeping the 320-byte inline state
 buffer and the 16-byte page handle unchanged.
 
 At four cache reader stripes, reader and pin metadata use 20 bytes per
@@ -34,10 +34,9 @@ cached page, up from 9 bytes on main. This adds 2.75 MiB per GiB of 4 KiB
 cached pages. With 32 stripes the release batch lock occupies 4,160 bytes,
 the same size as on main. These changes do not affect the disk format.
 
-This is the first step toward removing participant-count caps. The platform
-registration allocator, statistics arrays, scratch arrays, task state, WAL
-participants, and process-indexed AIO still use `MAX_THREADS`. The library-wide
-registration limit has not been removed by this change.
+[Step 2](thread-state.md) covers cache allocation hints, memtable scratch
+and statistics. Platform registration, worker arrays, task wait guards,
+WAL participants and process-indexed AIO still use `MAX_THREADS`.
 
 ## Validation and measurement
 

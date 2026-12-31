@@ -10,6 +10,7 @@
 #include "platform_condvar.h"
 #include "platform_time.h"
 #include "wait.h"
+#include "stats.h"
 
 /*
  * We maintain separate task groups for the memtable because memtable
@@ -141,9 +142,9 @@ typedef struct task_group {
    platform_condvar     cv;
    task_bg_thread_group bg;
 
-   // Per thread stats.
+   // Shared statistics. The group lock protects the runtime/function pair.
    bool32     use_stats;
-   task_stats stats[MAX_THREADS];
+   task_stats stats[STATS_STRIPES];
 } task_group;
 
 /*
@@ -292,7 +293,7 @@ task_perform_until_quiescent(task_system *ts);
  *Functions for tests and debugging.
  */
 
-void
+MIGHT_WAIT void
 task_print_stats(task_system *ts);
 
 /* Caller must ensure that no task is executing or being enqueued. */

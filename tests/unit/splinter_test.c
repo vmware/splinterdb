@@ -29,6 +29,7 @@
 #include "mini_allocator.h"
 #include "rc_allocator.h"
 #include "task.h"
+#include "stats.h"
 #include "platform_threads.h"
 #include "platform_sleep.h"
 #include "functional/test.h"
@@ -5290,8 +5291,8 @@ CTEST2(splinter, test_auto_checkpoint_on_overwrites)
 
    /* The statistic is per-thread, so sum it across every registered thread. */
    uint64 reported = 0;
-   for (threadid thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      reported += spl.stats[thr_i].checkpoints_completed;
+   for (uint64 stripe = 0; stripe < STATS_STRIPES; stripe++) {
+      reported += stats_load(&spl.stats[stripe].checkpoints_completed);
    }
    ASSERT_NOT_EQUAL(0,
                     reported,
