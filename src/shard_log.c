@@ -869,6 +869,15 @@ shard_log_buffer_deinit(shard_log *log, shard_log_buffer *buffer)
    writeback_set_deinit(&buffer->wbset);
 }
 
+static void
+shard_log_buffer_free(shard_log *log, shard_log_buffer *buffer)
+{
+   if (buffer != NULL) {
+      shard_log_buffer_deinit(log, buffer);
+      platform_free(log->heap_id, buffer);
+   }
+}
+
 // Release the group's staging memory even when the group itself is recycled.
 // A writer may cache an old pointer, but only uses it under a matching pin.
 static void
@@ -877,8 +886,7 @@ shard_log_release_buffers(shard_log *log, shard_log_group *group)
    while (group->final.next != NULL) {
       shard_log_buffer *buffer = group->final.next;
       group->final.next        = buffer->next;
-      shard_log_buffer_deinit(log, buffer);
-      platform_free(log->heap_id, buffer);
+      shard_log_buffer_free(log, buffer);
    }
 }
 
@@ -1211,6 +1219,32 @@ shard_log_write_prepare(log_handle         *logh,
       return rc;
    }
 
+   // A cut may retire this group and all its buffers before reserve.
+   // Keep an initialized spare for whichever successor reserve selects.
+   shard_log_writer *writer = state->writer = shard_log_borrow_writer(log, tid);
+   if (writer == NULL) {
+      rc = STATUS_NO_MEMORY;
+      goto fail;
+   }
+   if (writer->spare == NULL) {
+      writer->spare = shard_log_buffer_alloc(log);
+      if (writer->spare == NULL) {
+         rc = STATUS_NO_MEMORY;
+         goto fail;
+      }
+   }
+
+   // Building a blob can adopt extents that live until stream retirement.
+   // Preallocate a new group's buffer before that happens, even when the
+   // current buffer looks usable. The group can change during blob I/O.
+   if ((blob_key || blob_message) && writer->fresh == NULL) {
+      writer->fresh = shard_log_buffer_alloc(log);
+      if (writer->fresh == NULL) {
+         rc = STATUS_NO_MEMORY;
+         goto fail;
+      }
+   }
+
    uint64 page_size = shard_log_page_size(log->cfg);
    if (blob_key) {
       state->key_blob = TYPED_MALLOC(platform_get_heap_id(), state->key_blob);
@@ -1250,21 +1284,6 @@ shard_log_write_prepare(log_handle         *logh,
    uint64 entry_size = log_entry_required_capacity(tuple_key, msg);
    platform_assert(entry_size <= page_size - sizeof(shard_log_hdr));
 
-   // A cut may retire this group and all its buffers before reserve.
-   // Keep an initialized spare for whichever successor reserve selects.
-   shard_log_writer *writer = state->writer = shard_log_borrow_writer(log, tid);
-   if (writer == NULL) {
-      rc = STATUS_NO_MEMORY;
-      goto fail;
-   }
-   if (writer->spare == NULL) {
-      writer->spare = shard_log_buffer_alloc(log);
-      if (writer->spare == NULL) {
-         rc = STATUS_NO_MEMORY;
-         goto fail;
-      }
-   }
-
    // Pin only while enrolling blob writes and making room. If a cut
    // intervenes later, these writebacks precede the successor's durability.
    uint64           ticket;
@@ -1275,13 +1294,16 @@ shard_log_write_prepare(log_handle         *logh,
    }
 
    if (writer->ticket != ticket) {
-      shard_log_buffer *fresh = shard_log_buffer_alloc(log);
-      if (fresh == NULL) {
+      if (writer->fresh == NULL) {
+         writer->fresh = shard_log_buffer_alloc(log);
+      }
+      if (writer->fresh == NULL) {
          shard_log_unpin(log, tid, ticket);
          rc = STATUS_NO_MEMORY;
          goto fail;
       }
-      shard_log_attach_buffer(group, writer, fresh);
+      shard_log_attach_buffer(group, writer, writer->fresh);
+      writer->fresh = NULL;
    }
    shard_log_buffer *buffer = writer->buffer;
    if (state->key_blob != NULL) {
@@ -1957,10 +1979,8 @@ shard_log_destroy(shard_log *log)
       while (writer != NULL) {
          shard_log_writer *next = writer->next;
          platform_assert(!writer->busy);
-         if (writer->spare != NULL) {
-            shard_log_buffer_deinit(log, writer->spare);
-            platform_free(log->heap_id, writer->spare);
-         }
+         shard_log_buffer_free(log, writer->fresh);
+         shard_log_buffer_free(log, writer->spare);
          platform_free(log->heap_id, writer);
          writer = next;
       }

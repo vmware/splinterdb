@@ -103,7 +103,7 @@ typedef void (*log_write_finish_fn)(log_write_token *token,
  */
 typedef uint64 log_durable_ticket;
 
-// A nonzero ticket pins the closed prefix until log_make_durable_wait().
+// A nonzero ticket pins the log until log_make_durable_wait() on that prefix.
 // Otherwise a positive delay suggests a pause before the next insert.
 typedef struct log_admission {
    log_durable_ticket ticket;
@@ -273,6 +273,12 @@ log_write(log_handle *log,
    return STATUS_OK.r;
 }
 
+static inline log_admission
+log_check_admission(log_handle *log)
+{
+   return log->ops->admission(log);
+}
+
 /*
  * A full ring returns STATUS_BUSY without a ticket if a cut needs another
  * group. Blocking callers can drain the closed prefix and retry.
@@ -316,7 +322,7 @@ log_make_durable(log_handle *log)
       if (STATUS_IS_NE(rc, STATUS_BUSY)) {
          return rc;
       }
-      log_admission gate = log->ops->admission(log);
+      log_admission gate = log_check_admission(log);
       if (gate.ticket != 0) {
          rc = log_make_durable_wait(log, gate.ticket);
          if (!SUCCESS(rc)) {

@@ -78,6 +78,7 @@ typedef struct shard_log_buffer {
  * A preparation owns one writer until abort or finish. Its cached buffer is
  * valid only while the corresponding ticket is pinned. The spare is private
  * until a cut between prepare and reserve makes a new buffer necessary.
+ * A blob write can also need a fresh page during prepare, before reserve.
  */
 typedef struct shard_log_writer {
    struct shard_log_writer *next;
@@ -86,6 +87,7 @@ typedef struct shard_log_writer {
    uint64                   ticket;
    shard_log_buffer        *buffer;
    shard_log_buffer        *spare;
+   shard_log_buffer        *fresh;
 } PLATFORM_CACHELINE_ALIGNED shard_log_writer;
 
 typedef struct shard_log_group shard_log_group;
@@ -226,8 +228,8 @@ typedef struct shard_log {
     * against durable-prefix detachment. durability_lock serializes durable
     * publication and reclamation. This preserves physical group order while
     * allowing later groups to stage records and issue their writebacks while
-    * an earlier group waits at the device. Neither is held while allocating or
-    * waiting for cache I/O.
+    * an earlier group waits at the device. The durability lock spans the
+    * device barrier. The graduation lock is dropped before waiting for pins.
     */
    platform_mutex graduate_lock;
    platform_mutex durability_lock;

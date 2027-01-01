@@ -1284,7 +1284,7 @@ core_begin_memtable_insert(core_handle *spl, uint64 *generation, memtable **mt)
       if (!spl->cfg.use_log || log == NULL) {
          break;
       }
-      log_admission gate = log->ops->admission(log);
+      log_admission gate = log_check_admission(log);
       if (gate.ticket == 0 && gate.delay_ns == 0) {
          break;
       }
@@ -4497,7 +4497,7 @@ core_durable_barrier(core_handle *spl)
       // pin the closed prefix if still full, then do I/O outside the epoch.
       memtable_begin_insert(&spl->mt_ctxt);
       log_handle   *log  = spl->log;
-      log_admission gate = log ? log->ops->admission(log) : (log_admission){0};
+      log_admission gate = log ? log_check_admission(log) : (log_admission){0};
       memtable_end_insert(&spl->mt_ctxt);
       if (gate.ticket) {
          rc = log_make_durable_wait(log, gate.ticket);

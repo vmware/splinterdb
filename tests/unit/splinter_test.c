@@ -3338,6 +3338,51 @@ CTEST2(splinter, test_shard_log_first_fit_decreasing_packing)
 }
 
 #if PLATFORM_MEMORY_FAULT_INJECTION
+// Every cold writer allocation must precede the log taking ownership of
+// a large value. A failed preparation must also return its lease.
+CTEST2(splinter, test_shard_log_staging_failure_before_blob)
+{
+   cache  *cc          = (cache *)data->clock_cache;
+   char    bytes[4096] = {0};
+   key     k           = key_create(FALSE, 1, "k");
+   message m           = message_create_internal(
+      MESSAGE_TYPE_INSERT, NULL, slice_create(sizeof(bytes), bytes));
+   for (uint64 site = 1; site <= 3; site++) {
+      log_handle *log;
+      platform_assert_status_ok(
+         shard_log_create(cc, &data->system_cfg->log_cfg, data->hid, &log));
+      log_head           segment        = log_get_head(log);
+      shard_log         *slog           = (shard_log *)log;
+      uint64             batch          = slog->cfg->blob_cfg.page_batch;
+      uint64             subpage        = slog->cfg->blob_cfg.subpage_batch;
+      uint64             before         = mini_next_addr(&slog->mini, batch);
+      uint64             before_subpage = mini_next_addr(&slog->mini, subpage);
+      log_write_prepared prepared;
+      platform_memory_fault_config saved;
+      platform_memory_fault_config_get(&saved);
+      platform_memory_fault_config fault = {.mode = PLATFORM_MEMORY_FAULT_RANGE,
+                                            .range_start  = site,
+                                            .range_count  = 1,
+                                            .max_failures = 1};
+      platform_memory_fault_config_set(&fault);
+      platform_memory_fault_enable();
+      platform_status rc = log_write_prepare(log, k, m, TRUE, &prepared);
+      platform_memory_fault_disable();
+      platform_memory_fault_config_set(&saved);
+      ASSERT_TRUE(STATUS_IS_EQ(rc, STATUS_NO_MEMORY));
+      ASSERT_NULL(prepared.log);
+      ASSERT_EQUAL(before, mini_next_addr(&slog->mini, batch));
+      ASSERT_EQUAL(before_subpage, mini_next_addr(&slog->mini, subpage));
+      platform_assert_status_ok(log_write_prepare(log, k, m, TRUE, &prepared));
+      ASSERT_TRUE(before != mini_next_addr(&slog->mini, batch)
+                  || before_subpage != mini_next_addr(&slog->mini, subpage));
+      log_write_abort(&prepared);
+      platform_assert_status_ok(log_seal(log));
+      log_deinit(log);
+      shard_log_dec_ref(cc, &segment);
+   }
+}
+
 CTEST2(splinter, test_shard_log_pack_without_workspace)
 {
    test_shard_log_packing(data, TRUE);
