@@ -1,8 +1,9 @@
 #!/bin/bash
-# Build cache_get_bench (micro) or kvbench (db) against one version of the
-# cache. Where the linker happens to put the code changes the speed by some
-# percent, so link it several times with different alignments.
-# usage: build.sh micro|db OUTPUT_DIR NAME [CFLAGS...]   (run from the source tree)
+# Build cache_get_bench (micro), kvbench (db) or shared_cache_bench (shared)
+# against one version of the cache. Where the linker happens to put the code
+# changes the speed by some percent, so link it several times with different
+# alignments.
+# usage: build.sh micro|db|shared OUTPUT_DIR NAME [CFLAGS...]   (run from the source tree)
 # output: OUTPUT_DIR/NAME/bin.0 ... bin.$((LAYOUTS - 1))
 set -e
 kind=$1 out=$2 name=$3; shift 3
@@ -14,6 +15,8 @@ bench=cache_get_bench
 if [ "$kind" = db ]; then
    bench=kvbench
    flags="-DKVBENCH_CLOSE_HAS_FORCE $flags"
+elif [ "$kind" = shared ]; then
+   bench=shared_cache_bench
 fi
 inputs="$obj/benchmarks/$bench.o $root/release/lib/libsplinterdb.a"
 mkdir -p "$root"
