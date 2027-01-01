@@ -1,5 +1,8 @@
 # WAL groups and pacing on fox
 
+A [separate experiment on snafu](WAL_COALESCING.md) measures the effect
+of sharing one device sync across multiple queued barriers.
+
 On December 31, 2026, we compared the [step 4 WAL design](../../docs/thread-state.md#pinning-wal-groups)
 at `bb12505fed291035154f87c7356aaec9495b4dcc` with `origin/main` at
 `1ad7897fbbfa76718d021b27dea2254a9292e94d` (#721). The new code uses
