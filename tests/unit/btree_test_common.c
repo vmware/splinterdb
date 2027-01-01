@@ -43,8 +43,7 @@ init_clockcache_config_from_master_config(clockcache_config *cache_cfg,
                           master_cfg->page_size,
                           master_cfg->extent_size,
                           master_cfg->cache_capacity,
-                          master_cfg->cache_logfile,
-                          master_cfg->use_stats);
+                          master_cfg->cache_logfile);
    return 1;
 }
 

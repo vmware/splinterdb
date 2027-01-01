@@ -3111,7 +3111,8 @@ btree_test(int argc, char *argv[])
                             hid,
                             platform_get_module_id());
    platform_assert_status_ok(rc);
-   cache *ccp = (cache *)cc;
+   cc->disk.use_stats = system_cfg.splinter_cfg.use_stats;
+   cache *ccp         = (cache *)cc;
 
    rc = test_memtable_generation_init(ccp, &test_cfg, hid);
    platform_assert_status_ok(rc);

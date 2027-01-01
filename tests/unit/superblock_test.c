@@ -732,15 +732,18 @@ CTEST2(superblock, test_bootstrap_geometry_metadata_budget)
 
    data_config dcfg;
    default_data_config_init(&dcfg);
+   splinterdb_env        env;
+   splinterdb_env_config env_cfg = {.cache_size = 64 * MiB};
+   ASSERT_EQUAL(0, splinterdb_env_init(&env, &env_cfg));
    splinterdb_config cfg = {
       .filename          = data->io_cfg.filename,
-      .cache_size        = 64 * MiB,
       .memtable_capacity = 8 * MiB,
       .data_cfg          = &dcfg,
    };
    splinterdb *kvs = NULL;
-   ASSERT_EQUAL(STATUS_LIMIT_EXCEEDED.r, splinterdb_open(&cfg, &kvs));
+   ASSERT_EQUAL(STATUS_LIMIT_EXCEEDED.r, splinterdb_open(&env, &cfg, &kvs));
    ASSERT_TRUE(kvs == NULL);
+   ASSERT_EQUAL(0, splinterdb_env_deinit(&env));
 }
 
 /* A checksummed newer version is not permission to roll back to its peer. */

@@ -5,18 +5,9 @@
  * -----------------------------------------------------------------------------
  * splinterdb_heap_id_mgmt_test.c
  *
- * This is a very specific white-box test to exercise splinterdb_create() and
- * splinterdb_close() interfaces, to exercise the handling of platform heap
- * in the presence of error paths. Usually, the platform_heap is created when
- * splinterdb_create() is done, and the heap is destroyed upon close. There is
- * another way for the calling code to create the platform-heap externally.
- * The cases in this test verify that we can create(), close() and reopen
- * SplinterDB even while managing the externally created platform heap.
- *
- * Tests for the other code-path, where splinterdb_create() itself creates
- * the platform heap, and verifying that the heap is correctly managed in the
- * face of errors exist in other unit-tests, e.g, splinterdb_quick_test.c,
- * task_system_test.c etc.
+ * Stress test of the allocator for shared memory, from which an environment
+ * and its databases get their memory if use_shmem is set. Threads allocate,
+ * resize and free blocks, and check that nobody else has changed them.
  * -----------------------------------------------------------------------------
  */
 #include <stdint.h>

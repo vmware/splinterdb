@@ -3,10 +3,10 @@
 
 /*
  * -----------------------------------------------------------------------------
- * splinterdb_cache_test.c --
+ * splinterdb_env_test.c --
  *
- * Tests of databases which share a cache. Those in which several processes
- * share it are in splinterdb_sharing_test.c.
+ * Tests of environments, and of databases which share one. Those in which
+ * several processes share it are in splinterdb_sharing_test.c.
  *
  * All databases have the same keys, and the files fill up from the start, so
  * they also use the same addresses. Each value says which database it belongs
@@ -22,6 +22,8 @@
 #include "splinterdb/splinterdb.h"
 #include "platform_io.h"
 #include "platform_threads.h"
+#include "clockcache.h"
+#include "splinterdb_tests_private.h"
 #include "unit_tests.h"
 #include "ctest.h" // This is required for all test-case files.
 #include "../functional/random.h"
@@ -31,6 +33,7 @@
  ****************************************/
 
 typedef struct database {
+   splinterdb_env   *env;
    uint64            number;
    char              filename[64];
    data_config       data_cfg;
@@ -51,15 +54,14 @@ typedef struct test_value {
 #define NUM_LOAD_ROUNDS 4
 
 static void
-init_database(database *db, uint64 number, uint64 num_keys)
+init_database(database *db, splinterdb_env *env, uint64 number, uint64 num_keys)
 {
    ZERO_CONTENTS(db);
+   db->env      = env;
    db->number   = number;
    db->num_keys = num_keys;
-   int length   = snprintf(db->filename,
-                         sizeof(db->filename),
-                         "splinterdb_cache_test_%lu_db",
-                         number);
+   int length   = snprintf(
+      db->filename, sizeof(db->filename), "splinterdb_env_test_%lu_db", number);
    platform_assert(0 < length && length < sizeof(db->filename));
    default_data_config_init(&db->data_cfg);
    db->cfg = (splinterdb_config){
@@ -74,14 +76,14 @@ init_database(database *db, uint64 number, uint64 num_keys)
 static void
 create_database(database *db)
 {
-   int rc = splinterdb_create(&db->cfg, &db->kvs);
+   int rc = splinterdb_create(db->env, &db->cfg, &db->kvs);
    platform_assert(rc == 0, "splinterdb_create() failed: rc=%d", rc);
 }
 
 static void
 open_database(database *db)
 {
-   int rc = splinterdb_open(&db->cfg, &db->kvs);
+   int rc = splinterdb_open(db->env, &db->cfg, &db->kvs);
    platform_assert(rc == 0, "splinterdb_open() failed: rc=%d", rc);
 }
 
@@ -178,51 +180,54 @@ check_all_keys(database *db)
    splinterdb_iterator_deinit(it);
 }
 
-/* Checks what is on the disk, not what is in the shared cache. */
+static void
+init_env(splinterdb_env *env, const splinterdb_env_config *cfg)
+{
+   int rc = splinterdb_env_init(env, cfg);
+   platform_assert(rc == 0, "splinterdb_env_init() failed: rc=%d", rc);
+}
+
+static void
+deinit_env(splinterdb_env *env)
+{
+   int rc = splinterdb_env_deinit(env);
+   platform_assert(rc == 0, "splinterdb_env_deinit() failed: rc=%d", rc);
+}
+
+/* Checks what is on the disk, not what is in the cache of an environment. */
 static void
 check_closed_database(database *db)
 {
-   db->cfg.cache      = NULL;
-   db->cfg.cache_size = 64 * Mega;
+   splinterdb_env        env;
+   splinterdb_env_config cfg = {.cache_size = 64 * Mega};
+   init_env(&env, &cfg);
+   db->env = &env;
    open_database(db);
    check_all_keys(db);
    close_database(db);
+   deinit_env(&env);
 }
 
 /****************************************
  * Test cases
  ****************************************/
 
-CTEST_DATA(splinterdb_cache)
+CTEST_DATA(splinterdb_env)
 {
-   splinterdb_cache_config cfg;
-   splinterdb_cache       *cache;
+   splinterdb_env_config cfg;
+   splinterdb_env        env;
 };
 
-CTEST_SETUP(splinterdb_cache)
+CTEST_SETUP(splinterdb_env)
 {
    ASSERT_EQUAL(0, platform_register_thread());
-   data->cfg = (splinterdb_cache_config){
-      .cache_size = 64 * Mega,
-      .use_stats  = TRUE,
-   };
+   data->cfg = (splinterdb_env_config){.cache_size = 64 * Mega};
 }
 
-CTEST_TEARDOWN(splinterdb_cache)
+CTEST_TEARDOWN(splinterdb_env)
 {
    set_log_streams_for_tests(MSG_LEVEL_INFO);
    platform_deregister_thread();
-}
-
-static void create_cache(struct CTEST_IMPL_DATA_SNAME(splinterdb_cache) * data)
-{
-   ASSERT_EQUAL(0, splinterdb_cache_create(&data->cfg, &data->cache));
-}
-
-static void destroy_cache(struct CTEST_IMPL_DATA_SNAME(splinterdb_cache) * data)
-{
-   ASSERT_EQUAL(0, splinterdb_cache_destroy(&data->cache));
-   ASSERT_NULL(data->cache);
 }
 
 /* Uses a database, and also closes it and opens it again at times. */
@@ -247,25 +252,25 @@ use_database(void *arg)
 }
 
 /* Together, the databases are larger than the cache. */
-static void use_databases_at_once(struct CTEST_IMPL_DATA_SNAME(splinterdb_cache)
+static void use_databases_at_once(struct CTEST_IMPL_DATA_SNAME(splinterdb_env)
                                   * data)
 {
    enum { NUM_DATABASES = 4 };
-   create_cache(data);
+   init_env(&data->env, &data->cfg);
    database        db[NUM_DATABASES];
    platform_thread thread[NUM_DATABASES];
    for (uint64 i = 0; i < NUM_DATABASES; i++) {
-      init_database(&db[i], i, 12000);
-      db[i].cfg.cache                   = data->cache;
-      db[i].cfg.use_shmem               = data->cfg.use_shmem && i != 0;
+      init_database(&db[i], &data->env, i, 12000);
       db[i].cfg.num_memtable_bg_threads = i / 2;
       db[i].cfg.num_normal_bg_threads   = i / 2;
       create_database(&db[i]);
    }
-   // One more has a cache of its own.
+   // One more is in another environment.
+   splinterdb_env        other_env;
+   splinterdb_env_config other_cfg = {.cache_size = 64 * Mega};
+   init_env(&other_env, &other_cfg);
    database other;
-   init_database(&other, NUM_DATABASES, 1000);
-   other.cfg.cache_size = 64 * Mega;
+   init_database(&other, &other_env, NUM_DATABASES, 1000);
    create_database(&other);
    load_database(&other);
 
@@ -276,9 +281,7 @@ static void use_databases_at_once(struct CTEST_IMPL_DATA_SNAME(splinterdb_cache)
    }
    // Meanwhile, open and close another one all the time.
    database small;
-   init_database(&small, NUM_DATABASES + 1, 500);
-   small.cfg.cache     = data->cache;
-   small.cfg.use_shmem = data->cfg.use_shmem;
+   init_database(&small, &data->env, NUM_DATABASES + 1, 500);
    create_database(&small);
    load_database(&small);
    for (uint64 i = 0; i < 20; i++) {
@@ -292,9 +295,10 @@ static void use_databases_at_once(struct CTEST_IMPL_DATA_SNAME(splinterdb_cache)
    for (uint64 i = 0; i < NUM_DATABASES; i++) {
       ASSERT_TRUE(SUCCESS(platform_thread_join(&thread[i])));
    }
-   destroy_cache(data);
+   deinit_env(&data->env);
    check_all_keys(&other);
    close_database(&other);
+   deinit_env(&other_env);
 
    for (uint64 i = 0; i < NUM_DATABASES; i++) {
       check_closed_database(&db[i]);
@@ -305,38 +309,39 @@ static void use_databases_at_once(struct CTEST_IMPL_DATA_SNAME(splinterdb_cache)
    unlink(other.filename);
 }
 
-CTEST2(splinterdb_cache, test_databases_share_cache)
+CTEST2(splinterdb_env, test_databases_share_env)
 {
    use_databases_at_once(data);
 }
 
-CTEST2(splinterdb_cache, test_databases_share_cache_in_shared_memory)
+CTEST2(splinterdb_env, test_databases_share_env_in_shared_memory)
 {
    data->cfg.use_shmem = TRUE;
    use_databases_at_once(data);
 }
 
 /* The cache can hold the memtables of all its databases at once. */
-CTEST2(splinterdb_cache, test_memtables_must_fit)
+CTEST2(splinterdb_env, test_memtables_must_fit)
 {
    enum { MAX_DATABASES = 10 };
-   create_cache(data);
+   init_env(&data->env, &data->cfg);
    set_log_streams_for_tests(MSG_LEVEL_ERRORS);
    database db[MAX_DATABASES];
    for (uint64 i = 0; i < MAX_DATABASES; i++) {
-      init_database(&db[i], i, 100);
-      db[i].cfg.cache             = data->cache;
+      init_database(&db[i], &data->env, i, 100);
       db[i].cfg.memtable_capacity = 2 * Mega;
    }
 
    // Alone, this one does not fit.
    db[0].cfg.memtable_capacity = 16 * Mega;
-   ASSERT_EQUAL(EINVAL, splinterdb_create(&db[0].cfg, &db[0].kvs));
+   ASSERT_EQUAL(EINVAL, splinterdb_create(&data->env, &db[0].cfg, &db[0].kvs));
    db[0].cfg.memtable_capacity = 2 * Mega;
 
    uint64 count = 0;
    int    rc;
-   while ((rc = splinterdb_create(&db[count].cfg, &db[count].kvs)) == 0) {
+   while ((rc = splinterdb_create(&data->env, &db[count].cfg, &db[count].kvs))
+          == 0)
+   {
       load_database(&db[count]);
       count++;
       ASSERT_TRUE(count < MAX_DATABASES);
@@ -352,7 +357,8 @@ CTEST2(splinterdb_cache, test_memtables_must_fit)
       close_database(closed);
       create_database(opened);
       load_database(opened);
-      ASSERT_EQUAL(ENOSPC, splinterdb_open(&closed->cfg, &closed->kvs));
+      ASSERT_EQUAL(ENOSPC,
+                   splinterdb_open(&data->env, &closed->cfg, &closed->kvs));
       close_database(opened);
       open_database(closed);
    }
@@ -360,108 +366,204 @@ CTEST2(splinterdb_cache, test_memtables_must_fit)
       check_all_keys(&db[i]);
       close_database(&db[i]);
    }
-   destroy_cache(data);
+   deinit_env(&data->env);
    for (uint64 i = 0; i <= count; i++) {
       check_closed_database(&db[i]);
       unlink(db[i].filename);
    }
 }
 
-CTEST2(splinterdb_cache, test_invalid_cache_config)
+CTEST2(splinterdb_env, test_config_has_defaults)
 {
-   set_log_streams_for_tests(MSG_LEVEL_ERRORS);
-   char long_name[2 * MAX_STRING_LENGTH];
-   memset(long_name, 'x', sizeof(long_name) - 1);
-   long_name[sizeof(long_name) - 1] = '\0';
-
-   splinterdb_cache_config bad[6];
-   for (uint64 i = 0; i < ARRAY_SIZE(bad); i++) {
-      bad[i] = data->cfg;
-   }
-   bad[0].cache_size = 0;
-   bad[1].cache_size += 1;
-   bad[2].cache_size += IO_DEFAULT_PAGE_SIZE;
-   bad[3].page_size     = 3000;
-   bad[4].extent_size   = IO_DEFAULT_PAGE_SIZE / 2;
-   bad[5].cache_logfile = long_name;
-   for (uint64 i = 0; i < ARRAY_SIZE(bad); i++) {
-      ASSERT_EQUAL(
-         EINVAL, splinterdb_cache_create(&bad[i], &data->cache), "%lu", i);
-      ASSERT_NULL(data->cache);
+   for (bool32 use_shmem = FALSE; use_shmem <= TRUE; use_shmem++) {
+      splinterdb_env_config cfg = {
+         .cache_size = 64 * Mega,
+         .use_shmem  = use_shmem,
+      };
+      init_env(&data->env, &cfg);
+      // The library does not need this any more.
+      memset(&cfg, 0xff, sizeof(cfg));
+      const splinterdb_env_config *actual =
+         splinterdb_env_get_config(&data->env);
+      ASSERT_EQUAL(64 * Mega, actual->cache_size);
+      ASSERT_EQUAL(IO_DEFAULT_PAGE_SIZE, actual->page_size);
+      ASSERT_EQUAL(IO_DEFAULT_EXTENT_SIZE, actual->extent_size);
+      ASSERT_EQUAL(use_shmem, actual->use_shmem);
+      ASSERT_EQUAL(use_shmem ? 512 * Mega : 0, actual->shmem_size);
+      deinit_env(&data->env);
    }
 
    data->cfg.page_size   = IO_DEFAULT_PAGE_SIZE;
    data->cfg.extent_size = IO_DEFAULT_EXTENT_SIZE;
-   create_cache(data);
-   destroy_cache(data);
+   data->cfg.use_shmem   = TRUE;
+   data->cfg.shmem_size  = 128 * Mega;
+   init_env(&data->env, &data->cfg);
+   ASSERT_EQUAL(128 * Mega, splinterdb_env_get_config(&data->env)->shmem_size);
+   deinit_env(&data->env);
 }
 
-CTEST2(splinterdb_cache, test_open_databases_keep_cache)
+/* An environment which is not initialized, or not any more, or somewhere else
+ * than it was, gives an error. */
+CTEST2(splinterdb_env, test_env_must_be_initialized)
 {
-   create_cache(data);
    set_log_streams_for_tests(MSG_LEVEL_ERRORS);
-   splinterdb_cache *cache = data->cache;
-   database          db;
-   init_database(&db, 0, 1000);
-   db.cfg.cache = cache;
+   splinterdb_env *env = &data->env;
+   database        db;
+   init_database(&db, env, 0, 1000);
 
-   // The cache must be in shared memory if the database is.
-   db.cfg.use_shmem = TRUE;
-   ASSERT_EQUAL(EINVAL, splinterdb_create(&db.cfg, &db.kvs));
-   db.cfg.use_shmem = FALSE;
+   ZERO_CONTENTS(env);
+   ASSERT_EQUAL(EINVAL, splinterdb_env_deinit(env));
+   ASSERT_EQUAL(EINVAL, splinterdb_env_deinit(NULL));
+   ASSERT_EQUAL(EINVAL, splinterdb_create(env, &db.cfg, &db.kvs));
+   ASSERT_EQUAL(EINVAL, splinterdb_create(NULL, &db.cfg, &db.kvs));
+   ASSERT_NULL(db.kvs);
 
-   // The size of the shared cache counts.
-   db.cfg.cache_size = 1;
+   init_env(env, &data->cfg);
+   splinterdb_env copy = *env;
+   ASSERT_EQUAL(EINVAL, splinterdb_create(&copy, &db.cfg, &db.kvs));
+   ASSERT_EQUAL(EINVAL, splinterdb_open(&copy, &db.cfg, &db.kvs));
+   ASSERT_NULL(db.kvs);
+   ASSERT_EQUAL(EINVAL, splinterdb_env_deinit(&copy));
    create_database(&db);
-   ASSERT_EQUAL(data->cfg.cache_size,
-                splinterdb_get_config(db.kvs)->cache_size);
-   ASSERT_TRUE(splinterdb_get_config(db.kvs)->cache == cache);
-   load_database(&db);
-
-   ASSERT_EQUAL(EBUSY, splinterdb_cache_destroy(&data->cache));
-   ASSERT_TRUE(data->cache == cache);
-   check_all_keys(&db);
    close_database(&db);
-   destroy_cache(data);
-   check_closed_database(&db);
+   deinit_env(env);
+
+   ASSERT_EQUAL(EINVAL, splinterdb_env_deinit(env));
+   ASSERT_EQUAL(EINVAL, splinterdb_open(env, &db.cfg, &db.kvs));
+   ASSERT_NULL(db.kvs);
+
+   // If it could not be initialized, it is not.
+   data->cfg.cache_size = 1;
+   ASSERT_EQUAL(EINVAL, splinterdb_env_init(env, &data->cfg));
+   ASSERT_EQUAL(EINVAL, splinterdb_env_deinit(env));
+   ASSERT_EQUAL(EINVAL, splinterdb_open(env, &db.cfg, &db.kvs));
    unlink(db.filename);
 }
 
+CTEST2(splinterdb_env, test_open_databases_keep_env)
+{
+   splinterdb_env *env = &data->env;
+   database        first, second;
+   for (uint64 round = 0; round < 2; round++) {
+      data->cfg.use_shmem = round == 1;
+      init_env(env, &data->cfg);
+      init_database(&first, env, 0, 1000);
+      init_database(&second, env, 1, 1000);
+      ASSERT_EQUAL(0, splinterdb_env_deinit(env));
+      init_env(env, &data->cfg);
+      create_database(&first);
+      create_database(&second);
+      load_database(&first);
+      load_database(&second);
+
+      ASSERT_EQUAL(EBUSY, splinterdb_env_deinit(env));
+      check_all_keys(&first);
+      close_database(&first);
+      ASSERT_EQUAL(EBUSY, splinterdb_env_deinit(env));
+      check_all_keys(&second);
+
+      // What could not be opened does not count.
+      set_log_streams_for_tests(MSG_LEVEL_ERRORS);
+      database missing;
+      init_database(&missing, env, 2, 1000);
+      ASSERT_EQUAL(ENOENT, splinterdb_open(env, &missing.cfg, &missing.kvs));
+      missing.cfg.disk_size = 1;
+      ASSERT_EQUAL(EINVAL, splinterdb_create(env, &missing.cfg, &missing.kvs));
+      set_log_streams_for_tests(MSG_LEVEL_INFO);
+      unlink(missing.filename);
+
+      close_database(&second);
+      deinit_env(env);
+      check_closed_database(&first);
+      check_closed_database(&second);
+   }
+   unlink(first.filename);
+   unlink(second.filename);
+}
+
+/* Returns how many pages the cache has read for the database, and how many it
+ * has found. */
+static uint64
+count_cache_lookups(database *db)
+{
+   const clockcache_disk *disk =
+      (const clockcache_disk *)splinterdb_get_cache_handle(db->kvs);
+   uint64 count = 0;
+   for (uint64 i = 0; i < STATS_STRIPES; i++) {
+      for (page_type type = PAGE_TYPE_FIRST; type < NUM_PAGE_TYPES; type++) {
+         count += disk->stats[i].cache_hits[type];
+         count += disk->stats[i].cache_misses[type];
+      }
+   }
+   return count;
+}
+
+/* Each database says whether it wants statistics, also of the cache. */
+CTEST2(splinterdb_env, test_cache_statistics_of_each_database)
+{
+   init_env(&data->env, &data->cfg);
+   database with_stats, without_stats;
+   init_database(&with_stats, &data->env, 0, 1000);
+   init_database(&without_stats, &data->env, 1, 1000);
+   with_stats.cfg.use_stats = TRUE;
+   create_database(&without_stats);
+   create_database(&with_stats);
+   load_database(&without_stats);
+   load_database(&with_stats);
+   check_all_keys(&without_stats);
+   uint64 before = count_cache_lookups(&with_stats);
+   ASSERT_TRUE(before > 0);
+
+   // The other one does not add to them.
+   check_all_keys(&without_stats);
+   ASSERT_EQUAL(before, count_cache_lookups(&with_stats));
+   ASSERT_EQUAL(0, count_cache_lookups(&without_stats));
+   check_all_keys(&with_stats);
+   ASSERT_TRUE(before < count_cache_lookups(&with_stats));
+
+   close_database(&with_stats);
+   close_database(&without_stats);
+   deinit_env(&data->env);
+   unlink(with_stats.filename);
+   unlink(without_stats.filename);
+}
+
 /*
- * While a database is in a cache which processes can share, nobody can open it
- * again, because these can write back its pages at any time.
+ * While a database is in an environment which processes can share, nobody can
+ * open it again, because these can write back its pages at any time.
  */
-CTEST2(splinterdb_cache, test_database_is_locked)
+CTEST2(splinterdb_env, test_database_is_locked)
 {
    data->cfg.use_shmem = TRUE;
-   create_cache(data);
+   init_env(&data->env, &data->cfg);
+   splinterdb_env        other_env;
+   splinterdb_env_config other_cfg = {.cache_size = 64 * Mega};
+   init_env(&other_env, &other_cfg);
    set_log_streams_for_tests(MSG_LEVEL_ERRORS);
    database db;
-   init_database(&db, 0, 1000);
-   db.cfg.cache     = data->cache;
-   db.cfg.use_shmem = TRUE;
+   init_database(&db, &data->env, 0, 1000);
    create_database(&db);
    load_database(&db);
 
    database again     = db;
    again.cfg.data_cfg = &again.data_cfg;
    again.cfg.filename = again.filename;
-   ASSERT_EQUAL(EBUSY, splinterdb_open(&again.cfg, &again.kvs));
-   again.cfg.cache      = NULL;
-   again.cfg.cache_size = 64 * Mega;
-   ASSERT_EQUAL(EBUSY, splinterdb_open(&again.cfg, &again.kvs));
-   ASSERT_EQUAL(EBUSY, splinterdb_create(&again.cfg, &again.kvs));
+   ASSERT_EQUAL(EBUSY, splinterdb_open(&data->env, &again.cfg, &again.kvs));
+   ASSERT_EQUAL(EBUSY, splinterdb_open(&other_env, &again.cfg, &again.kvs));
+   ASSERT_EQUAL(EBUSY, splinterdb_create(&other_env, &again.cfg, &again.kvs));
    check_all_keys(&db);
 
    // The file is free as soon as the database has been closed.
    close_database(&db);
+   again.env = &other_env;
    open_database(&again);
    check_all_keys(&again);
    close_database(&again);
    open_database(&db);
    check_all_keys(&db);
    close_database(&db);
-   destroy_cache(data);
+   deinit_env(&data->env);
+   deinit_env(&other_env);
    unlink(db.filename);
 }
 
@@ -487,14 +589,12 @@ copy_file(const char *from, const char *to, uint64 num_bytes)
  * Opening a database fails after its disk has been mounted. This must not leave
  * anything in the cache.
  */
-CTEST2(splinterdb_cache, test_failed_opens)
+CTEST2(splinterdb_env, test_failed_opens)
 {
-   create_cache(data);
+   init_env(&data->env, &data->cfg);
    database db, other;
-   init_database(&db, 0, 5000);
-   init_database(&other, 1, 5000);
-   db.cfg.cache    = data->cache;
-   other.cfg.cache = data->cache;
+   init_database(&db, &data->env, 0, 5000);
+   init_database(&other, &data->env, 1, 5000);
    create_database(&other);
    load_database(&other);
    create_database(&db);
@@ -503,13 +603,13 @@ CTEST2(splinterdb_cache, test_failed_opens)
 
    // The superblock is there, but not the reference counts of the extents.
    database copy     = db;
-   copy.cfg.filename = "splinterdb_cache_test_copy_db";
+   copy.cfg.filename = "splinterdb_env_test_copy_db";
    copy.cfg.data_cfg = &copy.data_cfg;
    copy_file(db.filename, copy.cfg.filename, IO_DEFAULT_EXTENT_SIZE);
    set_log_streams_for_tests(MSG_LEVEL_ERRORS);
    for (uint64 i = 0; i < 20; i++) {
       // Each of them could pin an eighth of the cache.
-      ASSERT_EQUAL(EIO, splinterdb_open(&copy.cfg, &copy.kvs));
+      ASSERT_EQUAL(EIO, splinterdb_open(&data->env, &copy.cfg, &copy.kvs));
       ASSERT_NULL(copy.kvs);
    }
 
@@ -521,7 +621,7 @@ CTEST2(splinterdb_cache, test_failed_opens)
    check_all_keys(&other);
    close_database(&copy);
    close_database(&other);
-   destroy_cache(data);
+   deinit_env(&data->env);
    unlink(db.filename);
    unlink(other.filename);
    unlink(copy.cfg.filename);

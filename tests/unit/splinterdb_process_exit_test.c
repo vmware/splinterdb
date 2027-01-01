@@ -33,10 +33,24 @@
 enum { LARGE_LOG_NUM_KEYS = 70 * 1000, LARGE_LOG_VALUE_SIZE = 1000 };
 
 static void
-fill_log(const splinterdb_config *cfg)
+init_env(splinterdb_env *env, const splinterdb_env_config *cfg)
+{
+   int rc = splinterdb_env_init(env, cfg);
+   platform_assert(rc == 0, "splinterdb_env_init() failed: rc=%d", rc);
+}
+
+static void
+deinit_env(splinterdb_env *env)
+{
+   int rc = splinterdb_env_deinit(env);
+   platform_assert(rc == 0, "splinterdb_env_deinit() failed: rc=%d", rc);
+}
+
+static void
+fill_log(splinterdb_env *env, const splinterdb_config *cfg)
 {
    splinterdb *db;
-   int         rc = splinterdb_create(cfg, &db);
+   int         rc = splinterdb_create(env, cfg, &db);
    platform_assert(rc == 0, "splinterdb_create() failed: rc=%d", rc);
    for (uint64 i = 0; i < LARGE_LOG_NUM_KEYS; i++) {
       char value[LARGE_LOG_VALUE_SIZE];
@@ -52,10 +66,10 @@ fill_log(const splinterdb_config *cfg)
 }
 
 static void
-replay_log(const splinterdb_config *cfg)
+replay_log(splinterdb_env *env, const splinterdb_config *cfg)
 {
    splinterdb *db;
-   int         rc = splinterdb_open(cfg, &db);
+   int         rc = splinterdb_open(env, cfg, &db);
    platform_assert(rc == 0, "splinterdb_open() failed: rc=%d", rc);
    splinterdb_lookup_result result;
    splinterdb_lookup_result_init(db, &result);
@@ -77,6 +91,7 @@ replay_log(const splinterdb_config *cfg)
    splinterdb_lookup_result_deinit(&result);
    rc = splinterdb_close(&db, FALSE);
    platform_assert(rc == 0, "splinterdb_close() failed: rc=%d", rc);
+   deinit_env(env);
 }
 
 /* The log is larger than all of the shared memory. */
@@ -84,22 +99,27 @@ CTEST(splinterdb_process_exit, large_log_in_shared_memory_survives_process_exit)
 {
    data_config dcfg;
    default_data_config_init(&dcfg);
+   const splinterdb_env_config env_cfg = {
+      .cache_size = 256 * Mega,
+      .use_shmem  = TRUE,
+      .shmem_size = 64 * Mega,
+   };
    const splinterdb_config cfg = {
       .filename                  = TEST_CONFIG_DEFAULT_IO_FILENAME,
-      .cache_size                = 256 * Mega,
       .disk_size                 = 1 * Giga,
       .data_cfg                  = &dcfg,
       .use_log                   = TRUE,
-      .use_shmem                 = TRUE,
-      .shmem_size                = 64 * Mega,
       .checkpoint_log_size_bytes = UINT64_MAX,
    };
-   void (*steps[])(const splinterdb_config *) = {fill_log, replay_log};
+   void (*steps[])(splinterdb_env *, const splinterdb_config *) = {fill_log,
+                                                                   replay_log};
    for (uint64 i = 0; i < ARRAY_SIZE(steps); i++) {
       pid_t child = fork();
       ASSERT_TRUE(child >= 0);
       if (child == 0) {
-         steps[i](&cfg);
+         splinterdb_env env;
+         init_env(&env, &env_cfg);
+         steps[i](&env, &cfg);
          _exit(0);
       }
       int status;
@@ -116,10 +136,10 @@ CTEST(splinterdb_process_exit, automatic_log_barriers_survive_process_exit)
 {
    data_config dcfg;
    default_data_config_init(&dcfg);
+   const splinterdb_env_config env_cfg = {.cache_size = 256 * Mega};
    for (unsigned variant = 0; variant < 3; variant++) {
       splinterdb_config cfg = {
          .filename                   = TEST_CONFIG_DEFAULT_IO_FILENAME,
-         .cache_size                 = 256 * Mega,
          .disk_size                  = 4 * Giga,
          .data_cfg                   = &dcfg,
          .use_log                    = TRUE,
@@ -142,8 +162,10 @@ CTEST(splinterdb_process_exit, automatic_log_barriers_survive_process_exit)
       ASSERT_TRUE(child >= 0);
       if (child == 0) {
          cfg.io_flags = O_RDWR | O_CREAT | O_TRUNC;
+         splinterdb_env env;
+         init_env(&env, &env_cfg);
          splinterdb *db;
-         int         rc = splinterdb_create(&cfg, &db);
+         int         rc = splinterdb_create(&env, &cfg, &db);
          platform_assert(rc == 0, "splinterdb_create() failed: rc=%d", rc);
          for (uint64 i = 0; i < count; i++) {
             memset(value, i + 1, value_size);
@@ -169,8 +191,10 @@ CTEST(splinterdb_process_exit, automatic_log_barriers_survive_process_exit)
       child = fork();
       ASSERT_TRUE(child >= 0);
       if (child == 0) {
+         splinterdb_env env;
+         init_env(&env, &env_cfg);
          splinterdb *db;
-         int         rc = splinterdb_open(&cfg, &db);
+         int         rc = splinterdb_open(&env, &cfg, &db);
          platform_assert(rc == 0, "splinterdb_open() failed: rc=%d", rc);
          splinterdb_lookup_result result;
          splinterdb_lookup_result_init(db, &result);
@@ -195,6 +219,7 @@ CTEST(splinterdb_process_exit, automatic_log_barriers_survive_process_exit)
          splinterdb_lookup_result_deinit(&result);
          rc = splinterdb_close(&db, FALSE);
          platform_assert(rc == 0, "splinterdb_close() failed: rc=%d", rc);
+         deinit_env(&env);
          _exit(0);
       }
       ASSERT_EQUAL(child, waitpid(child, &status, 0));
@@ -205,6 +230,7 @@ CTEST(splinterdb_process_exit, automatic_log_barriers_survive_process_exit)
 }
 
 typedef struct test_database {
+   splinterdb_env    env;
    data_config       data_cfg;
    splinterdb_config cfg;
    splinterdb       *kvs;
@@ -213,16 +239,19 @@ typedef struct test_database {
 static void
 create_database(test_database *db, const char *filename, bool32 use_shmem)
 {
+   const splinterdb_env_config env_cfg = {
+      .cache_size = 64 * Mega,
+      .use_shmem  = use_shmem,
+   };
+   init_env(&db->env, &env_cfg);
    default_data_config_init(&db->data_cfg);
    db->cfg = (splinterdb_config){
       .filename          = filename,
-      .cache_size        = 64 * Mega,
       .memtable_capacity = 8 * Mega,
       .disk_size         = 1 * Giga,
-      .use_shmem         = use_shmem,
       .data_cfg          = &db->data_cfg,
    };
-   int rc = splinterdb_create(&db->cfg, &db->kvs);
+   int rc = splinterdb_create(&db->env, &db->cfg, &db->kvs);
    platform_assert(rc == 0, "splinterdb_create() failed: rc=%d", rc);
 
    // Make a checkpoint, for which this process sets up a context for I/O.
@@ -242,6 +271,7 @@ close_database(test_database *db)
 {
    int rc = splinterdb_close(&db->kvs, FALSE);
    platform_assert(rc == 0, "splinterdb_close() failed: rc=%d", rc);
+   deinit_env(&db->env);
    platform_deregister_thread();
 }
 

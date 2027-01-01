@@ -34,6 +34,39 @@ checked(int rc, const char *what)
    }
 }
 
+/* Older versions, to which this gets compared, do not have environments. */
+#ifdef SPLINTERDB_ENV_BUFSIZE
+static splinterdb_env env;
+#endif
+
+static splinterdb *
+open_database(splinterdb_config *cfg, bool create)
+{
+   const uint64 cache_size = 256 * 1024 * 1024;
+   splinterdb  *db         = NULL;
+#ifdef SPLINTERDB_ENV_BUFSIZE
+   splinterdb_env_config env_cfg = {.cache_size = cache_size};
+   checked(splinterdb_env_init(&env, &env_cfg), "environment init");
+   checked(create ? splinterdb_create(&env, cfg, &db)
+                  : splinterdb_open(&env, cfg, &db),
+           create ? "create" : "open");
+#else
+   cfg->cache_size = cache_size;
+   checked(create ? splinterdb_create(cfg, &db) : splinterdb_open(cfg, &db),
+           create ? "create" : "open");
+#endif
+   return db;
+}
+
+static void
+close_database(splinterdb **db)
+{
+   checked(splinterdb_close(db, false), "close");
+#ifdef SPLINTERDB_ENV_BUFSIZE
+   checked(splinterdb_env_deinit(&env), "environment deinit");
+#endif
+}
+
 static int
 cmp_u64(const void *a, const void *b)
 {
@@ -88,15 +121,13 @@ main(int argc, char **argv)
    default_data_config_init(&dcfg);
    splinterdb_config cfg = {
       .filename                = argv[1],
-      .cache_size              = 256 * 1024 * 1024,
       .disk_size               = (uint64_t)8 * 1024 * 1024 * 1024,
       .data_cfg                = &dcfg,
       .num_normal_bg_threads   = workers,
       .num_memtable_bg_threads = 0,
       .io_flags                = O_RDWR | O_CREAT | O_DIRECT,
    };
-   splinterdb *db;
-   checked(splinterdb_create(&cfg, &db), "create");
+   splinterdb    *db   = open_database(&cfg, true);
    const uint64_t keys = 20000;
    for (uint64_t id = 0; id < keys; id++) {
       char key[24], value[100];
@@ -134,8 +165,8 @@ main(int argc, char **argv)
                 + ((after.ru_utime.tv_usec - before.ru_utime.tv_usec)
                    + (after.ru_stime.tv_usec - before.ru_stime.tv_usec))
                      / 1e6;
-   checked(splinterdb_close(&db, false), "close");
-   checked(splinterdb_open(&cfg, &db), "reopen");
+   close_database(&db);
+   db = open_database(&cfg, false);
    splinterdb_iterator *it;
    checked(splinterdb_iterator_init(db, &it), "iterator init");
    for (uint64_t id = 0; id < keys; id++) {
@@ -153,7 +184,7 @@ main(int argc, char **argv)
    assert(!splinterdb_iterator_valid(it));
    checked(splinterdb_iterator_status(it), "iterator status");
    splinterdb_iterator_deinit(it);
-   checked(splinterdb_close(&db, false), "verified close");
+   close_database(&db);
    FILE *csv = fopen(argv[2], "a+");
    assert(csv);
    fseek(csv, 0, SEEK_END);

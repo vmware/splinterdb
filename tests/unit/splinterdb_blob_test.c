@@ -58,21 +58,26 @@ blob_test_append_final(const data_config *cfg,
 
 CTEST_DATA(splinterdb_blob)
 {
-   splinterdb       *db;
-   splinterdb_config cfg;
-   data_config       data_cfg;
+   splinterdb_env_config env_cfg;
+   splinterdb_env        env;
+   splinterdb           *db;
+   splinterdb_config     cfg;
+   data_config           data_cfg;
 };
 
 CTEST_SETUP(splinterdb_blob)
 {
    default_data_config_init(&data->data_cfg);
+   data->env_cfg = (splinterdb_env_config){
+      .cache_size = 256 * Mega,
+      .use_shmem  = config_parse_use_shmem(Ctest_argc, (char **)Ctest_argv),
+   };
+   ASSERT_EQUAL(0, splinterdb_env_init(&data->env, &data->env_cfg));
    data->db  = NULL;
    data->cfg = (splinterdb_config){
-      .filename   = TEST_CONFIG_DEFAULT_IO_FILENAME,
-      .cache_size = 256 * Mega,
-      .disk_size  = 256 * Mega,
-      .data_cfg   = &data->data_cfg,
-      .use_shmem  = config_parse_use_shmem(Ctest_argc, (char **)Ctest_argv),
+      .filename                   = TEST_CONFIG_DEFAULT_IO_FILENAME,
+      .disk_size                  = 256 * Mega,
+      .data_cfg                   = &data->data_cfg,
       .blob_max_descriptor_size   = 128,
       .log_group_size_pages       = UINT64_MAX,
       .checkpoint_log_size_bytes  = UINT64_MAX,
@@ -85,6 +90,7 @@ CTEST_TEARDOWN(splinterdb_blob)
    if (data->db != NULL) {
       ASSERT_EQUAL(0, splinterdb_close(&data->db, FALSE));
    }
+   ASSERT_EQUAL(0, splinterdb_env_deinit(&data->env));
    platform_deregister_thread();
 }
 
@@ -151,7 +157,7 @@ CTEST2(splinterdb_blob, test_reuse_release_compact_and_reopen)
    for (unsigned use_log = 0; use_log < 2; use_log++) {
       data->cfg.use_log = use_log;
       for (unsigned variant = 0; variant < ARRAY_SIZE(sizes); variant++) {
-         ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->db));
+         ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->db));
          const uint64 size  = sizes[variant];
          char        *value = malloc(size ? size : 1);
          ASSERT_TRUE(value != NULL);
@@ -181,7 +187,7 @@ CTEST2(splinterdb_blob, test_reuse_release_compact_and_reopen)
          blob_test_check_shared_values(data->db, count, expected);
          ASSERT_EQUAL(0, splinterdb_durable_barrier(data->db, NULL));
          ASSERT_EQUAL(0, splinterdb_close(&data->db, FALSE));
-         ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->db));
+         ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->db));
          blob_test_check_shared_values(data->db, count, expected);
          ASSERT_EQUAL(0, splinterdb_close(&data->db, FALSE));
          free(value);
@@ -191,7 +197,7 @@ CTEST2(splinterdb_blob, test_reuse_release_compact_and_reopen)
 
 CTEST2(splinterdb_blob, test_overwrite_delete_and_old_result)
 {
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->db));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->db));
    const uint64 size  = 2 * 128 * KiB + 19;
    char        *value = malloc(size);
    ASSERT_TRUE(value != NULL);
@@ -226,7 +232,7 @@ CTEST2(splinterdb_blob, test_overwrite_delete_and_old_result)
 
 CTEST2(splinterdb_blob, test_wrong_database_and_unused_release)
 {
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->db));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->db));
    allocator   *al     = (allocator *)splinterdb_get_allocator_handle(data->db);
    const uint64 before = blob_test_in_use_bytes(al);
    char         value[8193];
@@ -257,8 +263,9 @@ CTEST2(splinterdb_blob, test_wrong_database_and_unused_release)
    data->data_cfg.merge_tuples_final = blob_test_append_final;
    splinterdb_config other_cfg       = data->cfg;
    other_cfg.filename                = other_filename;
+   other_cfg.memtable_capacity       = 4 * Mega; // so that both fit
    splinterdb *other                 = NULL;
-   ASSERT_EQUAL(0, splinterdb_create(&other_cfg, &other));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &other_cfg, &other));
    message handle = {0};
    ASSERT_EQUAL(0,
                 splinterdb_blob_create(
@@ -300,7 +307,7 @@ blob_test_insert_worker(void *arg)
 CTEST2(splinterdb_blob, test_concurrent_inserts_share_one_handle)
 {
    data->cfg.use_log = TRUE;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->db));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->db));
    const uint64 size  = 2 * 128 * KiB + 17;
    char        *value = malloc(size);
    ASSERT_TRUE(value != NULL);
@@ -356,7 +363,7 @@ CTEST2(splinterdb_blob, test_durable_reuse_and_orphans_after_process_exit)
          _exit(9);
       }
       splinterdb *db = NULL;
-      if (splinterdb_create(&data->cfg, &db) != 0) {
+      if (splinterdb_create(&data->env, &data->cfg, &db) != 0) {
          _exit(1);
       }
       message shared = {0};
@@ -422,7 +429,7 @@ CTEST2(splinterdb_blob, test_durable_reuse_and_orphans_after_process_exit)
          setenv("SPLINTER_TEST_PUBLIC_BLOB_CRASH_FD", fd_string, 1);
          /* A fresh process must own thread-registration state; reusing the
           * parent's initialized state across fork can affect later tests. */
-         if (data->cfg.use_shmem) {
+         if (data->env_cfg.use_shmem) {
             execl("/proc/self/exe",
                   "splinterdb_blob_test",
                   "--use-shmem",
@@ -445,7 +452,10 @@ CTEST2(splinterdb_blob, test_durable_reuse_and_orphans_after_process_exit)
       ASSERT_EQUAL(sizeof(before_orphan),
                    read(report[0], &before_orphan, sizeof(before_orphan)));
       ASSERT_EQUAL(0, close(report[0]));
-      ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->db));
+      // After a fork, no database can be opened in the same shared memory.
+      ASSERT_EQUAL(0, splinterdb_env_deinit(&data->env));
+      ASSERT_EQUAL(0, splinterdb_env_init(&data->env, &data->env_cfg));
+      ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->db));
       blob_test_check_shared_values(data->db, count, slice_create(size, value));
       splinterdb_lookup_result updated;
       splinterdb_lookup_result_init(data->db, &updated);
@@ -468,7 +478,7 @@ CTEST2(splinterdb_blob, test_durable_reuse_and_orphans_after_process_exit)
 
 CTEST2(splinterdb_blob, test_close_refuses_live_handles_and_can_retry)
 {
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->db));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->db));
    message handle = {0};
    slice   value  = slice_create(5, "value");
    ASSERT_EQUAL(0, splinterdb_blob_create(data->db, value, &handle));
@@ -480,7 +490,7 @@ CTEST2(splinterdb_blob, test_close_refuses_live_handles_and_can_retry)
    splinterdb_blob_release(&handle);
    ASSERT_EQUAL(0, splinterdb_close(&data->db, FALSE));
    ASSERT_NULL(data->db);
-   ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->db));
+   ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->db));
    splinterdb_lookup_result result;
    splinterdb_lookup_result_init(data->db, &result);
    ASSERT_EQUAL(0,
@@ -491,7 +501,7 @@ CTEST2(splinterdb_blob, test_close_refuses_live_handles_and_can_retry)
 
 CTEST2(splinterdb_blob, test_force_close_releases_live_handles)
 {
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->db));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->db));
    const uint64 size        = 2 * 128 * KiB + 17;
    const uint64 orphan_size = 32 * Mega;
    char        *value       = malloc(orphan_size);
@@ -517,7 +527,7 @@ CTEST2(splinterdb_blob, test_force_close_releases_live_handles)
    /* Forced close invalidated both caller pointers. */
    shared = message_create(0, NULL);
    orphan = message_create(0, NULL);
-   ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->db));
+   ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->db));
    blob_test_check_shared_values(data->db, 12, slice_create(size, value));
    al = (allocator *)splinterdb_get_allocator_handle(data->db);
    ASSERT_TRUE(blob_test_in_use_bytes(al) < before_orphan + orphan_size / 2);
@@ -526,7 +536,7 @@ CTEST2(splinterdb_blob, test_force_close_releases_live_handles)
 
 CTEST2(splinterdb_blob, test_reject_invalid_arguments)
 {
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->db));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->db));
    message handle = {0};
    ASSERT_EQUAL(
       EINVAL, splinterdb_blob_create(data->db, slice_create(1, NULL), &handle));
@@ -544,7 +554,7 @@ CTEST2(splinterdb_blob, test_reject_invalid_arguments)
 
 CTEST2(splinterdb_blob, test_release_middle_head_and_tail_handles)
 {
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->db));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->db));
    message handles[5] = {0};
    for (uint64 i = 0; i < ARRAY_SIZE(handles); i++) {
       char value = 'a' + i;
@@ -578,7 +588,7 @@ CTEST2(splinterdb_blob, test_release_middle_head_and_tail_handles)
 CTEST2(splinterdb_blob, test_failed_creation_releases_allocations)
 {
    data->cfg.disk_size = 64 * Mega;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->db));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->db));
    allocator *al     = (allocator *)splinterdb_get_allocator_handle(data->db);
    uint64     before = blob_test_in_use_bytes(al);
    char       byte   = 'x';
@@ -628,7 +638,7 @@ CTEST2(splinterdb_blob, test_same_message_for_insert_and_update)
    for (unsigned use_log = 0; use_log < 2; use_log++) {
       data->cfg.use_log = use_log;
       for (unsigned variant = 0; variant < ARRAY_SIZE(sizes); variant++) {
-         ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->db));
+         ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->db));
          const uint64 length = sizes[variant];
          char        *bytes  = malloc(length + 4);
          ASSERT_TRUE(bytes != NULL);
@@ -697,7 +707,8 @@ CTEST2(splinterdb_blob, test_same_message_for_insert_and_update)
             } else if (phase == 1) {
                ASSERT_EQUAL(0, splinterdb_durable_barrier(data->db, NULL));
                ASSERT_EQUAL(0, splinterdb_close(&data->db, FALSE));
-               ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->db));
+               ASSERT_EQUAL(0,
+                            splinterdb_open(&data->env, &data->cfg, &data->db));
             }
          }
          free(bytes);
@@ -710,7 +721,7 @@ CTEST2(splinterdb_blob, test_same_message_for_insert_and_update)
 /* An iterator which cannot read a value must say so, and not move on. */
 CTEST2(splinterdb_blob, test_iterator_keeps_failure_to_read_value)
 {
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->db));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->db));
    char value[2 * 4096];
    memset(value, 0x39, sizeof(value));
    slice expected = slice_create(sizeof(value), value);

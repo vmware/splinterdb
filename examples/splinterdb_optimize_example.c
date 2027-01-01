@@ -65,10 +65,17 @@ main(int argc, char **argv)
    data_config data_cfg;
    default_data_config_init(&data_cfg);
 
+   splinterdb_env        env;
+   splinterdb_env_config env_cfg = {.cache_size = opts.cache_size};
+   rc                            = splinterdb_env_init(&env, &env_cfg);
+   if (rc != 0) {
+      fprintf(stderr, "splinterdb_env_init failed: %d\n", rc);
+      return rc;
+   }
+
    splinterdb_config splinterdb_cfg;
    memset(&splinterdb_cfg, 0, sizeof(splinterdb_cfg));
    splinterdb_cfg.filename                = opts.filename;
-   splinterdb_cfg.cache_size              = opts.cache_size;
    splinterdb_cfg.disk_size               = opts.disk_size;
    splinterdb_cfg.data_cfg                = &data_cfg;
    splinterdb_cfg.num_normal_bg_threads   = opts.num_normal_bg_threads;
@@ -78,7 +85,7 @@ main(int argc, char **argv)
    }
 
    splinterdb *spl = NULL;
-   rc              = splinterdb_open(&splinterdb_cfg, &spl);
+   rc              = splinterdb_open(&env, &splinterdb_cfg, &spl);
    if (rc != 0) {
       fprintf(stderr, "splinterdb_open(%s) failed: %d\n", opts.filename, rc);
       return rc;
@@ -111,6 +118,11 @@ main(int argc, char **argv)
    int close_rc = splinterdb_close(&spl, FALSE);
    if (close_rc != 0) {
       fprintf(stderr, "splinterdb_close failed: %d\n", close_rc);
+   } else {
+      close_rc = splinterdb_env_deinit(&env);
+      if (close_rc != 0) {
+         fprintf(stderr, "splinterdb_env_deinit failed: %d\n", close_rc);
+      }
    }
    return rc != 0 ? rc : close_rc;
 }

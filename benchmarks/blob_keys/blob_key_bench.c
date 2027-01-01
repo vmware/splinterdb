@@ -154,8 +154,7 @@ setup(bench *b)
                           b->io_cfg.page_size,
                           b->io_cfg.extent_size,
                           b->opt.cache_mib * MIB,
-                          "/dev/null",
-                          TRUE);
+                          "/dev/null");
    uint64 workers[NUM_TASK_TYPES] = {0};
    CHECK(task_system_config_init(&b->task_cfg, TRUE, workers));
    b->io = io_handle_create(&b->io_cfg, b->hid);
@@ -165,7 +164,8 @@ setup(bench *b)
       &b->al, &b->al_cfg, b->io, b->hid, platform_get_module_id()));
    CHECK(clockcache_init(
       &b->clock, &b->cc_cfg, "blob-keys", b->hid, platform_get_module_id()));
-   CHECK(clockcache_mount(&b->cc, &b->clock, b->io, (allocator *)&b->al, 0));
+   CHECK(
+      clockcache_mount(&b->cc, &b->clock, b->io, (allocator *)&b->al, 0, TRUE));
    CHECK(blob_key_config_init(
       &b->codec, (cache *)&b->cc, b->opt.blob, b->opt.prefix));
    btree_config_init(&b->tree_cfg, &b->cc_cfg.super, &b->codec.data_cfg);
@@ -574,6 +574,7 @@ cleanup:
    free(b.corpus);
    free(b.lengths);
    free(b.order);
+   clockcache_unmount(&b.cc);
    clockcache_deinit(&b.clock);
    rc_allocator_deinit(&b.al);
    task_system_deinit(&b.tasks);

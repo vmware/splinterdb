@@ -209,23 +209,37 @@ typedef struct {
  */
 CTEST_DATA(splinterdb_quick)
 {
-   splinterdb       *kvsb;
-   splinterdb_config cfg;
+   splinterdb_env_config env_cfg;
+   splinterdb_env        env;
+   splinterdb           *kvsb;
+   splinterdb_config     cfg;
 
    comparison_counting_data_config default_data_cfg;
    final_merge_data_config         final_merge_cfg;
 };
 
+/* Replaces the environment by another one, which has a cache of this size. */
+static void
+replace_env(struct CTEST_IMPL_DATA_SNAME(splinterdb_quick) * data,
+            uint64 cache_size)
+{
+   ASSERT_EQUAL(0, splinterdb_env_deinit(&data->env));
+   data->env_cfg.cache_size = cache_size;
+   ASSERT_EQUAL(0, splinterdb_env_init(&data->env, &data->env_cfg));
+}
 
 // Optional setup function for suite, called before every test in suite
 CTEST_SETUP(splinterdb_quick)
 {
    default_data_config_init(&data->default_data_cfg.super);
    create_default_cfg(&data->cfg, &data->default_data_cfg.super);
-   data->cfg.use_shmem =
-      config_parse_use_shmem(Ctest_argc, (char **)Ctest_argv);
+   data->env_cfg = (splinterdb_env_config){
+      .cache_size = 256 * Mega,
+      .use_shmem  = config_parse_use_shmem(Ctest_argc, (char **)Ctest_argv),
+   };
+   ASSERT_EQUAL(0, splinterdb_env_init(&data->env, &data->env_cfg));
 
-   int rc = splinterdb_create(&data->cfg, &data->kvsb);
+   int rc = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
    ASSERT_TRUE(TEST_MAX_VALUE_SIZE
                < MAX_INLINE_MESSAGE_SIZE(IO_DEFAULT_PAGE_SIZE));
@@ -237,6 +251,7 @@ CTEST_TEARDOWN(splinterdb_quick)
    if (data->kvsb) {
       ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    }
+   ASSERT_EQUAL(0, splinterdb_env_deinit(&data->env));
    platform_deregister_thread();
 }
 
@@ -303,7 +318,7 @@ CTEST2(splinterdb_quick, test_allocation_snapshot_failure_rebuilds_on_open)
       ASSERT_TRUE(
          SUCCESS(superblock_read_bootstrap(data->cfg.filename, &image)));
       ASSERT_EQUAL_U(0, image.allocation_state_addr);
-      ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+      ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
       splinterdb_lookup_result result;
       splinterdb_lookup_result_init(data->kvsb, &result);
       ASSERT_EQUAL(
@@ -321,6 +336,17 @@ CTEST2(splinterdb_quick, test_allocation_snapshot_failure_rebuilds_on_open)
    }
 }
 
+CTEST2(splinterdb_quick, test_get_env_config_returns_effective_config)
+{
+   const splinterdb_env_config *cfg = splinterdb_env_get_config(&data->env);
+   ASSERT_TRUE(cfg != &data->env_cfg);
+   ASSERT_EQUAL(256 * Mega, cfg->cache_size);
+   ASSERT_EQUAL(IO_DEFAULT_PAGE_SIZE, cfg->page_size);
+   ASSERT_EQUAL(IO_DEFAULT_EXTENT_SIZE, cfg->extent_size);
+   ASSERT_EQUAL(data->env_cfg.use_shmem, cfg->use_shmem);
+   ASSERT_EQUAL(cfg->use_shmem ? 512 * MiB : 0, cfg->shmem_size);
+}
+
 CTEST2(splinterdb_quick, test_get_config_returns_effective_config)
 {
    const splinterdb_config *cfg = splinterdb_get_config(data->kvsb);
@@ -329,13 +355,9 @@ CTEST2(splinterdb_quick, test_get_config_returns_effective_config)
    ASSERT_TRUE(cfg != &data->cfg);
 
    ASSERT_STREQ(TEST_CONFIG_DEFAULT_IO_FILENAME, cfg->filename);
-   ASSERT_EQUAL(256 * Mega, cfg->cache_size);
    ASSERT_EQUAL(127 * Mega, cfg->disk_size);
    ASSERT_TRUE(data->cfg.data_cfg == cfg->data_cfg);
-   ASSERT_EQUAL(data->cfg.use_shmem, cfg->use_shmem);
 
-   ASSERT_EQUAL(IO_DEFAULT_PAGE_SIZE, cfg->page_size);
-   ASSERT_EQUAL(IO_DEFAULT_EXTENT_SIZE, cfg->extent_size);
    ASSERT_EQUAL(IO_DEFAULT_FLAGS, cfg->io_flags);
    ASSERT_EQUAL(IO_DEFAULT_PERMS, cfg->io_perms);
    ASSERT_EQUAL(IO_DEFAULT_ASYNC_QUEUE_DEPTH, cfg->io_async_queue_depth);
@@ -541,7 +563,7 @@ CTEST2(splinterdb_quick, test_durable_barrier)
    int rc = splinterdb_close(&data->kvsb, FALSE);
    ASSERT_EQUAL(0, rc);
    data->cfg.use_log = TRUE;
-   rc                = splinterdb_create(&data->cfg, &data->kvsb);
+   rc                = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    slice key   = slice_create(strlen("durable-key"), "durable-key");
@@ -562,7 +584,8 @@ CTEST2(splinterdb_quick, test_async_durable_barrier_notifications)
          data->cfg.use_log                 = logging;
          data->cfg.num_normal_bg_threads   = workers;
          data->cfg.num_memtable_bg_threads = 0;
-         ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+         ASSERT_EQUAL(0,
+                      splinterdb_create(&data->env, &data->cfg, &data->kvsb));
          ASSERT_EQUAL(0, insert_some_keys(512, data->kvsb));
 
          /* Several checkpoint waits can nest on one task worker. In
@@ -603,7 +626,7 @@ CTEST2(splinterdb_quick, test_async_durable_barrier_notifications)
          ASSERT_TRUE(splinterdb_notification_poll(&closing, &status));
          ASSERT_EQUAL(0, status);
          splinterdb_notification_deinit(&closing);
-         ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+         ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
          splinterdb_iterator *it;
          ASSERT_EQUAL(0, splinterdb_iterator_init(data->kvsb, &it));
          for (uint64 i = 0; i < 512; i++) {
@@ -623,7 +646,7 @@ CTEST2(splinterdb_quick, test_logged_large_value_replaces_old_value)
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    data->cfg.use_log   = TRUE;
    data->cfg.disk_size = 384 * Mega;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
 
    slice user_key =
       slice_create(strlen("oversized-log-value"), "oversized-log-value");
@@ -635,7 +658,7 @@ CTEST2(splinterdb_quick, test_logged_large_value_replaces_old_value)
    /* This used to exceed the flat descriptor's log-page limit. */
    const uint64 value_len = 500 * IO_DEFAULT_EXTENT_SIZE;
    char        *value_data =
-      TYPED_ARRAY_MALLOC(data->cfg.heap_id, value_data, value_len);
+      TYPED_ARRAY_MALLOC(PROCESS_PRIVATE_HEAP_ID, value_data, value_len);
    ASSERT_NOT_NULL(value_data);
    memset(value_data, 'v', value_len);
 
@@ -659,7 +682,7 @@ CTEST2(splinterdb_quick, test_logged_large_value_replaces_old_value)
                    data->kvsb, flat_key, message_from_slice(flat_value), NULL));
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    data->cfg.blob_max_descriptor_size = 128;
-   ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
    splinterdb_lookup_result_init(data->kvsb, &result);
    ASSERT_EQUAL(0, splinterdb_lookup(data->kvsb, flat_key, &result));
    assert_lookup_result_matches_slice(&result, flat_value);
@@ -667,7 +690,7 @@ CTEST2(splinterdb_quick, test_logged_large_value_replaces_old_value)
    assert_lookup_result_matches_slice(&result,
                                       slice_create(value_len, value_data));
    splinterdb_lookup_result_deinit(&result);
-   platform_free(data->cfg.heap_id, value_data);
+   platform_free(PROCESS_PRIVATE_HEAP_ID, value_data);
 }
 
 /* The size of the cache does not limit the size of the disk. */
@@ -675,14 +698,14 @@ CTEST2(splinterdb_quick, test_disk_much_larger_than_cache)
 {
    const int num_keys = 10000;
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-   data->cfg.cache_size        = 64 * Mega;
+   replace_env(data, 64 * Mega);
    data->cfg.memtable_capacity = 8 * Mega;
    data->cfg.disk_size         = 256 * Giga;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
    ASSERT_EQUAL(0, insert_some_keys(num_keys, data->kvsb));
 
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-   ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
    splinterdb_iterator *it = NULL;
    ASSERT_EQUAL(0, splinterdb_iterator_init(data->kvsb, &it));
    int i = 0;
@@ -807,7 +830,7 @@ CTEST2(splinterdb_quick, test_result_auto_registration_with_stats)
 {
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    data->cfg.use_stats = TRUE;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
    ASSERT_EQUAL(
       0,
       splinterdb_insert(
@@ -826,9 +849,8 @@ CTEST2(splinterdb_quick, test_result_auto_registration_with_stats)
 CTEST2(splinterdb_quick, test_stats_reset_clears_cache_io)
 {
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-   data->cfg.use_stats       = TRUE;
-   data->cfg.cache_use_stats = TRUE;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   data->cfg.use_stats = TRUE;
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
    slice key   = slice_create(3, "key");
    slice value = slice_create(5, "value");
    ASSERT_EQUAL(
@@ -913,7 +935,7 @@ CTEST2(splinterdb_quick, test_final_merge_error_propagation)
    cfg->merge_blocked            = FALSE;
    cfg->merge_release            = FALSE;
    data->cfg.data_cfg            = &cfg->super;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
    core_handle *core = (core_handle *)splinterdb_get_trunk_handle(data->kvsb);
 
    // Cover both inline updates and materialization of a blob update.
@@ -979,7 +1001,7 @@ CTEST2(splinterdb_quick, test_fetch_and_update_catches_up_after_rotation)
    cfg->merge_blocked            = FALSE;
    cfg->merge_release            = FALSE;
    data->cfg.data_cfg            = &cfg->super;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
 
    slice key         = slice_create(12, "rotation-key");
    slice lower       = slice_create(5, "lower");
@@ -1043,7 +1065,8 @@ CTEST2(splinterdb_quick, test_fetch_and_update_catch_up_retain_failure)
          cfg->super.merge_tuples       = final_merge_test_merge;
          cfg->super.merge_tuples_final = final_merge_test_finalize;
          data->cfg.data_cfg            = &cfg->super;
-         ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+         ASSERT_EQUAL(0,
+                      splinterdb_create(&data->env, &data->cfg, &data->kvsb));
 
          slice key         = slice_create(12, "catch-up-key");
          slice lower       = slice_create(5, "lower");
@@ -1121,7 +1144,7 @@ CTEST2(splinterdb_quick, test_fetch_and_update_rejects_incorporated_boundary)
    cfg->merge_blocked            = FALSE;
    cfg->merge_release            = FALSE;
    data->cfg.data_cfg            = &cfg->super;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
 
    slice key         = slice_create(12, "boundary-key");
    slice lower       = slice_create(5, "lower");
@@ -1182,7 +1205,7 @@ CTEST2(splinterdb_quick, test_range_init_error_cleanup_preserves_branches)
    cfg->fail                     = FALSE;
    cfg->calls                    = 0;
    data->cfg.data_cfg            = &cfg->super;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
 
    // Keep a compacted branch and a mutable memtable in the failed iterator.
    slice old_key = slice_create(3, "zzz");
@@ -1227,7 +1250,7 @@ CTEST2(splinterdb_quick, stats_survive_worker_exit)
 {
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    data->cfg.use_stats = TRUE;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
 
    enum { NUM_WORKERS = 4, NUM_ROUNDS = 2 };
    const core_handle *core     = splinterdb_get_trunk_handle(data->kvsb);
@@ -1290,7 +1313,7 @@ CTEST2(splinterdb_quick, scratch_failure_leaves_logged_insert_retryable)
 {
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    data->cfg.use_log = TRUE;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
 
    // The thread has no cached scratch. Fail just the first allocation.
    platform_memory_fault_config saved;
@@ -1326,7 +1349,7 @@ CTEST2(splinterdb_quick, stats_reset_excludes_active_operations)
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    create_default_cfg(&data->cfg, &data->default_data_cfg.super);
    data->cfg.use_stats = TRUE;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
 
    enum { NUM_WORKERS = 4 };
    pthread_t               threads[NUM_WORKERS];
@@ -1456,7 +1479,7 @@ CTEST2(splinterdb_quick, test_value_size_gt_max_value_size)
    size_t too_large_value_len = 3 * IO_DEFAULT_PAGE_SIZE + 123;
    char  *too_large_value_data;
    too_large_value_data = TYPED_ARRAY_MALLOC(
-      data->cfg.heap_id, too_large_value_data, too_large_value_len);
+      PROCESS_PRIVATE_HEAP_ID, too_large_value_data, too_large_value_len);
    memset(too_large_value_data, 'z', too_large_value_len);
    slice too_large_value =
       slice_create(too_large_value_len, too_large_value_data);
@@ -1484,7 +1507,7 @@ CTEST2(splinterdb_quick, test_value_size_gt_max_value_size)
    splinterdb_lookup_result_deinit(&result);
 
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-   rc = splinterdb_open(&data->cfg, &data->kvsb);
+   rc = splinterdb_open(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    splinterdb_lookup_result_init(data->kvsb, &result);
@@ -1499,15 +1522,15 @@ CTEST2(splinterdb_quick, test_value_size_gt_max_value_size)
    ASSERT_EQUAL(0, slice_lex_cmp(too_large_value, value));
 
    splinterdb_lookup_result_deinit(&result);
-   platform_free(data->cfg.heap_id, too_large_value_data);
+   platform_free(PROCESS_PRIVATE_HEAP_ID, too_large_value_data);
 }
 
 CTEST2(splinterdb_quick, test_large_lookup_survives_memtable_recycle)
 {
    size_t large_value_len = 3 * IO_DEFAULT_PAGE_SIZE + 123;
    char  *large_value_data;
-   large_value_data =
-      TYPED_ARRAY_MALLOC(data->cfg.heap_id, large_value_data, large_value_len);
+   large_value_data = TYPED_ARRAY_MALLOC(
+      PROCESS_PRIVATE_HEAP_ID, large_value_data, large_value_len);
    memset(large_value_data, 'z', large_value_len);
    slice large_value = slice_create(large_value_len, large_value_data);
    slice user_key    = slice_create(sizeof("foo"), "foo");
@@ -1550,7 +1573,7 @@ CTEST2(splinterdb_quick, test_large_lookup_survives_memtable_recycle)
    ASSERT_EQUAL(0, slice_lex_cmp(large_value, value));
 
    splinterdb_lookup_result_deinit(&result);
-   platform_free(data->cfg.heap_id, large_value_data);
+   platform_free(PROCESS_PRIVATE_HEAP_ID, large_value_data);
 }
 
 CTEST2(splinterdb_quick, test_iterator_survives_memtable_recycle)
@@ -2363,7 +2386,7 @@ CTEST2(splinterdb_quick, test_branch_prefix_roundtrip)
       data->default_data_cfg.super.key_compare_is_lexical = enabled;
       data->default_data_cfg.super.key_compare            = prefix_test_compare;
       data->cfg.blob_key_prefix_size                      = 128;
-      ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+      ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
       char keybuf[64];
       for (uint64 i = 0; i < count; i++) {
          slice k = prefix_test_key(keybuf, i * 2);
@@ -2480,7 +2503,7 @@ CTEST2(splinterdb_quick, test_branch_prefix_roundtrip)
       /* Creation policy must not change interpretation of existing leaves. */
       data->default_data_cfg.super.key_compare_is_lexical = !enabled;
       data->cfg.blob_key_prefix_size                      = 64;
-      ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+      ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
       core = (core_handle *)splinterdb_get_trunk_handle(data->kvsb);
       ASSERT_TRUE(SUCCESS(core_range_iterator_init(
          core, &probe, &(const core_range_iterator_init_options){0})));
@@ -3333,7 +3356,7 @@ CTEST2(splinterdb_quick, test_rewriting_keys_does_not_grow_trunk)
    data->cfg.memtable_capacity = 1 * Mega;
    data->cfg.fanout            = 2;
    data->cfg.disk_size         = 384 * Mega;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
    core_handle *core = (core_handle *)splinterdb_get_trunk_handle(data->kvsb);
 
    const uint64 num_keys     = 100000;
@@ -3384,7 +3407,7 @@ CTEST2(splinterdb_quick, test_close_and_reopen)
    // Close and re-open the database
    rc = splinterdb_close(&data->kvsb, FALSE);
    ASSERT_EQUAL(0, rc);
-   rc = splinterdb_open(&data->cfg, &data->kvsb);
+   rc = splinterdb_open(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    slice value;
@@ -3419,7 +3442,7 @@ CTEST2(splinterdb_quick, test_logged_close_and_reopen)
    int rc = splinterdb_close(&data->kvsb, FALSE);
    ASSERT_EQUAL(0, rc);
    data->cfg.use_log = TRUE;
-   rc                = splinterdb_create(&data->cfg, &data->kvsb);
+   rc                = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    slice        user_key = slice_create(strlen("logged-key"), "logged-key");
@@ -3431,7 +3454,7 @@ CTEST2(splinterdb_quick, test_logged_close_and_reopen)
 
    rc = splinterdb_close(&data->kvsb, FALSE);
    ASSERT_EQUAL(0, rc);
-   rc = splinterdb_open(&data->cfg, &data->kvsb);
+   rc = splinterdb_open(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    splinterdb_lookup_result result;
@@ -3474,7 +3497,7 @@ CTEST2(splinterdb_quick, test_repeated_insert_close_reopen)
       rc = splinterdb_close(&data->kvsb, FALSE);
       ASSERT_EQUAL(0, rc);
 
-      rc = splinterdb_open(&data->cfg, &data->kvsb);
+      rc = splinterdb_open(&data->env, &data->cfg, &data->kvsb);
       ASSERT_EQUAL(0, rc);
    }
 }
@@ -3487,7 +3510,7 @@ CTEST2(splinterdb_quick, test_custom_data_config)
    // Tear down default instance, and create a new one.
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    data->cfg.data_cfg = test_data_config;
-   int rc             = splinterdb_create(&data->cfg, &data->kvsb);
+   int rc             = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    const size_t key_len   = 3;
@@ -3593,7 +3616,7 @@ CTEST2(splinterdb_quick, test_existence_only_trunk_lookup_skips_branches)
    create_default_cfg(&data->cfg, &data->default_data_cfg.super);
    data->cfg.use_stats = 1;
 
-   int rc = splinterdb_create(&data->cfg, &data->kvsb);
+   int rc = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    slice user_key = slice_create(strlen("trunk-key"), "trunk-key");
@@ -3604,7 +3627,7 @@ CTEST2(splinterdb_quick, test_existence_only_trunk_lookup_skips_branches)
    ASSERT_EQUAL(0, rc);
 
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-   rc = splinterdb_open(&data->cfg, &data->kvsb);
+   rc = splinterdb_open(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    core_handle *core = (core_handle *)splinterdb_get_trunk_handle(data->kvsb);
@@ -3708,7 +3731,7 @@ CTEST2(splinterdb_quick, test_write_api_old_result_custom_merge_semantics)
 {
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    data->cfg.data_cfg = test_data_config;
-   int rc             = splinterdb_create(&data->cfg, &data->kvsb);
+   int rc             = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    slice       user_key  = slice_create(strlen("merge-key"), "merge-key");
@@ -3760,7 +3783,7 @@ CTEST2(splinterdb_quick, test_write_api_old_result_merges_memtable_and_trunk)
 {
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    data->cfg.data_cfg = test_data_config;
-   int rc             = splinterdb_create(&data->cfg, &data->kvsb);
+   int rc             = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    slice user_key  = slice_create(strlen("trunk-merge-key"), "trunk-merge-key");
@@ -3772,7 +3795,7 @@ CTEST2(splinterdb_quick, test_write_api_old_result_merges_memtable_and_trunk)
    ASSERT_EQUAL(0, rc);
 
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-   rc = splinterdb_open(&data->cfg, &data->kvsb);
+   rc = splinterdb_open(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    msg.ref_count = 4;
@@ -3812,7 +3835,7 @@ CTEST2(splinterdb_quick, test_write_api_old_result_respects_trunk_delete_shadow)
    ASSERT_EQUAL(0, rc);
 
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-   rc = splinterdb_open(&data->cfg, &data->kvsb);
+   rc = splinterdb_open(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    rc = splinterdb_delete(data->kvsb, user_key, NULL);
@@ -3880,7 +3903,7 @@ CTEST2(splinterdb_quick, test_immutable_branch_custom_comparator)
    data->default_data_cfg.super.key_compare = nonlexical_branch_test_compare;
    data->default_data_cfg.super.key_hash    = nonlexical_branch_test_hash;
    data->default_data_cfg.super.key_compare_is_lexical = FALSE;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
 
    char  keybuf[16], otherbuf[16];
    slice first  = nonlexical_branch_test_key(keybuf, 0);
@@ -3902,7 +3925,7 @@ CTEST2(splinterdb_quick, test_immutable_branch_custom_comparator)
    core_handle *core = (core_handle *)splinterdb_get_trunk_handle(data->kvsb);
    ASSERT_TRUE(SUCCESS(core_checkpoint(core, 0)));
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-   ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
    core = (core_handle *)splinterdb_get_trunk_handle(data->kvsb);
 
    core_range_iterator probe;
@@ -4096,7 +4119,7 @@ CTEST2(splinterdb_quick, test_iterator_custom_comparator)
    data->default_data_cfg.super.key_compare_is_lexical = FALSE;
    data->default_data_cfg.num_comparisons              = 0;
 
-   int rc = splinterdb_create(&data->cfg, &data->kvsb);
+   int rc = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    const int num_inserts = 50;
@@ -4142,7 +4165,7 @@ CTEST2(splinterdb_quick, test_iterator_init_bug)
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    data->cfg.data_cfg = test_data_config;
 
-   int rc = splinterdb_create(&data->cfg, &data->kvsb);
+   int rc = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    // Iterator init should find nothing when no keys were inserted, yet.
@@ -4193,7 +4216,7 @@ CTEST2(splinterdb_quick, test_splinterdb_create_w_background_threads)
    data->cfg.num_normal_bg_threads   = 1;
    data->cfg.num_memtable_bg_threads = 1;
 
-   int rv = splinterdb_create(&data->cfg, &data->kvsb);
+   int rv = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rv);
 }
 
@@ -4214,7 +4237,7 @@ CTEST2(splinterdb_quick, test_splinterdb_create_w_all_background_threads)
    data->cfg.num_normal_bg_threads   = (MAX_THREADS - 2);
    data->cfg.num_memtable_bg_threads = 1;
 
-   int rv = splinterdb_create(&data->cfg, &data->kvsb);
+   int rv = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rv);
 }
 
@@ -4228,11 +4251,9 @@ CTEST2(splinterdb_quick, test_splinterdb_create_w_all_background_threads)
 static void
 create_default_cfg(splinterdb_config *out_cfg, data_config *default_data_cfg)
 {
-   *out_cfg = (splinterdb_config){.filename   = TEST_CONFIG_DEFAULT_IO_FILENAME,
-                                  .cache_size = 256 * Mega,
-                                  .disk_size  = 127 * Mega,
-                                  .use_shmem  = FALSE,
-                                  .data_cfg   = default_data_cfg};
+   *out_cfg = (splinterdb_config){.filename  = TEST_CONFIG_DEFAULT_IO_FILENAME,
+                                  .disk_size = 127 * Mega,
+                                  .data_cfg  = default_data_cfg};
 }
 
 static uint64
@@ -4797,7 +4818,7 @@ CTEST2(splinterdb_quick, test_filtered_range_merges_only_matching_keys)
 
    /* Persist/reopen, then cover exclusive bounds, no match, and opt-out. */
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-   ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
    splinterdb_iterator *it = NULL;
    ASSERT_EQUAL(
       0,
@@ -4871,7 +4892,7 @@ CTEST2(splinterdb_quick, test_filtered_range_crosses_empty_trunk_leaves)
    data->default_data_cfg.super.key_hash = hash_range_sparse_hash;
    data->cfg.memtable_capacity           = 4 * MiB;
    data->cfg.fanout                      = 2;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
    core_handle *core = (core_handle *)splinterdb_get_trunk_handle(data->kvsb);
    /* Keep a viable memtable while forcing small trunk leaves for the scan. */
    ((trunk_config *)core->trunk_context.cfg)->incorporation_size_kv_bytes =
@@ -4890,7 +4911,7 @@ CTEST2(splinterdb_quick, test_filtered_range_crosses_empty_trunk_leaves)
    ASSERT_TRUE(SUCCESS(trunk_get_height(&core->trunk_context, &height)));
    ASSERT_TRUE(height > 0);
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-   ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
    for (int forwards = 0; forwards < 2; forwards++) {
       bool                 no_match = false;
       uint64               hash_key = 0;
@@ -5152,7 +5173,7 @@ CTEST2(splinterdb_quick, test_filtered_range_persisted_mixed_seeds)
    data->cfg.fanout                                = 2;
    data->cfg.num_normal_bg_threads                 = 0;
    data->cfg.num_memtable_bg_threads               = 0;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
    const uint64           per_seed = 4096;
    const uint64           total    = 2 * per_seed;
    range_mixed_seed_value initial  = {.addend = 1};
@@ -5187,7 +5208,7 @@ CTEST2(splinterdb_quick, test_filtered_range_persisted_mixed_seeds)
       }
       force_flush_current_memtable(data->kvsb);
       ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-      ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+      ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
    }
    /* Neither persisted construction seed equals the current default. */
    range_mixed_seed_construction_config(data->kvsb, 99);
@@ -5486,7 +5507,7 @@ CTEST2(splinterdb_quick, test_filtered_range_context_survives_thread_handoff)
    for (unsigned persisted = 0; persisted < 2; persisted++) {
       if (persisted) {
          ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-         ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+         ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
       }
       filtered_iterator_handoff handoff = {
          .db     = data->kvsb,
@@ -5570,7 +5591,7 @@ CTEST2(splinterdb_quick, test_iterator_thread_handoff)
    for (unsigned persisted = 0; persisted < 2; persisted++) {
       if (persisted) {
          ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-         ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+         ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
       }
       iterator_handoff handoff = {.db = data->kvsb};
       ASSERT_EQUAL(0, splinterdb_iterator_init(data->kvsb, &handoff.itor));
@@ -5605,10 +5626,10 @@ CTEST2(splinterdb_quick, test_iterator_thread_handoff)
 CTEST2(splinterdb_quick, test_blob_tree_crash_recovery)
 {
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
+   replace_env(data, 1024 * Mega);
    data->cfg.use_log                   = TRUE;
    data->cfg.disk_size                 = 384 * Mega;
    data->cfg.memtable_capacity         = 128 * Mega;
-   data->cfg.cache_size                = 1024 * Mega;
    data->cfg.checkpoint_log_size_bytes = UINT64_MAX;
    data->cfg.num_normal_bg_threads     = 0;
    data->cfg.num_memtable_bg_threads   = 0;
@@ -5621,7 +5642,7 @@ CTEST2(splinterdb_quick, test_blob_tree_crash_recovery)
    if (child_mode != NULL) {
       bool32      corrupt = child_mode[0] == '1';
       splinterdb *db;
-      if (splinterdb_create(&data->cfg, &db) != 0)
+      if (splinterdb_create(&data->env, &data->cfg, &db) != 0)
          _exit(10);
       if (splinterdb_insert(db, prefix, message_from_slice(small), NULL) != 0)
          _exit(11);
@@ -5647,7 +5668,7 @@ CTEST2(splinterdb_quick, test_blob_tree_crash_recovery)
          platform_status    rc =
             shard_log_iterator_create(cc,
                                       (shard_log_config *)core->cfg.log_cfg,
-                                      data->cfg.heap_id,
+                                      PROCESS_PRIVATE_HEAP_ID,
                                       log_get_head(core->log),
                                       0,
                                       &iter);
@@ -5684,7 +5705,7 @@ CTEST2(splinterdb_quick, test_blob_tree_crash_recovery)
          cache_unlock(cc, &page);
          cache_unclaim(cc, &page);
          writeback_set set;
-         writeback_set_init(&set, cc, data->cfg.heap_id);
+         writeback_set_init(&set, cc, PROCESS_PRIVATE_HEAP_ID);
          if (!SUCCESS(writeback_set_add_page(&set, &page, PAGE_TYPE_BLOB)))
             _exit(23);
          cache_unget(cc, &page);
@@ -5711,8 +5732,10 @@ CTEST2(splinterdb_quick, test_blob_tree_crash_recovery)
       ASSERT_EQUAL(pid, waitpid(pid, &status, 0));
       ASSERT_TRUE(WIFEXITED(status));
       ASSERT_EQUAL(0, WEXITSTATUS(status));
+      // After a fork, no database can be opened in the same shared memory.
+      replace_env(data, data->env_cfg.cache_size);
       for (uint64 reopen = 0; reopen < 2; reopen++) {
-         ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+         ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
          splinterdb_lookup_result result;
          splinterdb_lookup_result_init(data->kvsb, &result);
          ASSERT_EQUAL(0, splinterdb_lookup(data->kvsb, prefix, &result));
@@ -5743,7 +5766,7 @@ CTEST2(splinterdb_quick, test_blob_tree_crash_recovery)
       }
    }
    /* Keep the fixture's usual close path valid. */
-   ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
 }
 
 /* Exercise logical keys across all layers, including keys whose lengths do not
@@ -5809,7 +5832,8 @@ CTEST2(splinterdb_quick, test_large_keys_public_operations)
             data->cfg.blob_key_prefix_size = 256;
             data->cfg.disk_size            = 512 * Mega;
             data->cfg.memtable_capacity    = 8 * Mega;
-            ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+            ASSERT_EQUAL(
+               0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
             uint64                   length = lengths[n];
             splinterdb_lookup_result result;
             splinterdb_lookup_result_init(data->kvsb, &result);
@@ -5831,7 +5855,8 @@ CTEST2(splinterdb_quick, test_large_keys_public_operations)
                   /* Old branches retain P=256 while the new instance uses
                    * P=128. Lookups must take the configuration fallback. */
                   data->cfg.blob_key_prefix_size = 128;
-                  ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+                  ASSERT_EQUAL(
+                     0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
                   splinterdb_lookup_result_init(data->kvsb, &result);
                }
                for (uint64 i = 0; i < count; i++) {
@@ -5927,9 +5952,9 @@ CTEST2(splinterdb_quick, test_large_keys_public_operations)
 CTEST2(splinterdb_quick, test_large_key_crash_recovery)
 {
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
+   replace_env(data, 512 * Mega);
    data->cfg.disk_size                 = 384 * Mega;
    data->cfg.memtable_capacity         = 64 * Mega;
-   data->cfg.cache_size                = 512 * Mega;
    data->cfg.checkpoint_log_size_bytes = UINT64_MAX;
    data->cfg.num_normal_bg_threads     = 0;
    data->cfg.num_memtable_bg_threads   = 0;
@@ -5945,7 +5970,7 @@ CTEST2(splinterdb_quick, test_large_key_crash_recovery)
       data->cfg.use_log   = child_mode[0] != '0';
       bool32      corrupt = child_mode[0] == '2';
       splinterdb *db;
-      if (splinterdb_create(&data->cfg, &db) != 0)
+      if (splinterdb_create(&data->env, &data->cfg, &db) != 0)
          _exit(10);
       if (splinterdb_insert(db, prefix, message_from_slice(small), NULL) != 0)
          _exit(11);
@@ -5966,7 +5991,7 @@ CTEST2(splinterdb_quick, test_large_key_crash_recovery)
          if (!SUCCESS(
                 shard_log_iterator_create(cc,
                                           (shard_log_config *)core->cfg.log_cfg,
-                                          data->cfg.heap_id,
+                                          PROCESS_PRIVATE_HEAP_ID,
                                           log_get_head(core->log),
                                           0,
                                           &it)))
@@ -6013,7 +6038,7 @@ CTEST2(splinterdb_quick, test_large_key_crash_recovery)
          cache_unlock(cc, &page);
          cache_unclaim(cc, &page);
          writeback_set set;
-         writeback_set_init(&set, cc, data->cfg.heap_id);
+         writeback_set_init(&set, cc, PROCESS_PRIVATE_HEAP_ID);
          if (!SUCCESS(writeback_set_add_page(&set, &page, PAGE_TYPE_BLOB)))
             _exit(24);
          cache_unget(cc, &page);
@@ -6045,8 +6070,10 @@ CTEST2(splinterdb_quick, test_large_key_crash_recovery)
       ASSERT_EQUAL(pid, waitpid(pid, &status, 0));
       ASSERT_TRUE(WIFEXITED(status));
       ASSERT_EQUAL(0, WEXITSTATUS(status));
+      // After a fork, no database can be opened in the same shared memory.
+      replace_env(data, data->env_cfg.cache_size);
       for (uint64 reopen = 0; reopen < 2; reopen++) {
-         ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+         ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
          splinterdb_lookup_result result;
          splinterdb_lookup_result_init(data->kvsb, &result);
          ASSERT_EQUAL(0, splinterdb_lookup(data->kvsb, prefix, &result));
@@ -6062,5 +6089,5 @@ CTEST2(splinterdb_quick, test_large_key_crash_recovery)
       }
    }
    free(bytes);
-   ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
 }

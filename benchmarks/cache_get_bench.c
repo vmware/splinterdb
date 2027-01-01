@@ -145,11 +145,11 @@ bench_cache_init(bench_cache       *cc,
                  platform_heap_id   hid)
 {
    clockcache_config_init(
-      cfg, io_cfg->page_size, io_cfg->extent_size, capacity, NULL, FALSE);
+      cfg, io_cfg->page_size, io_cfg->extent_size, capacity, NULL);
    platform_status rc = clockcache_init(
       &cc->clock, cfg, "cache_get_bench", hid, platform_get_module_id());
    return SUCCESS(rc)
-             ? clockcache_mount(&cc->disk, &cc->clock, io, al, capacity)
+             ? clockcache_mount(&cc->disk, &cc->clock, io, al, capacity, FALSE)
              : rc;
 }
 

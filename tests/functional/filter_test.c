@@ -1398,6 +1398,7 @@ filter_test(int argc, char *argv[])
                             hid,
                             platform_get_module_id());
    platform_assert_status_ok(rc);
+   cc->disk.use_stats = system_cfg.splinter_cfg.use_stats;
 
    uint64 rflimit = routing_filter_max_fingerprints(
       (cache_config *)&system_cfg.cache_cfg, &system_cfg.filter_cfg);

@@ -1,11 +1,11 @@
 # One cache for several disks
 
-Several databases can share a cache. Then the memory goes to the pages which are
-used most, whichever database they belong to. Inside, the cache serves several
-disks, one for each database. A disk here is a file or a device, together with
-its I/O handle and its allocator. This page explains how that works, for those
-who want to change it. [docs/usage.md](usage.md#sharing-a-cache) explains how
-to use it.
+Databases in the same environment share its cache. So the memory goes to the
+pages which are used most, whichever database they belong to. Inside, the cache
+serves several disks, one for each database. A disk here is a file or a device,
+together with its I/O handle and its allocator. This page explains how that
+works, for those who want to change it. [docs/usage.md](usage.md#environments)
+explains how to use it.
 
 - Pointers on a disk are plain addresses on that disk. So it can be mounted in
   any cache, next to any other disks.
@@ -13,18 +13,23 @@ to use it.
   works with a `cache *`, such as the B-trees and the trunk, knows nothing about
   other disks.
 - Disks can be mounted and unmounted while others are in use.
-- A database which does not share its cache works in the same way. It is the
-  only disk in its cache.
+- A database which is alone in its environment works in the same way. Its disk
+  is the only one in the cache.
 
 ## Interface
 
-Applications create a cache, and then open databases in it.
+Applications initialize an environment, and then open databases in it.
 
 ```c
-rc = splinterdb_cache_create(&cache_cfg, &cache);
-cfg.cache = cache; // NULL means a cache of its own
-rc = splinterdb_open(&cfg, &db);
+rc = splinterdb_env_init(&env, &env_cfg);
+rc = splinterdb_open(&env, &cfg, &db);
 ```
+
+[`splinterdb_env.c`](../src/splinterdb_env.c) implements environments. Each has
+one `clockcache` and one heap, from which all of its databases get their memory.
+The `splinterdb_env` of the application only points to them, and counts the
+databases which the process has open. So if processes share the environment,
+each has its own count.
 
 `splinterdb_open()` mounts the disk of the database, and `splinterdb_close()`
 unmounts it. Mounting a disk creates a handle for it. The handle is a `cache`,
@@ -32,7 +37,7 @@ and the addresses which are passed to it are addresses on its disk. Inside, a
 database does this.
 
 ```c
-rc = clockcache_mount(&disk, &cc, io, al, max_pinned_bytes);
+rc = clockcache_mount(&disk, &cc, io, al, max_pinned_bytes, use_stats);
 rc = core_mount(&spl, &cfg, al, &disk.super, io, ...);
 ...
 rc = core_unmount(&spl, force); // flushes the disk
@@ -41,8 +46,9 @@ clockcache_unmount(&disk);
 ```
 
 The `clockcache` itself is not a `cache`, because an address means nothing
-without a disk. Mounting and unmounting are not in `cache_ops`, just as creating
-a cache is not. [`clockcache.h`](../src/clockcache.h) describes these functions.
+without a disk. Mounting and unmounting are not in `cache_ops`, just as
+initializing a cache is not. [`clockcache.h`](../src/clockcache.h) describes
+these functions.
 
 ## Calls
 
@@ -224,8 +230,9 @@ counter is 0. This is safe for these reasons.
 **Dirty pages** are dropped. A forced close needs that when the disk is broken.
 A normal close has flushed the disk before.
 
-To destroy a cache, there is no need to unmount its disks first.
-`clockcache_deinit()` waits for their I/O, and then drops all pages at once.
+`clockcache_deinit()` can only be called after all disks have been unmounted. So
+`splinterdb_env_deinit()` returns `EBUSY` if the process still has databases
+open.
 
 ## Waiting for I/O
 
@@ -276,34 +283,35 @@ the disk's file, and any of them may have to write back its pages.
 For the same reason, closing a database is not enough for a process to be done
 with its disk. While others still use the database, a process which has closed
 it can still have to write back its pages to get a free one. So the handle and
-the I/O handle are in the memory of the cache, and not in that of the database.
-And each process keeps the file open until it destroys the cache.
+the I/O handle remain in the shared memory, and each process keeps the file open
+until it deinitializes the environment.
 
 **If a process ends without closing a database**, nobody flushes the disk or
 unmounts it. Its dirty pages stay in the cache, and the other processes write
 them back at some time. If somebody opened the database again meanwhile, and
 recovered it, these writes would damage it. So the file is locked, with
 `flock()`, from before the disk is mounted until after it has been unmounted.
-Otherwise, it stays locked until all processes have destroyed the cache or
-ended. Until then, the functions which create or open a database return `EBUSY`,
-whichever cache it would use.
+Otherwise, it stays locked until all processes have deinitialized the
+environment or ended. Until then, the functions which create or open a database
+return `EBUSY`, in any environment.
 
-**To destroy a cache** which others can have, a process only unmaps it. When the
-last one has done that, or has ended, the OS frees the memory. So nobody has to
-count the processes, which would go wrong if one of them crashed.
+**To deinitialize an environment** which others can have, a process only unmaps
+its memory. When the last one has done that, or has ended, the OS frees the
+memory. So nobody has to count the processes, which would go wrong if one of
+them crashed.
 
-A cache in private memory cannot be shared with a child. So as long as a process
-has one, its children cannot use SplinterDB, just as with a private database.
+An environment in private memory cannot be shared with a child. So as long as a
+process has one, its children cannot use SplinterDB.
 
 ## Tests
 
 - [`cache_disks_test.c`](../tests/unit/cache_disks_test.c) tests the cache
   itself, with disks that come and go, disks whose writes fail, and disks which
   are slow or hang.
-- [`splinterdb_cache_test.c`](../tests/unit/splinterdb_cache_test.c) tests
-  databases which share a cache.
+- [`splinterdb_env_test.c`](../tests/unit/splinterdb_env_test.c) tests
+  environments with several databases.
 - [`splinterdb_sharing_test.c`](../tests/unit/splinterdb_sharing_test.c) tests
-  processes which share a cache, and kills some of them.
+  processes which share an environment, and kills some of them.
 
 All disks there have different data at the same addresses, so the tests notice
 if a page gets to the wrong disk.
@@ -313,13 +321,13 @@ if a page gets to the wrong disk.
 [benchmarks/cache_disks](../benchmarks/cache_disks/RESULTS.md) has the results
 and the method.
 
-- **A database with its own cache.** Keys and disks cost point queries in memory
-  about 1% more CPU cycles, and single-threaded inserts 1.5%. All other
-  operations take about as long as before.
-- **Databases which share a cache.** Four databases had one cache of 1 GiB, or
-  four of 256 MiB. When one of them got 90% of the work, reads were 2 to 5 times
-  as fast with the shared cache, and overwrites 1.7 times. When all got equal
-  work, there was no measurable difference.
+- **A database which is alone in its environment.** Keys and disks cost point
+  queries in memory about 1% more CPU cycles, and single-threaded inserts 1.5%.
+  All other operations take about as long as before.
+- **Databases which share an environment.** Four databases had one cache of 1
+  GiB, or four of 256 MiB. When one of them got 90% of the work, reads were 2 to
+  5 times as fast with the shared cache, and overwrites 1.7 times. When all got
+  equal work, there was no measurable difference.
 - **Checkpoints and closing** go through the whole cache. So closing a database
-  took 112 ms in a shared cache of 6 GiB, and 94 ms in a cache of 1.5 GiB of its
-  own.
+  took 112 ms in a shared cache of 6 GiB, and 94 ms if it was alone with a cache
+  of 1.5 GiB.

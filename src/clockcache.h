@@ -41,7 +41,6 @@ typedef struct clockcache_config {
    uint64       page_size;
    uint64       extent_size;
    uint64       capacity;
-   bool32       use_stats;
    char         logfile[MAX_STRING_LENGTH];
 
    // computed
@@ -141,6 +140,7 @@ struct clockcache_disk {
    allocator  *al;
    io_handle  *io;
    uint64      max_pinned_bytes;
+   bool32      use_stats;
 
    cache_stats stats[STATS_STRIPES];
 };
@@ -341,8 +341,7 @@ clockcache_config_init(clockcache_config *cache_config,
                        uint64             page_size,
                        uint64             extent_size,
                        uint64             capacity,
-                       const char        *cache_logfile,
-                       uint64             use_stats);
+                       const char        *cache_logfile);
 
 MIGHT_WAIT platform_status
 clockcache_init(clockcache        *cc,   // OUT
@@ -352,9 +351,7 @@ clockcache_init(clockcache        *cc,   // OUT
                 platform_module_id mid); // IN
 
 /*
- * Nobody may use the cache any more. Disks can still be mounted. Then this
- * waits for their I/O, and drops their pages, even if they are dirty. That
- * takes less time than to unmount them first.
+ * Nobody may use the cache any more, and no disk may be mounted.
  */
 MIGHT_WAIT void
 clockcache_deinit(clockcache *cc); // IN
@@ -371,6 +368,7 @@ clockcache_was_forked(const clockcache *cc);
  * which to use them. Others can use the cache at the same time.
  *
  * The users of the disk must never pin more than max_pinned_bytes at a time.
+ * With use_stats, the cache collects statistics of the disk.
  *
  * Returns STATUS_BAD_PARAM if the cache has other page or extent sizes than the
  * disk. Returns STATUS_LIMIT_EXCEEDED if too many disks are mounted, or if the
@@ -382,11 +380,12 @@ clockcache_was_forked(const clockcache *cc);
  * io has opened.
  */
 MIGHT_SPIN platform_status
-clockcache_mount(clockcache_disk *disk,    // OUT
-                 clockcache      *cc,      // IN
-                 io_handle       *io,      // IN
-                 allocator       *al,      // IN
-                 uint64           max_pinned_bytes); // IN
+clockcache_mount(clockcache_disk *disk,             // OUT
+                 clockcache      *cc,               // IN
+                 io_handle       *io,               // IN
+                 allocator       *al,               // IN
+                 uint64           max_pinned_bytes, // IN
+                 bool32           use_stats);                 // IN
 
 /*
  * Drops the pages of the disk from the cache, even if they are dirty or pinned.

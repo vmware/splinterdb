@@ -428,13 +428,16 @@ make_durable(database *db, bool32 async)
 }
 
 static void
-create_or_open(database *db, const splinterdb_config *cfg, bool32 create)
+create_or_open(database                *db,
+               splinterdb_env          *env,
+               const splinterdb_config *cfg,
+               bool32                   create)
 {
    int rc;
    do {
       db->kvsb = NULL;
-      rc       = create ? splinterdb_create(cfg, &db->kvsb)
-                        : splinterdb_open(cfg, &db->kvsb);
+      rc       = create ? splinterdb_create(env, cfg, &db->kvsb)
+                        : splinterdb_open(env, cfg, &db->kvsb);
    } while (read_failed(rc));
 }
 
@@ -443,9 +446,9 @@ create_or_open(database *db, const splinterdb_config *cfg, bool32 create)
  * N is at least num_safe.
  */
 static void
-reopen(database *db, const splinterdb_config *cfg)
+reopen(database *db, splinterdb_env *env, const splinterdb_config *cfg)
 {
-   create_or_open(db, cfg, FALSE);
+   create_or_open(db, env, cfg, FALSE);
 
    value_id                         found[NUM_KEYS];
    splinterdb_iterator_init_options options = {.struct_size = sizeof(options)};
@@ -558,13 +561,21 @@ do_steps(database *db, uint32 num_steps, uint64 *random)
 }
 
 static void
-run(const splinterdb_config *cfg, uint32 num_steps)
+run(const splinterdb_env_config *env_cfg,
+    const splinterdb_config     *cfg,
+    uint32                       num_steps)
 {
    static database db;
    static database crashed;
    uint64          random = 1;
 
-   create_or_open(&db, cfg, TRUE);
+   splinterdb_env env;
+   int            rc;
+   do {
+      rc = splinterdb_env_init(&env, env_cfg);
+   } while (read_failed(rc));
+
+   create_or_open(&db, &env, cfg, TRUE);
    do_steps(&db, num_steps / 4, &random);
    do_steps(&db, num_steps / 4, &random);
 
@@ -582,25 +593,29 @@ run(const splinterdb_config *cfg, uint32 num_steps)
 
    do_steps(&db, num_steps / 4, &random);
    close_database(&db);
-   reopen(&db, cfg);
+   reopen(&db, &env, cfg);
    do_steps(&db, num_steps / 4, &random);
    close_database(&db);
 
    if (can_copy) {
-      reopen(&crashed, &crashed_cfg);
+      reopen(&crashed, &env, &crashed_cfg);
       do_steps(&crashed, num_steps / 4, &random);
       close_database(&crashed);
    }
+
+   rc = splinterdb_env_deinit(&env);
+   platform_assert(rc == 0, "splinterdb_env_deinit() failed: rc=%d", rc);
 }
 
 /* ---- All runs ---- */
 
 CTEST_DATA(allocation_failure)
 {
-   data_config       data_cfg;
-   splinterdb_config cfg;
-   uint32            num_steps; // The number of updates and reads in a run.
-   bool32            random_failures;
+   data_config           data_cfg;
+   splinterdb_env_config env_cfg;
+   splinterdb_config     cfg;
+   uint32                num_steps; // The number of updates and reads in a run.
+   bool32                random_failures;
 
    // The runs to make, if the command line has --fault-alloc-range.
    uint64 first_run;
@@ -619,15 +634,17 @@ CTEST_SETUP(allocation_failure)
    // Memtables are as small as possible, for many flushes and compactions.
    data->cfg = (splinterdb_config){
       .data_cfg                  = &data->data_cfg,
-      .cache_size                = 16 * Mega,
       .disk_size                 = 256 * Mega,
       .memtable_capacity         = 832 * Kilo,
       .fanout                    = 2,
       .checkpoint_log_size_bytes = Mega,
       .log_group_size_pages      = 64,
-      .use_shmem  = config_parse_use_shmem(Ctest_argc, (char **)Ctest_argv),
-      .shmem_size = 128 * Mega,
    };
+   data->env_cfg = (splinterdb_env_config){.cache_size = 16 * Mega};
+   if (config_parse_use_shmem(Ctest_argc, (char **)Ctest_argv)) {
+      data->env_cfg.use_shmem  = TRUE;
+      data->env_cfg.shmem_size = 128 * Mega;
+   }
 
    data->num_steps = MAX_STEPS;
 
@@ -700,7 +717,7 @@ start_run(struct ctest_allocation_failure_data *data, child *c, uint64 run_no)
    platform_memory_fault_config_set(&fault);
    platform_memory_fault_enable();
    data->cfg.filename = c->filename;
-   run(&data->cfg, data->num_steps);
+   run(&data->env_cfg, &data->cfg, data->num_steps);
    platform_memory_fault_disable();
    *data->num_allocations = platform_memory_fault_get_counters().alloc_count;
 

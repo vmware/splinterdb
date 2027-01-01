@@ -26,32 +26,88 @@ extern "C" {
 const char *
 splinterdb_get_version();
 
-// Opaque handle to a cache which several databases share. See
-// splinterdb_cache_create().
-typedef struct splinterdb_cache splinterdb_cache;
+///////////////////////////////////////
+// Environments
+///////////////////////////////////////
+
+// An environment is the memory that databases live in: their cache, and shared
+// memory if several processes use them. So initialize an environment first, and
+// then open one or more databases in it. The cache goes to the pages which are
+// used most, whichever database they belong to.
+
+typedef struct splinterdb_env_config {
+   // Bytes of cache. Required.
+   //
+   // Memtables stay pinned in the cache. So it must hold the space budgets of
+   // the memtables of all databases that are open at once. These grow with
+   // memtable_capacity: see splinterdb_create(). Concurrent operations need
+   // additional space.
+   uint64 cache_size;
+
+   // All databases in the environment have these sizes. Zero selects the
+   // default.
+   uint64 page_size;
+   uint64 extent_size;
+
+   // Share the environment, and all databases in it, with forked processes.
+   // Without this, do not fork between splinterdb_env_init() and
+   // splinterdb_env_deinit(), except to call exec(): see "Processes" below.
+   _Bool use_shmem; // Default is FALSE.
+
+   // Bytes of shared memory for all that the databases need in addition to the
+   // cache, which is usually less than 20 MiB for each. Zero selects 512 MiB.
+   // Must be zero without use_shmem.
+   uint64 shmem_size;
+} splinterdb_env_config;
+
+// Size of opaque data required to hold an environment.
+#define SPLINTERDB_ENV_BUFSIZE (8 * sizeof(void *))
+
+// The caller owns the storage. Do not move or copy it before
+// splinterdb_env_deinit(), because the open databases point to it.
+//
+// Each process needs a copy of its own, and gets that when it is forked. So use
+// ordinary memory for it, not shared memory. If you fork, do not put it on the
+// stack of a thread other than the one that forks.
+typedef struct splinterdb_env {
+   char opaque[SPLINTERDB_ENV_BUFSIZE];
+} __attribute__((__aligned__(8))) splinterdb_env;
+
+// Initialize an environment.
+//
+// It is ok for the caller to stack-allocate cfg, since the library keeps a copy
+// of it. If this fails, there is no need to deinitialize env. It returns EINVAL
+// if cfg is invalid, and ENOMEM if shmem_size is too small for the cache.
+SPLINTERDB_MUST_CHECK int
+splinterdb_env_init(splinterdb_env *env, const splinterdb_env_config *cfg);
+
+// Release the memory of an environment.
+//
+// Returns EBUSY if the calling process still has databases open in it. Then
+// nothing has changed. If other processes have the environment too, this only
+// releases it in the calling process.
+SPLINTERDB_MUST_CHECK int
+splinterdb_env_deinit(splinterdb_env *env);
+
+// Return the effective config of an environment, including defaults.
+//
+// The returned pointer remains valid until splinterdb_env_deinit(). The caller
+// must not modify it.
+const splinterdb_env_config *
+splinterdb_env_get_config(const splinterdb_env *env);
 
 /*
  * ****************************************************************************
  * Configuration options for SplinterDB:
  *
- * Physical configuration things such as file name, cache & disk-size,
- * extent- and page-size are specified here. Application-specific data
- * configuration is also provided through this struct. Additionally,
- * user can select whether to use malloc()/free()-based memory allocation
- * for all structures (default), or choose to setup a shared segment
- * which will be used for shared structures.
+ * These options are those of a single database, such as its file name and its
+ * size. Application-specific data configuration is also provided through this
+ * struct. The options for the memory are in splinterdb_env_config.
  *
  */
 typedef struct splinterdb_config {
    // required configuration
    const char *filename;
-
-   // Bytes of cache. Memtables stay pinned in the cache, so it must hold the
-   // space budget of every memtable, which grows with memtable_capacity.
-   // splinterdb_create() and splinterdb_open() reject a smaller cache and log
-   // the minimum size. Concurrent operations need additional space.
-   // Ignored if the database shares a cache: see cache below.
-   uint64 cache_size;
 
    // Required for splinterdb_create().  For splinterdb_open(), zero means read
    // the value from the on-disk superblock; nonzero values are checked against
@@ -65,30 +121,11 @@ typedef struct splinterdb_config {
 
    // optional advanced config below
    // if unset, defaults will be used
-   void *heap_handle;
-   void *heap_id;
-
-   // Shared memory support. Without it, do not fork while the database is open,
-   // except to call exec(): see "Processes" below.
-   uint64 shmem_size;
-   _Bool  use_shmem; // Default is FALSE.
-
-   // For splinterdb_open(), zero means read the value from the on-disk
-   // superblock; nonzero values are checked against the superblock.
-   uint64 page_size;
-   uint64 extent_size;
 
    // io
    int    io_flags;
    uint32 io_perms;
    uint64 io_async_queue_depth;
-
-   // cache
-   _Bool       cache_use_stats;
-   const char *cache_logfile;
-   // Share this cache with other databases, instead of creating one for this
-   // database only. Then cache_size and cache_logfile are those of the cache.
-   splinterdb_cache *cache;
 
    // task system
    // Background threads configuration:
@@ -148,11 +185,11 @@ typedef struct splinterdb_config {
    // are independent: a workload that repeatedly overwrites the same keys grows
    // the log with every write while barely growing the tree.
    //
-   // Zero selects a default of one cache's worth of log, on the reasoning that
-   // replaying much more log than the cache can hold has little to gain.  To
-   // effectively disable automatic checkpoints -- for an application that calls
-   // for them itself, and accepts that the log grows until it does -- set this
-   // very large (UINT64_MAX).
+   // Zero selects a default of one cache's worth of log (the cache_size of the
+   // environment), on the reasoning that replaying much more log than the cache
+   // can hold has little to gain.  To effectively disable automatic checkpoints
+   // -- for an application that calls for them itself, and accepts that the log
+   // grows until it does -- set this very large (UINT64_MAX).
    uint64 checkpoint_log_size_bytes;
 
    // Once an automatic checkpoint is armed, allow the live log to grow by this
@@ -167,6 +204,7 @@ typedef struct splinterdb_config {
    // too small to hold any data and log the minimum.
    uint64 memtable_capacity;
    uint64 fanout;
+   // Collect statistics of the database, including its use of the cache.
    uint64 use_stats;
    uint64 reclaim_threshold;
 
@@ -228,85 +266,48 @@ typedef struct splinterdb_cost_stats {
 } splinterdb_cost_stats;
 
 ///////////////////////////////////////
-// Shared caches
-///////////////////////////////////////
-
-// Several databases can share a cache, so that the memory goes to the pages
-// which are used most, whichever database they belong to. Create the cache
-// first, and set splinterdb_config.cache when you create or open the databases.
-// They can be opened and closed while others are in use.
-//
-// The cache must be able to hold the memtables of all its databases at once. So
-// splinterdb_create() and splinterdb_open() return ENOSPC if there is not
-// enough room for those of another database. To use many databases, reduce
-// their memtable_capacity.
-
-typedef struct splinterdb_cache_config {
-   // Bytes of cache. Required.
-   uint64 cache_size;
-
-   // These must be the same as those of the databases. Zero selects the
-   // default.
-   uint64 page_size;
-   uint64 extent_size;
-
-   // Count the hits, misses and so on of each database.
-   _Bool       use_stats;
-   const char *cache_logfile;
-
-   // Put the cache in shared memory. Databases in shared memory need that. See
-   // "Processes" below.
-   _Bool use_shmem;
-} splinterdb_cache_config;
-
-// Create a cache.
-//
-// It is ok for the caller to stack-allocate cfg, since the library keeps a copy
-// of it.
-SPLINTERDB_MUST_CHECK int
-splinterdb_cache_create(const splinterdb_cache_config *cfg,
-                        splinterdb_cache             **cache);
-
-// Destroy a cache.
-//
-// Returns EBUSY if the calling process still has databases open in it. Then the
-// cache remains, and *cache is unchanged. On success, *cache is set to NULL.
-SPLINTERDB_MUST_CHECK int
-splinterdb_cache_destroy(splinterdb_cache **cache);
-
-///////////////////////////////////////
 // Lifecycle
 ///////////////////////////////////////
 
 // Processes
 //
-// A database is open in the process that has opened it. If it is in shared
-// memory (see use_shmem), it is also open in each process that gets forked from
-// one in which it is open. All of them use it through the same handle, and they
-// have equal rights: each can close it, open others, and fork again.
+// A database is open in the process that has opened it. If its environment is
+// in shared memory (see use_shmem), it is also open in each process that gets
+// forked from one in which it is open. All of them use it through the same
+// handle, and they have equal rights: each can close it, and fork again.
 //
-// Each process should close all databases that are open in it before it ends,
-// unless it has never used SplinterDB. A process that ends in another way does
-// not harm the data, but it can make the others wait forever: see
-// docs/usage.md.
+// Open all databases in such an environment before the first fork. After that,
+// splinterdb_create() and splinterdb_open() return ENOTSUP for it, because the
+// other processes would not have the file of the database. But each process can
+// initialize more environments.
 //
-// A process that gets forked while a database is open which is not in shared
-// memory cannot use SplinterDB. All functions that return an error return
-// ENOTSUP there. The same holds for the processes forked from it.
+// Before it ends, each process should close all databases that are open in it,
+// and deinitialize all environments that it has, unless it has never used
+// SplinterDB. A process that ends in another way does not harm the data, but it
+// can make the others wait forever: see docs/usage.md. Nobody can open its
+// databases again until all others have deinitialized the environment or ended,
+// because these may still write to the files.
 //
-// All of this applies to shared caches, too: see splinterdb_cache_create().
-// Each process that has one in shared memory should destroy it, after it has
-// closed the databases in it. Open all databases that share such a cache before
-// the first fork. After that, splinterdb_create() and splinterdb_open() return
-// ENOTSUP for this cache, because the other processes would not have the file
-// of the database. If a process ends without closing a database in the cache,
-// they return EBUSY for this database until all others have destroyed the cache
-// or ended, because these may still write to its file.
+// A process that gets forked while there is an environment which is not in
+// shared memory cannot use SplinterDB. All functions that return an error
+// return ENOTSUP there. The same holds for the processes forked from it.
 
 // Opaque handle to an opened instance of SplinterDB
 typedef struct splinterdb splinterdb;
 
 // Create a new SplinterDB instance, erasing any existing file or block device.
+// Others can use env at the same time.
+//
+// These errors say what the environment or the other databases prevent, for
+// splinterdb_open() too:
+//
+// EINVAL  The cache of env is too small for the memtables of this database. The
+//         log has the minimum size. Other bad values also return EINVAL.
+// ENOSPC  They do not fit into the cache next to those of the other databases
+//         which are open now. Close one, or reduce memtable_capacity.
+// ENOTSUP env is in shared memory, and this process or an ancestor has forked
+//         since splinterdb_env_init().
+// EBUSY   A process that shares a database may still write to this file.
 //
 // The library will allocate and own the memory for splinterdb
 // and will free it on splinterdb_close().
@@ -317,12 +318,14 @@ typedef struct splinterdb splinterdb;
 // returned splinterdb object, so it must live at least as long as the
 // splinterdb.
 SPLINTERDB_MUST_CHECK int
-splinterdb_create(const splinterdb_config *cfg, splinterdb **kvs);
+splinterdb_create(splinterdb_env          *env,
+                  const splinterdb_config *cfg,
+                  splinterdb             **kvs);
 
 // Open an existing splinterdb from a file/device on disk.
 //
-// disk_size, page_size, and extent_size are read from the on-disk superblock
-// when left unset. If they are set, they must match the superblock.
+// disk_size is read from the on-disk superblock when left unset. If it is set,
+// it must match the superblock. So must the page_size and extent_size of env.
 //
 // The library will allocate and own the memory for splinterdb
 // and will free it on splinterdb_close().
@@ -333,7 +336,9 @@ splinterdb_create(const splinterdb_config *cfg, splinterdb **kvs);
 // returned splinterdb object, so it must live at least as long as the
 // splinterdb.
 SPLINTERDB_MUST_CHECK int
-splinterdb_open(const splinterdb_config *cfg, splinterdb **kvs);
+splinterdb_open(splinterdb_env          *env,
+                const splinterdb_config *cfg,
+                splinterdb             **kvs);
 
 // Close a splinterdb
 //

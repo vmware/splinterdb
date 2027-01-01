@@ -951,7 +951,7 @@ clockcache_writeback_page_sync(clockcache_disk *disk, uint32 entry_number)
    debug_assert(clockcache_test_flag(cc, entry_number, CC_WRITEBACK));
    debug_assert(!clockcache_test_flag(cc, entry_number, CC_WRITEBACK_ERROR));
 
-   if (cc->cfg->use_stats) {
+   if (disk->use_stats) {
       clockcache_count_sync(disk, entry->type);
    }
 
@@ -1632,7 +1632,7 @@ clockcache_batch_start_writeback(clockcache *cc,
             platform_assert_status_ok(rc);
          }
 
-         if (cc->cfg->use_stats) {
+         if (disk->use_stats) {
             cache_stats *stats = &disk->stats[stats_stripe(tid)];
             stats_add(&stats->page_writes[entry->type], req_count);
             stats_add(&stats->writes_issued, 1);
@@ -2520,7 +2520,7 @@ clockcache_get_in_cache(clockcache_disk *disk,         // IN
                    entry->type,
                    type);
 
-   if (cc->cfg->use_stats) {
+   if (disk->use_stats) {
       stats_add(&disk->stats[stats_stripe(tid)].cache_hits[type], 1);
    }
    clockcache_log(key,
@@ -2634,7 +2634,7 @@ clockcache_get_from_disk(clockcache_disk *disk, // IN
    clockcache_entry *entry = clockcache_get_entry(cc, entry_number);
 
    uint64 start = 0;
-   if (cc->cfg->use_stats) {
+   if (disk->use_stats) {
       start = platform_get_timestamp();
    }
 
@@ -2649,7 +2649,7 @@ clockcache_get_from_disk(clockcache_disk *disk, // IN
    }
    *rc = status;
 
-   if (cc->cfg->use_stats) {
+   if (disk->use_stats) {
       clockcache_count_miss(&disk->stats[stats_stripe(tid)], type, start);
    }
 
@@ -2854,7 +2854,7 @@ clockcache_get_in_cache_async(clockcache_get_async_state *state, uint64 depth)
       async_return(state);
    }
 
-   if (state->cc->cfg->use_stats) {
+   if (state->disk->use_stats) {
       stats_add(&state->disk->stats[state->stats_idx].cache_hits[state->type],
                 1);
    }
@@ -2944,7 +2944,7 @@ clockcache_get_from_disk_async(clockcache_get_async_state *state, uint64 depth)
       async_return(state);
    }
 
-   if (state->cc->cfg->use_stats) {
+   if (state->disk->use_stats) {
       state->io_start_time = platform_get_timestamp();
    }
 
@@ -2971,7 +2971,7 @@ clockcache_get_from_disk_async(clockcache_get_async_state *state, uint64 depth)
       async_return(state);
    }
 
-   if (state->cc->cfg->use_stats) {
+   if (state->disk->use_stats) {
       clockcache_count_miss(&state->disk->stats[state->stats_idx],
                             state->type,
                             state->io_start_time);
@@ -3370,7 +3370,7 @@ clockcache_writeback_page(clockcache_disk         *disk,
          break;
    }
 
-   if (cc->cfg->use_stats) {
+   if (disk->use_stats) {
       clockcache_count_sync(disk, type);
    }
 
@@ -3460,7 +3460,7 @@ clockcache_writeback_extent(clockcache_disk         *disk,
       }
 
       if (claim == CC_WRITEBACK_CLAIMED) {
-         if (cc->cfg->use_stats) {
+         if (disk->use_stats) {
             clockcache_count_sync(disk, type);
          }
 
@@ -3724,7 +3724,7 @@ clockcache_prefetch_issue(clockcache_disk *disk,
    platform_assert(*state_num_pages > 0);
    platform_assert(PAGE_TYPE_FIRST <= type && type < NUM_PAGE_TYPES);
 
-   if (disk->cc->cfg->use_stats) {
+   if (disk->use_stats) {
       cache_stats *stats = &disk->stats[stats_stripe(platform_get_tid())];
       stats_add(&stats->page_reads[type], *state_num_pages);
       stats_add(&stats->prefetches_issued[type], 1);
@@ -4065,7 +4065,7 @@ clockcache_io_stats(clockcache_disk *disk,
    *read_bytes  = 0;
    *write_bytes = 0;
 
-   if (!disk->cc->cfg->use_stats) {
+   if (!disk->use_stats) {
       return;
    }
 
@@ -4089,7 +4089,7 @@ clockcache_print_stats(platform_log_handle *log_handle, clockcache_disk *disk)
    page_type   type;
    cache_stats global_stats;
 
-   if (!disk->cc->cfg->use_stats) {
+   if (!disk->use_stats) {
       return;
    }
 
@@ -4636,8 +4636,7 @@ clockcache_config_init(clockcache_config *cache_cfg,
                        uint64             page_size,
                        uint64             extent_size,
                        uint64             capacity,
-                       const char        *cache_logfile,
-                       uint64             use_stats)
+                       const char        *cache_logfile)
 {
    int rc;
    platform_assert(IS_POWER_OF_2(page_size));
@@ -4649,7 +4648,6 @@ clockcache_config_init(clockcache_config *cache_cfg,
    cache_cfg->page_size       = page_size;
    cache_cfg->extent_size     = extent_size;
    cache_cfg->capacity        = capacity;
-   cache_cfg->use_stats       = use_stats;
    cache_cfg->log_page_size   = 63 - __builtin_clzll(page_size);
    cache_cfg->page_capacity   = capacity / page_size;
    cache_cfg->keys_per_page   = page_size / CACHE_KEY_UNIT;
@@ -4826,10 +4824,7 @@ alloc_error:
  * resources.
  *
  * Callers are responsible for ensuring that the system is quiesced before
- * calling this function. If disks are still mounted, this function waits for
- * their outstanding I/O, such as prefetches which nobody waited for. It also
- * discards their dirty pages, so callers must call cache_flush for each disk
- * before calling this function if they don't want to lose any data.
+ * calling this function. They must have unmounted all disks.
  */
 MIGHT_WAIT void
 clockcache_deinit(clockcache *cc) // IN/OUT
@@ -4844,14 +4839,9 @@ clockcache_deinit(clockcache *cc) // IN/OUT
 #endif
    }
 
+   // Completion callbacks would use the memory which we are about to free.
    for (uint32 disk_no = 1; disk_no <= cc->highest_disk_no; disk_no++) {
-      uint32           disk_id = clockcache_map_disk_id(disk_no);
-      clockcache_disk *disk    = cc->disks[disk_id].disk;
-      if (disk != NULL) {
-         // Completion callbacks use the memory which we are about to free.
-         io_wait_all(disk->io);
-         cc->disks[disk_id] = (clockcache_disk_slot){0};
-      }
+      platform_assert(!cc->disks[clockcache_map_disk_id(disk_no)].id_in_use);
    }
    platform_spinlock_destroy(&cc->disks_lock);
 
@@ -4953,11 +4943,12 @@ clockcache_check_mount(clockcache *cc, allocator *al)
 }
 
 MIGHT_SPIN platform_status
-clockcache_mount(clockcache_disk *disk,   // OUT
-                 clockcache      *cc,     // IN
-                 io_handle       *io,     // IN
-                 allocator       *al,     // IN
-                 uint64           max_pinned_bytes) // IN
+clockcache_mount(clockcache_disk *disk,             // OUT
+                 clockcache      *cc,               // IN
+                 io_handle       *io,               // IN
+                 allocator       *al,               // IN
+                 uint64           max_pinned_bytes, // IN
+                 bool32           use_stats)                  // IN
 {
    platform_status rc = clockcache_check_mount(cc, al);
    if (!SUCCESS(rc)) {
@@ -5007,6 +4998,7 @@ clockcache_mount(clockcache_disk *disk,   // OUT
    disk->al               = al;
    disk->io               = io;
    disk->max_pinned_bytes = max_pinned_bytes;
+   disk->use_stats        = use_stats;
    __atomic_store_n(&slot->disk, disk, __ATOMIC_SEQ_CST);
    return STATUS_OK;
 }

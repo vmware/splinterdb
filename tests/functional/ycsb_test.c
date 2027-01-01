@@ -1294,7 +1294,8 @@ ycsb_test(int argc, char *argv[])
                                hid,
                                platform_get_module_id());
       platform_assert_status_ok(rc);
-      rc = core_mount(&spl,
+      cc->disk.use_stats = system_cfg->splinter_cfg.use_stats;
+      rc                 = core_mount(&spl,
                       &system_cfg->splinter_cfg,
                       (allocator *)&al,
                       (cache *)cc,
@@ -1314,7 +1315,8 @@ ycsb_test(int argc, char *argv[])
                                hid,
                                platform_get_module_id());
       platform_assert_status_ok(rc);
-      rc = core_mkfs(&spl,
+      cc->disk.use_stats = system_cfg->splinter_cfg.use_stats;
+      rc                 = core_mkfs(&spl,
                      &system_cfg->splinter_cfg,
                      (allocator *)&al,
                      (cache *)cc,

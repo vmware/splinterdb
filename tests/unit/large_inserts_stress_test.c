@@ -88,6 +88,7 @@ CTEST_DATA(large_inserts_stress)
    // Declare heap handles for on-stack buffer allocations
    platform_heap_id hid;
 
+   splinterdb_env    env;
    splinterdb       *kvsb;
    splinterdb_config cfg;
    data_config       default_data_config;
@@ -122,13 +123,10 @@ CTEST_SETUP(large_inserts_stress)
                              &data->hid);
    platform_assert_status_ok(rc);
 
-   data->cfg = (splinterdb_config){.filename = TEST_CONFIG_DEFAULT_IO_FILENAME,
-                                   .io_flags = data->master_cfg.io_flags,
-                                   .cache_size = 1 * Giga,
-                                   .disk_size  = 20 * Giga,
-                                   .use_shmem  = data->master_cfg.use_shmem,
-                                   .shmem_size = (4 * GiB),
-                                   .data_cfg   = &data->default_data_config};
+   data->cfg = (splinterdb_config){.filename  = TEST_CONFIG_DEFAULT_IO_FILENAME,
+                                   .io_flags  = data->master_cfg.io_flags,
+                                   .disk_size = 20 * Giga,
+                                   .data_cfg  = &data->default_data_config};
 
    data->num_inserts =
       (data->master_cfg.num_inserts ? data->master_cfg.num_inserts
@@ -142,17 +140,21 @@ CTEST_SETUP(large_inserts_stress)
       return;
    }
 
-   // Run with higher configured shared memory, if specified
-   if (data->master_cfg.shmem_size > data->cfg.shmem_size) {
-      data->cfg.shmem_size = data->master_cfg.shmem_size;
+   splinterdb_env_config env_cfg = {.cache_size = 1 * Giga};
+   if (data->master_cfg.use_shmem) {
+      // Run with higher configured shared memory, if specified
+      env_cfg.use_shmem  = TRUE;
+      env_cfg.shmem_size = MAX(4 * GiB, data->master_cfg.shmem_size);
    }
+   ASSERT_EQUAL(0, splinterdb_env_init(&data->env, &env_cfg));
+
    // Setup Splinter's background thread config, if specified
    data->cfg.num_memtable_bg_threads = data->master_cfg.num_memtable_bg_threads;
    data->cfg.num_normal_bg_threads   = data->master_cfg.num_normal_bg_threads;
 
    default_data_config_init(data->cfg.data_cfg);
 
-   int rv = splinterdb_create(&data->cfg, &data->kvsb);
+   int rv = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rv);
 }
 
@@ -162,6 +164,7 @@ CTEST_TEARDOWN(large_inserts_stress)
    // Only parent process should tear down Splinter.
    if (data->am_parent) {
       ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
+      ASSERT_EQUAL(0, splinterdb_env_deinit(&data->env));
       platform_heap_destroy(&data->hid);
    }
    platform_deregister_thread();

@@ -30,7 +30,7 @@ one_disk_cache_init(one_disk_cache    *odc,  // OUT
    if (!SUCCESS(rc)) {
       return rc;
    }
-   rc = clockcache_mount(&odc->disk, &odc->clock, io, al, 0);
+   rc = clockcache_mount(&odc->disk, &odc->clock, io, al, 0, FALSE);
    if (!SUCCESS(rc)) {
       clockcache_deinit(&odc->clock);
    }

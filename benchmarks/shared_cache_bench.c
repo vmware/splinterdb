@@ -62,9 +62,9 @@ static struct {
    .warmup_secs   = 1,
 };
 
-static data_config       data_cfg;
-static splinterdb_cache *cache;
-static splinterdb       *database[MAX_DATABASES];
+static data_config    data_cfg;
+static splinterdb_env env[MAX_DATABASES]; // if they are shared, only the first
+static splinterdb    *database[MAX_DATABASES];
 
 static void
 check(int rc, const char *what)
@@ -196,6 +196,19 @@ lookup(splinterdb_lookup_result *result, uint64_t db, uint64_t number)
  ****************************************/
 
 static void
+init_env(splinterdb_env *new_env, uint64_t cache_size)
+{
+   splinterdb_env_config cfg = {.cache_size = cache_size};
+   check(splinterdb_env_init(new_env, &cfg), "splinterdb_env_init");
+}
+
+static void
+deinit_env(splinterdb_env *old_env)
+{
+   check(splinterdb_env_deinit(old_env), "splinterdb_env_deinit");
+}
+
+static void
 open_database(uint64_t i, bool create)
 {
    char filename[1000];
@@ -203,8 +216,6 @@ open_database(uint64_t i, bool create)
       filename, sizeof(filename), "%s/shared_cache_bench_%lu.db", opt.dir, i);
    splinterdb_config cfg = {
       .filename                = filename,
-      .cache                   = cache,
-      .cache_size              = (opt.cache_mib << 20) / opt.num_databases,
       .disk_size               = (64 + (opt.num_keys >> 20) * 2) << 30,
       .data_cfg                = &data_cfg,
       .io_flags                = O_RDWR | O_CREAT | O_DIRECT,
@@ -217,7 +228,11 @@ open_database(uint64_t i, bool create)
    if (create) {
       unlink(filename);
    }
-   check((create ? splinterdb_create : splinterdb_open)(&cfg, &database[i]),
+   if (opt.separate) {
+      init_env(&env[i], (opt.cache_mib << 20) / opt.num_databases);
+   }
+   check((create ? splinterdb_create : splinterdb_open)(
+            &env[opt.separate ? i : 0], &cfg, &database[i]),
          "opening a database");
 }
 
@@ -225,6 +240,9 @@ static void
 close_database(uint64_t i)
 {
    check(splinterdb_close(&database[i], false), "splinterdb_close");
+   if (opt.separate) {
+      deinit_env(&env[i]);
+   }
 }
 
 /****************************************
@@ -492,8 +510,7 @@ main(int argc, char **argv)
    default_data_config_init(&data_cfg);
    zipf_init(opt.num_keys);
    if (!opt.separate) {
-      splinterdb_cache_config cfg = {.cache_size = opt.cache_mib << 20};
-      check(splinterdb_cache_create(&cfg, &cache), "splinterdb_cache_create");
+      init_env(&env[0], opt.cache_mib << 20);
    }
    for (uint64_t i = 0; i < opt.num_databases; i++) {
       open_database(i, opt.create);
@@ -518,7 +535,7 @@ main(int argc, char **argv)
       close_database(i);
    }
    if (!opt.separate) {
-      check(splinterdb_cache_destroy(&cache), "splinterdb_cache_destroy");
+      deinit_env(&env[0]);
    }
    return 0;
 }

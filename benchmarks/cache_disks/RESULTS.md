@@ -1,16 +1,18 @@
 # Speed of a cache for several databases
 
-[docs/cache-disks.md](../../docs/cache-disks.md) describes how several databases
-share a cache. These measurements answer two questions: what does this cost a
-database which has a cache of its own, and what do databases gain which share
-one?
+[docs/cache-disks.md](../../docs/cache-disks.md) describes how the
+databases in an environment share its cache. These measurements answer two
+questions: what does this cost a database which is alone in its environment, and
+what do databases gain which share one?
 
-## Cost for a database with its own cache
+## Cost for a database which is alone
 
 This compares main (`1ad7897fb`), where a cache has only one disk, with the
-branch. Point queries in memory take about 1% more CPU cycles. Short range
-queries take up to 1% fewer. Inserts with one thread take 1.5% more, and the
-other operations about as many as before.
+first version of the branch (`9d650c561`), which had another public interface.
+[Below](#the-environments) is a comparison with the environments. Point queries
+in memory take about 1% more CPU cycles. Short range queries take up to 1%
+fewer. Inserts with one thread take 1.5% more, and the other operations about as
+many as before.
 
 | Operation | Cycles on main | Change of the cycles | Change of the operations per second |
 |---|---:|---:|---:|
@@ -54,19 +56,46 @@ that a change of several percent could go unnoticed.
 | Insert | 829,000 | −0.8% [−9.2, +2.6] |
 | Overwrite | 904,000 | −0.3% [−6.4, +6.4] |
 
+### The environments
+
+The environments replaced the first public interface, and changed little in the
+cache. This compares both versions with main in the same runs. The differences
+between them are smaller than the noise. The machine was hotter than for the
+first table, and the aged database was created again, and read more from the
+disk. So compare numbers only within this table.
+
+| Operation | Cycles on main | Change, first version | Change, environments |
+|---|---:|---:|---:|
+| Query, small, uniform | 3,604 | +0.4% [−2.1, +1.0] | −0.4% [−3.9, +1.9] |
+| Query, small, Zipf | 3,174 | +0.5% [−0.3, +1.0] | +1.0% [+0.1, +3.2] |
+| Query, aged, uniform | 7,736 | +0.8% [−1.2, +1.6] | +0.5% [−1.5, +1.9] |
+| Query, aged, Zipf | 5,127 | +1.0% [−0.7, +2.8] | +1.2% [+0.1, +2.8] |
+| Range of 100 keys, small | 67,705 | −0.4% [−1.1, +0.1] | −0.4% [−1.4, +0.5] |
+| Range of 100 keys, aged | 571,665 | +0.6% [+0.2, +1.8] | +1.1% [+0.4, +2.0] |
+| Insert | 3,968 | +1.2% [+0.5, +1.4] | +1.2% [+0.6, +1.7] |
+| Overwrite | 3,646 | +1.1% [−0.6, +2.6] | +0.7% [−0.5, +2.3] |
+
 ## Gain for databases which share a cache
 
-Four databases with 0.55 GiB each have either one cache, or four caches which
-have the same size together. Six threads read or overwrite keys.
+Four databases with 0.55 GiB each are in one environment, or each of them has
+its own. The caches have the same size together. Six threads read or overwrite
+keys.
 
 If one database gets 90% of the work, it can use most of a shared cache. This
-makes reads five times as fast if the keys are uniform. Then the cache of its
-own would hold less than half of the database, but the shared one holds all of
-it. With a Zipf distribution, reads are twice as fast, and overwrites with
-uniform keys 1.7 times as fast.
+makes reads five times as fast if the keys are uniform. Then a separate cache
+would hold less than half of the database, but the shared one holds all of it.
+With a Zipf distribution, reads are twice as fast, and overwrites with uniform
+keys 1.7 times as fast.
 
 If all databases get equal work, or if all of them fit into their own caches,
 there is no measurable difference.
+
+These numbers, too, are from the first version of the branch. With environments
+and 4 rounds on the hotter machine, the shared cache made reads 3.2 times as
+fast with uniform keys, 2.3 times with Zipf, and overwrites 1.9 times, if one
+database got 90% of the work. The reads varied a lot, with intervals from 2.1 to
+20 times and from 1.1 to 2.5 times. With equal work, there was again no
+measurable difference.
 
 | Operation, caches | Work on the first database | Separate | Shared | Change | SSD reads per operation |
 |---|---|---:|---:|---:|---:|
@@ -89,6 +118,11 @@ goes through the whole cache several times.
 |---|---:|---:|---:|---:|
 | 1 GiB | 11 ms | 9 ms | 85 ms | 84 ms |
 | 6 GiB | 26 ms | 9 ms | 94 ms | 112 ms |
+
+Environments did not change that measurably. This includes a database which is
+alone in an environment with 6 GiB of cache. Closing it and deinitializing the
+environment took 171 ms with the first version and 169 ms with environments. The
+median of the changes within the 16 pairs of runs was +7 ms [−9, +25].
 
 **Number of databases.** More databases in a cache do not slow it down. Here,
 8 million keys are in one database, or spread over several, and all of them are

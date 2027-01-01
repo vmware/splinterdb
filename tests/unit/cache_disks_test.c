@@ -257,8 +257,8 @@ destroy_disk(test_disk *disk)
 static void
 mount_disk(test_disk *disk, clockcache *cc)
 {
-   platform_status rc =
-      clockcache_mount(&disk->handle, cc, disk->io, (allocator *)&disk->al, 0);
+   platform_status rc = clockcache_mount(
+      &disk->handle, cc, disk->io, (allocator *)&disk->al, 0, TRUE);
    platform_assert_status_ok(rc);
 }
 
@@ -639,7 +639,7 @@ static void
 init_cache(struct CTEST_IMPL_DATA_SNAME(cache_disks) * data, uint64 num_pages)
 {
    clockcache_config_init(
-      &data->cfg, PAGE_SIZE, EXTENT_SIZE, num_pages * PAGE_SIZE, NULL, TRUE);
+      &data->cfg, PAGE_SIZE, EXTENT_SIZE, num_pages * PAGE_SIZE, NULL);
    platform_status rc = clockcache_init(&data->cc,
                                         &data->cfg,
                                         "cache_disks",
@@ -933,34 +933,6 @@ CTEST2(cache_disks, test_unmount_drops_pages)
    destroy_disk(disk);
    destroy_disk(other);
    clockcache_deinit(&data->cc);
-}
-
-/* The cache can be destroyed while disks are mounted, even with I/O. */
-CTEST2(cache_disks, test_deinit_with_mounted_disks)
-{
-   enum { NUM_DISKS = 3 };
-   init_cache(data, 1024);
-   test_disk *disk[NUM_DISKS];
-   for (uint64 i = 0; i < NUM_DISKS; i++) {
-      disk[i] = create_disk(i + 1, 8);
-      mount_disk(disk[i], &data->cc);
-      write_all_pages(disk[i]);
-      cache_flush(disk_cache(disk[i]));
-      ASSERT_TRUE(SUCCESS(cache_evict(disk_cache(disk[i]), FALSE)));
-   }
-   break_io(disk[1]->io, CALLBACKS_ARE_SLOW);
-   for (uint64 i = 0; i < 8 * NUM_DISKS; i++) {
-      test_disk *d = disk[i % NUM_DISKS];
-      cache_prefetch(disk_cache(d), d->extent[i / NUM_DISKS], PAGE_TYPE_MISC);
-   }
-   __atomic_store_n(&broken.is_unmounting, TRUE, __ATOMIC_SEQ_CST);
-   clockcache_deinit(&data->cc);
-   check_nobody_uses_io();
-   repair_io(disk[1]->io);
-   for (uint64 i = 0; i < NUM_DISKS; i++) {
-      check_disk(disk[i]);
-      destroy_disk(disk[i]);
-   }
 }
 
 /*
@@ -1262,29 +1234,31 @@ CTEST2(cache_disks, test_mount_limits)
 
    // Together, the users of all disks cannot pin more than the cache can hold.
    ASSERT_TRUE(SUCCESS(clockcache_mount(
-      &a->handle, cc, a->io, (allocator *)&a->al, capacity / 4)));
+      &a->handle, cc, a->io, (allocator *)&a->al, capacity / 4, TRUE)));
    ASSERT_TRUE(STATUS_IS_EQ(
-      clockcache_mount(&b->handle, cc, b->io, al_b, capacity * 3 / 4 + 1),
+      clockcache_mount(&b->handle, cc, b->io, al_b, capacity * 3 / 4 + 1, TRUE),
       STATUS_LIMIT_EXCEEDED));
-   ASSERT_TRUE(
-      STATUS_IS_EQ(clockcache_mount(&b->handle, cc, b->io, al_b, UINT64_MAX),
-                   STATUS_LIMIT_EXCEEDED));
-   ASSERT_TRUE(
-      SUCCESS(clockcache_mount(&b->handle, cc, b->io, al_b, capacity * 3 / 4)));
+   ASSERT_TRUE(STATUS_IS_EQ(
+      clockcache_mount(&b->handle, cc, b->io, al_b, UINT64_MAX, TRUE),
+      STATUS_LIMIT_EXCEEDED));
+   ASSERT_TRUE(SUCCESS(
+      clockcache_mount(&b->handle, cc, b->io, al_b, capacity * 3 / 4, TRUE)));
    clockcache_unmount(&a->handle);
    clockcache_unmount(&b->handle);
    ASSERT_TRUE(
-      SUCCESS(clockcache_mount(&b->handle, cc, b->io, al_b, capacity)));
+      SUCCESS(clockcache_mount(&b->handle, cc, b->io, al_b, capacity, TRUE)));
    clockcache_unmount(&b->handle);
 
    // The sizes of pages and extents must match.
    b->io_cfg.page_size = 2 * PAGE_SIZE;
-   ASSERT_TRUE(STATUS_IS_EQ(clockcache_mount(&b->handle, cc, b->io, al_b, 0),
-                            STATUS_BAD_PARAM));
+   ASSERT_TRUE(
+      STATUS_IS_EQ(clockcache_mount(&b->handle, cc, b->io, al_b, 0, TRUE),
+                   STATUS_BAD_PARAM));
    b->io_cfg.page_size   = PAGE_SIZE;
    b->io_cfg.extent_size = 2 * EXTENT_SIZE;
-   ASSERT_TRUE(STATUS_IS_EQ(clockcache_mount(&b->handle, cc, b->io, al_b, 0),
-                            STATUS_BAD_PARAM));
+   ASSERT_TRUE(
+      STATUS_IS_EQ(clockcache_mount(&b->handle, cc, b->io, al_b, 0, TRUE),
+                   STATUS_BAD_PARAM));
    b->io_cfg.extent_size = EXTENT_SIZE;
 
    // Mount as many as possible. Each needs another id.
@@ -1292,16 +1266,21 @@ CTEST2(cache_disks, test_mount_limits)
       TYPED_ARRAY_MALLOC(PROCESS_PRIVATE_HEAP_ID, disk, CC_MAX_DISKS + 1);
    ASSERT_NOT_NULL(disk);
    for (uint32 i = 0; i < CC_MAX_DISKS; i++) {
-      ASSERT_TRUE(SUCCESS(clockcache_mount(&disk[i], cc, b->io, al_b, 0)));
+      ASSERT_TRUE(
+         SUCCESS(clockcache_mount(&disk[i], cc, b->io, al_b, 0, TRUE)));
       ASSERT_TRUE(disk[i].key_base != 0);
    }
-   ASSERT_TRUE(
-      STATUS_IS_EQ(clockcache_mount(&disk[CC_MAX_DISKS], cc, b->io, al_b, 0),
-                   STATUS_LIMIT_EXCEEDED));
+   ASSERT_TRUE(STATUS_IS_EQ(
+      clockcache_mount(&disk[CC_MAX_DISKS], cc, b->io, al_b, 0, TRUE),
+      STATUS_LIMIT_EXCEEDED));
    uint64 key_base = disk[1000].key_base;
    clockcache_unmount(&disk[1000]);
-   ASSERT_TRUE(SUCCESS(clockcache_mount(&disk[1000], cc, b->io, al_b, 0)));
+   ASSERT_TRUE(
+      SUCCESS(clockcache_mount(&disk[1000], cc, b->io, al_b, 0, TRUE)));
    ASSERT_EQUAL(key_base, disk[1000].key_base);
+   for (uint32 i = 0; i < CC_MAX_DISKS; i++) {
+      clockcache_unmount(&disk[i]);
+   }
    clockcache_deinit(cc);
    platform_free(PROCESS_PRIVATE_HEAP_ID, disk);
 

@@ -1047,12 +1047,8 @@ setup(benchmark *b)
                   256,
                   b->opt.db);
    allocator_config_init(&b->allocator_cfg, &b->io_cfg, b->opt.disk_mib * MIB);
-   clockcache_config_init(&b->cache_cfg,
-                          PAGE_BYTES,
-                          EXTENT_BYTES,
-                          b->opt.cache_mib * MIB,
-                          NULL,
-                          false);
+   clockcache_config_init(
+      &b->cache_cfg, PAGE_BYTES, EXTENT_BYTES, b->opt.cache_mib * MIB, NULL);
    btree_config_init(&b->btree_cfg, &b->cache_cfg.super, &b->data_cfg);
    b->io = io_handle_create(&b->io_cfg, b->hid);
    if (b->io == NULL)
@@ -1072,8 +1068,9 @@ setup(benchmark *b)
                          b->hid,
                          platform_get_module_id()),
          "cache init");
-   check(clockcache_mount(&b->cc, &b->clock, b->io, (allocator *)&b->al, 0),
-         "cache mount");
+   check(
+      clockcache_mount(&b->cc, &b->clock, b->io, (allocator *)&b->al, 0, false),
+      "cache mount");
    /* Preserve contents while faulting each anonymous cache data page in. */
    prefault_buffer(&b->clock.data_bh);
    prefault_buffer(&b->clock.map.slot_bh);
@@ -1102,6 +1099,7 @@ teardown(benchmark *b)
 {
    platform_free(b->hid, b->scratch);
    io_wait_all(b->io);
+   clockcache_unmount(&b->cc);
    clockcache_deinit(&b->clock);
    rc_allocator_deinit(&b->al);
    b->io->ops = underlying_io_ops;

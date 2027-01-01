@@ -156,24 +156,27 @@ typedef struct database {
    splinterdb_config cfg;
    splinterdb       *kvs;
    uint64            id; // part of all values
+   // If this is NULL, the database gets an environment of its own while it is
+   // open.
+   splinterdb_env *shared_env;
+   splinterdb_env  own_env;
+   bool32          own_env_is_private;
 } database;
 
 static void
 init_database(database *db, uint64 num_bg_threads)
 {
+   ZERO_CONTENTS(db);
    default_data_config_init(&db->data_cfg);
    db->cfg = (splinterdb_config){
       .filename                = TEST_CONFIG_DEFAULT_IO_FILENAME,
-      .cache_size              = 64 * Mega,
       .memtable_capacity       = 2 * Mega,
       .disk_size               = 1 * Giga,
-      .use_shmem               = TRUE,
       .use_log                 = TRUE,
       .num_memtable_bg_threads = num_bg_threads,
       .num_normal_bg_threads   = num_bg_threads,
       .data_cfg                = &db->data_cfg,
    };
-   db->id = 0;
 }
 
 /* Another one, which can be open at the same time */
@@ -185,18 +188,62 @@ init_second_database(database *db, uint64 num_bg_threads)
    db->id           = 1;
 }
 
+static int
+try_init_env(splinterdb_env *env, bool32 use_shmem)
+{
+   splinterdb_env_config cfg = {
+      .cache_size = 64 * Mega,
+      .use_shmem  = use_shmem,
+   };
+   return splinterdb_env_init(env, &cfg);
+}
+
+static void
+init_env(splinterdb_env *env, bool32 use_shmem)
+{
+   int rc = try_init_env(env, use_shmem);
+   platform_assert(rc == 0, "splinterdb_env_init() failed: rc=%d", rc);
+}
+
+static void
+deinit_env(splinterdb_env *env)
+{
+   int rc = splinterdb_env_deinit(env);
+   platform_assert(rc == 0, "splinterdb_env_deinit() failed: rc=%d", rc);
+}
+
+/* Returns the environment in which to open the database. */
+static splinterdb_env *
+get_env(database *db)
+{
+   if (db->shared_env != NULL) {
+      return db->shared_env;
+   }
+   init_env(&db->own_env, !db->own_env_is_private);
+   return &db->own_env;
+}
+
 static void
 create_database(database *db)
 {
-   int rc = splinterdb_create(&db->cfg, &db->kvs);
+   int rc = splinterdb_create(get_env(db), &db->cfg, &db->kvs);
    platform_assert(rc == 0, "splinterdb_create() failed: rc=%d", rc);
 }
 
 static void
 open_database(database *db)
 {
-   int rc = splinterdb_open(&db->cfg, &db->kvs);
+   int rc = splinterdb_open(get_env(db), &db->cfg, &db->kvs);
    platform_assert(rc == 0, "splinterdb_open() failed: rc=%d", rc);
+}
+
+/* This process has closed the database. */
+static void
+release_env(database *db)
+{
+   if (db->shared_env == NULL) {
+      deinit_env(&db->own_env);
+   }
 }
 
 static void
@@ -205,28 +252,7 @@ close_database(database *db)
    int rc = splinterdb_close(&db->kvs, FALSE);
    platform_assert(rc == 0, "splinterdb_close() failed: rc=%d", rc);
    platform_assert(db->kvs == NULL);
-}
-
-/* A cache for several databases */
-static splinterdb_cache *
-create_cache(bool32 use_shmem)
-{
-   splinterdb_cache_config cfg = {
-      .cache_size = 64 * Mega,
-      .use_shmem  = use_shmem,
-   };
-   splinterdb_cache *cache;
-   int               rc = splinterdb_cache_create(&cfg, &cache);
-   platform_assert(rc == 0, "splinterdb_cache_create() failed: rc=%d", rc);
-   return cache;
-}
-
-static void
-destroy_cache(splinterdb_cache **cache)
-{
-   int rc = splinterdb_cache_destroy(cache);
-   platform_assert(rc == 0, "splinterdb_cache_destroy() failed: rc=%d", rc);
-   platform_assert(*cache == NULL);
+   release_env(db);
 }
 
 /* 2000 of these fill a memtable. */
@@ -577,6 +603,7 @@ close_without_durability(void)
       io->ops = &failing_ops;
       rc      = splinterdb_close(&db.kvs, TRUE);
       platform_assert(rc == EIO && db.kvs == NULL, "rc=%d", rc);
+      release_env(&db);
       exit(0);
    }
    wait_for_success(child);
@@ -645,8 +672,8 @@ close_in_grandchild_last(void)
    if (child == 0) {
       database own;
       init_database(&own, 1);
-      own.cfg.filename  = TEST_CONFIG_DEFAULT_IO_FILENAME ".own";
-      own.cfg.use_shmem = FALSE;
+      own.cfg.filename       = TEST_CONFIG_DEFAULT_IO_FILENAME ".own";
+      own.own_env_is_private = TRUE;
       create_database(&own);
       create_database(&second);
       insert_numbers(&own, 0, 1000);
@@ -1013,9 +1040,6 @@ kill_worker_at_any_moment(void)
    init_database(&db, rand_r(&seed) % 3);
    pid_t opener = start_process();
    if (opener == 0) {
-      if (kill_seed % 2 == 1) {
-         db.cfg.cache = create_cache(TRUE);
-      }
       create_database(&db);
       for (uint64 i = 1; i < NUM_WORKERS; i++) {
          pid_t pid = start_process();
@@ -1165,6 +1189,7 @@ keep_blob_in_child(bool32 force)
       if (force) {
          rc = splinterdb_close(&db.kvs, TRUE);
          platform_assert(rc == 0 && db.kvs == NULL);
+         release_env(&db);
       } else {
          splinterdb_blob_release(&blob);
          close_database(&db);
@@ -1221,25 +1246,42 @@ check_not_supported(database *db)
    database other;
    init_database(&other, 0);
    other.cfg.filename = TEST_CONFIG_DEFAULT_IO_FILENAME ".other";
-   rc                 = splinterdb_create(&other.cfg, &other.kvs);
+   rc = splinterdb_create(db->shared_env, &other.cfg, &other.kvs);
    platform_assert(rc == ENOTSUP, "splinterdb_create() returned %d", rc);
 }
 
+/* A child cannot use an environment in private memory, nor have another one. */
 static void
-fork_with_private_database(void)
+check_env_not_supported(splinterdb_env *env)
 {
-   database db;
+   int rc = splinterdb_env_deinit(env);
+   platform_assert(rc == ENOTSUP, "splinterdb_env_deinit() returned %d", rc);
+   for (bool32 use_shmem = FALSE; use_shmem <= TRUE; use_shmem++) {
+      splinterdb_env other;
+      rc = try_init_env(&other, use_shmem);
+      platform_assert(rc == ENOTSUP, "splinterdb_env_init() returned %d", rc);
+   }
+}
+
+static void
+fork_with_private_env(void)
+{
+   splinterdb_env env;
+   database       db;
+   init_env(&env, FALSE);
    init_database(&db, 1);
-   db.cfg.use_shmem = FALSE;
+   db.shared_env = &env;
    create_database(&db);
    insert_numbers(&db, 0, 1000);
 
    pid_t child = start_process();
    if (child == 0) {
       check_not_supported(&db);
+      check_env_not_supported(&env);
       pid_t grandchild = start_process();
       if (grandchild == 0) {
          check_not_supported(&db);
+         check_env_not_supported(&env);
          exit(0);
       }
       wait_for_success(grandchild);
@@ -1251,18 +1293,32 @@ fork_with_private_database(void)
    check_numbers(&db, 2000);
    close_database(&db);
 
+   // It does not matter that no database is open now.
+   child = start_process();
+   if (child == 0) {
+      check_env_not_supported(&env);
+      exit(0);
+   }
+   wait_for_success(child);
+   open_database(&db);
+   check_numbers(&db, 2000);
+   close_database(&db);
+   deinit_env(&env);
+
    // Now there is nothing that a child could not use.
    child = start_process();
    if (child == 0) {
+      init_env(&env, FALSE);
       check_closed_database(&db, 2000, TRUE);
+      deinit_env(&env);
       exit(0);
    }
    wait_for_success(child);
 }
 
-CTEST(splinterdb_sharing, test_fork_with_private_database)
+CTEST(splinterdb_sharing, test_fork_with_private_env)
 {
-   run_in_child(fork_with_private_database);
+   run_in_child(fork_with_private_env);
 }
 
 static void
@@ -1357,27 +1413,29 @@ CTEST(splinterdb_sharing, test_platform_sharers)
 }
 
 /****************************************
- * Databases in one cache
+ * Databases in one environment
  ****************************************/
 
-/* Tries to open the database in the cache, or in one of its own. */
+/* Tries to open the database in env, or in an environment of its own. */
 static void
-check_cannot_open(database *db, splinterdb_cache *cache, int expected)
+check_cannot_open(database *db, splinterdb_env *env, int expected)
 {
-   splinterdb_config cfg = db->cfg;
-   cfg.cache             = cache;
-   splinterdb *kvs       = NULL;
-   int         rc        = splinterdb_open(&cfg, &kvs);
+   database other   = *db;
+   other.shared_env = env;
+   splinterdb *kvs  = NULL;
+   int         rc   = splinterdb_open(get_env(&other), &db->cfg, &kvs);
    platform_assert(rc == expected && kvs == NULL, "rc=%d", rc);
-   rc = splinterdb_create(&cfg, &kvs);
+   release_env(&other);
+   rc = splinterdb_create(get_env(&other), &db->cfg, &kvs);
    platform_assert(rc == expected && kvs == NULL, "rc=%d", rc);
+   release_env(&other);
 }
 
-/* Like check_closed_database(), which does not see what is in the cache. */
+/* Like check_closed_database(), but it does not see what is in the cache. */
 static void
 check_database_on_disk(database *db, uint64 end, bool32 all_have_closed)
 {
-   db->cfg.cache = NULL;
+   db->shared_env = NULL;
    check_closed_database(db, end, all_have_closed);
 }
 
@@ -1387,14 +1445,15 @@ check_database_on_disk(database *db, uint64 end, bool32 all_have_closed)
  * closed that.
  */
 static void
-close_databases_in_cache(void)
+close_databases_in_env(void)
 {
-   splinterdb_cache *cache = create_cache(TRUE);
-   database          first, second;
+   splinterdb_env env;
+   database       first, second;
+   init_env(&env, TRUE);
    init_database(&first, 1);
    init_second_database(&second, 0);
-   first.cfg.cache  = cache;
-   second.cfg.cache = cache;
+   first.shared_env  = &env;
+   second.shared_env = &env;
    create_database(&first);
    create_database(&second);
    insert_numbers(&first, 0, 1000);
@@ -1409,8 +1468,11 @@ close_databases_in_cache(void)
       wait_for_event(closed_second);
       insert_numbers(&second, 2000, 40000);
       check_numbers(&second, 40000);
+      // Each process counts only the databases which it has open itself.
+      int rc = splinterdb_env_deinit(&env);
+      platform_assert(rc == EBUSY, "rc=%d", rc);
       close_database(&second);
-      destroy_cache(&cache);
+      deinit_env(&env);
       exit(0);
    }
    insert_numbers(&second, 1000, 2000);
@@ -1419,29 +1481,32 @@ close_databases_in_cache(void)
    wait_for_event(closed_first);
    insert_numbers(&first, 2000, 40000);
    check_numbers(&first, 40000);
+   int rc = splinterdb_env_deinit(&env);
+   platform_assert(rc == EBUSY, "rc=%d", rc);
    close_database(&first);
-   destroy_cache(&cache);
+   deinit_env(&env);
    wait_for_success(child);
    check_database_on_disk(&first, 40000, TRUE);
    check_database_on_disk(&second, 40000, TRUE);
    unlink(second.cfg.filename);
 }
 
-CTEST(splinterdb_sharing, test_close_databases_in_cache)
+CTEST(splinterdb_sharing, test_close_databases_in_env)
 {
-   run_in_child(close_databases_in_cache);
+   run_in_child(close_databases_in_env);
 }
 
-/* No process can add a database to a cache after a fork. */
+/* No process can add a database to an environment after a fork. */
 static void
 open_database_after_fork(void)
 {
-   splinterdb_cache *cache = create_cache(TRUE);
-   database          first, second;
+   splinterdb_env env;
+   database       first, second;
+   init_env(&env, TRUE);
    init_database(&first, 1);
    init_second_database(&second, 1);
-   first.cfg.cache  = cache;
-   second.cfg.cache = cache;
+   first.shared_env  = &env;
+   second.shared_env = &env;
    create_database(&second);
    insert_numbers(&second, 0, 1000);
    close_database(&second);
@@ -1451,39 +1516,36 @@ open_database_after_fork(void)
    pid_t child = start_process();
    if (child == 0) {
       wait_for_event(checked);
-      check_cannot_open(&second, cache, ENOTSUP);
+      check_cannot_open(&second, &env, ENOTSUP);
       insert_numbers(&first, 0, 1000);
       close_database(&first);
-      destroy_cache(&cache);
-      // The child can create caches, too.
-      cache            = create_cache(TRUE);
-      second.cfg.cache = cache;
+      deinit_env(&env);
+      // The child can have a new one, too, even at the same address.
+      init_env(&env, TRUE);
       open_database(&second);
       insert_numbers(&second, 1000, 2000);
       close_database(&second);
-      destroy_cache(&cache);
+      deinit_env(&env);
       exit(0);
    }
-   check_cannot_open(&second, cache, ENOTSUP);
+   check_cannot_open(&second, &env, ENOTSUP);
    notify(checked); // Now the child can open it.
    wait_for_success(child);
-   check_cannot_open(&second, cache, ENOTSUP);
+   check_cannot_open(&second, &env, ENOTSUP);
    insert_numbers(&first, 1000, 2000);
    check_numbers(&first, 2000);
    close_database(&first);
-   check_cannot_open(&first, cache, ENOTSUP);
-   destroy_cache(&cache);
+   check_cannot_open(&first, &env, ENOTSUP);
+   deinit_env(&env);
 
-   cache            = create_cache(TRUE);
-   first.cfg.cache  = cache;
-   second.cfg.cache = cache;
+   init_env(&env, TRUE);
    open_database(&first);
    open_database(&second);
    check_numbers(&first, 2000);
    check_numbers(&second, 2000);
    close_database(&first);
    close_database(&second);
-   destroy_cache(&cache);
+   deinit_env(&env);
    unlink(second.cfg.filename);
 }
 
@@ -1495,17 +1557,18 @@ CTEST(splinterdb_sharing, test_open_database_after_fork)
 /*
  * When a process ends without closing a database, its pages stay in the cache,
  * and others write them back at some time. So nobody can open the database
- * before they have destroyed the cache.
+ * before they have deinitialized the environment.
  */
 static void
-kill_child_with_cache(void)
+kill_child_with_env(void)
 {
-   splinterdb_cache *cache = create_cache(TRUE);
-   database          first, second;
+   splinterdb_env env;
+   database       first, second;
+   init_env(&env, TRUE);
    init_database(&first, 1);
    init_second_database(&second, 1);
-   first.cfg.cache  = cache;
-   second.cfg.cache = cache;
+   first.shared_env  = &env;
+   second.shared_env = &env;
    create_database(&first);
    create_database(&second);
    event is_idle = create_event();
@@ -1532,15 +1595,15 @@ kill_child_with_cache(void)
    close_database(&second);
    check_cannot_open(&first, NULL, EBUSY);
    check_cannot_open(&second, NULL, EBUSY);
-   destroy_cache(&cache);
+   deinit_env(&env);
    check_database_on_disk(&first, 8000, FALSE);
    check_database_on_disk(&second, 40000, FALSE);
    unlink(second.cfg.filename);
 }
 
-CTEST(splinterdb_sharing, test_child_with_cache_is_killed)
+CTEST(splinterdb_sharing, test_child_with_env_is_killed)
 {
-   run_in_child(kill_child_with_cache);
+   run_in_child(kill_child_with_env);
 }
 
 /* A program which a process executes does not keep its databases busy. */
@@ -1559,7 +1622,6 @@ execute_program(void)
    init_database(&db, 1);
    pid_t opener = start_process();
    if (opener == 0) {
-      db.cfg.cache = create_cache(TRUE);
       create_database(&db);
       insert_numbers(&db, 0, 3000);
       become_idle(&db);
@@ -1585,60 +1647,4 @@ execute_program(void)
 CTEST(splinterdb_sharing, test_program_does_not_keep_database)
 {
    run_in_child(execute_program);
-}
-
-static void
-fork_with_private_cache(void)
-{
-   splinterdb_cache *cache = create_cache(FALSE);
-   database          db;
-   init_database(&db, 1);
-   db.cfg.use_shmem = FALSE;
-   db.cfg.cache     = cache;
-   create_database(&db);
-   insert_numbers(&db, 0, 1000);
-
-   // A child cannot use any of it, even if no database is open.
-   for (bool32 is_open = TRUE;; is_open = FALSE) {
-      pid_t child = start_process();
-      if (child == 0) {
-         if (is_open) {
-            check_not_supported(&db);
-         }
-         splinterdb_cache *same = cache, *other;
-         int               rc   = splinterdb_cache_destroy(&same);
-         platform_assert(rc == ENOTSUP && same == cache, "rc=%d", rc);
-         splinterdb_cache_config cfg = {.cache_size = 64 * Mega};
-         rc                          = splinterdb_cache_create(&cfg, &other);
-         platform_assert(rc == ENOTSUP, "rc=%d", rc);
-         exit(0);
-      }
-      wait_for_success(child);
-      if (!is_open) {
-         break;
-      }
-      insert_numbers(&db, 1000, 2000);
-      check_numbers(&db, 2000);
-      close_database(&db);
-   }
-   open_database(&db);
-   check_numbers(&db, 2000);
-   close_database(&db);
-   destroy_cache(&cache);
-
-   pid_t child = start_process();
-   if (child == 0) {
-      db.cfg.cache = create_cache(FALSE);
-      open_database(&db);
-      check_numbers(&db, 2000);
-      close_database(&db);
-      destroy_cache(&db.cfg.cache);
-      exit(0);
-   }
-   wait_for_success(child);
-}
-
-CTEST(splinterdb_sharing, test_fork_with_private_cache)
-{
-   run_in_child(fork_with_private_cache);
 }

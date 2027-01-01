@@ -833,7 +833,7 @@ CTEST2(writeback_set, test_prefetch_with_one_free_slot)
    const uint64      page_size = data->io_cfg.page_size;
    clockcache_config cfg;
    clockcache_config_init(
-      &cfg, page_size, data->io_cfg.extent_size, 64 * page_size, NULL, TRUE);
+      &cfg, page_size, data->io_cfg.extent_size, 64 * page_size, NULL);
    one_disk_cache small;
    ASSERT_TRUE(SUCCESS(one_disk_cache_init(&small,
                                            &cfg,
@@ -842,9 +842,10 @@ CTEST2(writeback_set, test_prefetch_with_one_free_slot)
                                            "prefetch",
                                            data->hid,
                                            platform_get_module_id())));
-   clockcache  *clock = &small.clock;
-   cache       *cc    = &small.disk.super;
-   cache_stats *stats = &small.disk.stats[stats_stripe(platform_get_tid())];
+   clockcache *clock    = &small.clock;
+   cache      *cc       = &small.disk.super;
+   small.disk.use_stats = TRUE;
+   cache_stats *stats   = &small.disk.stats[stats_stripe(platform_get_tid())];
    ASSERT_EQUAL_U(1, cfg.batch_capacity);
 
    // Model another caller publishing a hint just before a cleaner claims
@@ -1015,9 +1016,9 @@ page_handoff_receive(void *arg)
 
 CTEST2(writeback_set, test_page_handle_thread_handoff)
 {
-   cache *cc                 = (cache *)&data->cc;
-   uint64 addr               = alloc_and_dirty_extent(&data->cc, &data->al);
-   data->cache_cfg.use_stats = TRUE;
+   cache *cc               = (cache *)&data->cc;
+   uint64 addr             = alloc_and_dirty_extent(&data->cc, &data->al);
+   data->cc.disk.use_stats = TRUE;
    for (unsigned mode = 0; mode < 3; mode++) {
       cache_reset_stats(cc);
       page_handle                 owned;
@@ -1374,7 +1375,7 @@ test_neighbor_race(struct CTEST_IMPL_DATA_SNAME(writeback_set) * data,
    allocator        *al        = (allocator *)&data->al;
    clockcache_config cfg;
    clockcache_config_init(
-      &cfg, page_size, data->io_cfg.extent_size, 64 * page_size, NULL, TRUE);
+      &cfg, page_size, data->io_cfg.extent_size, 64 * page_size, NULL);
    one_disk_cache small;
    ASSERT_TRUE(SUCCESS(one_disk_cache_init(&small,
                                            &cfg,
