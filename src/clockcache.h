@@ -10,6 +10,7 @@
 #pragma once
 
 #include "platform_buffer.h"
+#include "platform_spinlock.h"
 #include "platform_threads.h"
 #include "allocator.h"
 #include "cache.h"
@@ -47,7 +48,6 @@ typedef struct clockcache_config {
    uint64 extent_mask;
    uint32 page_capacity;
    uint64 batch_capacity;
-   uint64 cacheline_capacity;
    uint64 pages_per_extent;
 } clockcache_config;
 
@@ -92,6 +92,7 @@ struct clockcache_entry {
    // Accessed with __atomic builtins and ordered by status transitions.
    volatile uint64  dirty_generation;
    page_type        type;
+   uint32           map_next; // See clockcache_map_overflow
    async_wait_queue waiters;
 #ifdef RECORD_ACQUISITION_STACKS
    int            next_history_record;
@@ -114,12 +115,46 @@ _Static_assert(sizeof(clockcache_batch) == PLATFORM_CACHELINE_SIZE,
                "clockcache_batch must occupy one cache line");
 
 /*
+ * The map from disk addresses to entries. See clockcache_map.h.
+ */
+
+#define CC_MAP_LOG_EXTENT_PAGES 5
+#define CC_MAP_LISTS_PER_LOCK   2
+
+/*
+ * The pages whose homes are in one cache line of the map's table, but which
+ * did not fit into the table. They are in linked lists, which run through
+ * clockcache_entry.map_next.
+ */
+typedef struct clockcache_map_overflow {
+   platform_spinlock lock; // Also serializes insertions of the same page
+   uint32            removals;
+   uint32            first[CC_MAP_LISTS_PER_LOCK];
+} clockcache_map_overflow;
+
+typedef struct clockcache_map {
+   // A lookup of a page in its home slot reads only these.
+   uint32           *slot;
+   clockcache_entry *entry;
+   uint64            slot_mask; // num_slots - 1
+   uint32            tag_mask;
+   uint32            num_entries;
+   uint32            log_page_size;
+
+   uint32                   log_window_size;
+   uint32                   hash_shift;
+   uint64                   num_slots;
+   clockcache_map_overflow *overflow;
+   buffer_handle            slot_bh;
+   buffer_handle            overflow_bh;
+} clockcache_map;
+
+/*
  *----------------------------------------------------------------------
  * clockcache -- A multi-threaded cache using a clock algorithm for eviction
  *
- *      Pages are indexed by a direct mapping, cc->lookup, which is an array.
- *      For a given address, cc->lookup[addr / page_size] returns an
- *      entry_number which can be used to access the metadata and data of the
+ *      cc->map maps the disk address of each page in the cache to an
+ *      entry_number, which can be used to access the metadata and data of the
  *      page.
  *
  *      Each page in the cache has an entry cc->entry[entry_number] with:
@@ -152,8 +187,7 @@ struct clockcache {
    allocator         *al;
    io_handle         *io;
 
-   buffer_handle        lookup_bh;
-   uint32              *lookup; // Convenience pointer for lookup_bh
+   clockcache_map       map;
    buffer_handle        entry_bh;
    clockcache_entry    *entry;   // Convenience pointer for entry_bh
    buffer_handle        data_bh; // actual memory for pages
@@ -180,7 +214,8 @@ struct clockcache {
 
    // Distributed locks (the write bit is in the status uint32 of the entry)
    buffer_handle    rc_bh;
-   volatile uint32 *refcount;
+   volatile uint32 *refcount;  // CC_RC_WIDTH stripes of rc_stride counters
+   uint64           rc_stride; // page_capacity, rounded up
    buffer_handle    pincount_bh;
    volatile uint32 *pincount; // Convenience pointer for pincount_bh
 
@@ -215,6 +250,30 @@ struct clockcache {
 
 _Static_assert(CC_RC_WIDTH <= UINT64_MAX / UINT32_MAX,
                "All reader stripes must fit in a 64-bit sum");
+
+/*
+ * The index of an entry's counters in pincount, and in each stripe of refcount.
+ *
+ * It is the entry number with its low CC_RC_BLOCK_BITS bits rotated, which
+ * keeps threads that use different pages off each other's cache lines.
+ * Consecutive entries are two lines apart, because some CPUs fetch lines in
+ * pairs. Entries which share a line are at least 128 entries apart.
+ */
+#define CC_RC_BLOCK_BITS 12
+#define CC_RC_BLOCK_SIZE (1U << CC_RC_BLOCK_BITS)
+#define CC_RC_SHIFT      5
+
+_Static_assert((sizeof(uint32) << CC_RC_SHIFT) == 2 * PLATFORM_CACHELINE_SIZE,
+               "Consecutive entries must be two cache lines apart");
+
+static inline uint32
+clockcache_get_ref_internal(const clockcache *cc, uint32 entry_number)
+{
+   debug_assert(entry_number < cc->cfg->page_capacity);
+   uint32 in_block = entry_number % CC_RC_BLOCK_SIZE;
+   return entry_number - in_block + (in_block << CC_RC_SHIFT) % CC_RC_BLOCK_SIZE
+          + (in_block >> (CC_RC_BLOCK_BITS - CC_RC_SHIFT));
+}
 
 /*
  *-----------------------------------------------------------------------------

@@ -24,6 +24,7 @@
 #include "platform_sleep.h"
 #include "rc_allocator.h"
 #include "clockcache.h"
+#include "clockcache_map.h"
 // For the init_*_config_from_master_config() helpers.
 #include "btree_test_common.h"
 #include "writeback_set.h"
@@ -935,7 +936,7 @@ CTEST2(writeback_set, test_failed_load_releases_synchronous_waiter)
    ASSERT_EQUAL(ASYNC_STATUS_RUNNING, cache_get_async(&state));
    /* The async owner holds this entry stable. Wait until the synchronous
     * reader owns its reference before publishing the failed completion. */
-   uint32           entry   = data->cc.lookup[addr / cache_page_size(cc)];
+   uint32           entry   = clockcache_map_lookup(&data->cc.map, addr);
    page_handle      loading = {.page = &data->cc.entry[entry].page};
    sync_read_waiter waiter  = {.cc = cc, .addr = addr};
    platform_thread  thread;
@@ -1210,7 +1211,7 @@ CTEST2(writeback_set, test_extent_with_write_locked_page)
 {
    cache      *cc    = (cache *)&data->cc;
    uint64      addr  = alloc_and_dirty_extent(&data->cc, &data->al);
-   uint32      entry = data->cc.lookup[addr / cache_page_size(cc)];
+   uint32      entry = clockcache_map_lookup(&data->cc.map, addr);
    page_handle page  = test_cache_get_page(cc, addr, TRUE, PAGE_TYPE_MISC);
    cache_writeback_request page_req, extent_req;
 
@@ -1490,6 +1491,21 @@ CTEST2(writeback_set, test_read_stripe_exceeds_uint16)
    cache_assert_free(cc);
 }
 
+/* Each cache entry has counters of its own, and all are in the arrays. */
+CTEST2(writeback_set, test_entries_do_not_share_ref_counts)
+{
+   clockcache *cc   = &data->cc;
+   bool32     *used = TYPED_ARRAY_ZALLOC(data->hid, used, cc->rc_stride);
+   ASSERT_NOT_NULL(used);
+   for (uint32 entry = 0; entry < cc->cfg->page_capacity; entry++) {
+      uint64 rc_number = clockcache_get_ref_internal(cc, entry);
+      ASSERT_TRUE(rc_number < cc->rc_stride);
+      ASSERT_FALSE(used[rc_number]);
+      used[rc_number] = TRUE;
+   }
+   platform_free(data->hid, used);
+}
+
 /* Pins are shared independently of reader stripes and must not wrap at 256. */
 CTEST2(writeback_set, test_pin_count_exceeds_uint8)
 {
@@ -1499,11 +1515,9 @@ CTEST2(writeback_set, test_pin_count_exceeds_uint8)
    ASSERT_TRUE(SUCCESS(cache_get(cc, addr, TRUE, PAGE_TYPE_MISC, &page)));
    ASSERT_TRUE(cache_try_claim(cc, &page));
    cache_lock(cc, &page);
-   uint64 entry = (clockcache_entry *)page.page - data->cc.entry;
-   uint64 rc_number =
-      entry % data->cc.cfg->cacheline_capacity * PLATFORM_CACHELINE_SIZE
-      + entry / data->cc.cfg->cacheline_capacity;
-   uint64 count = (uint64)UINT8_MAX + 2;
+   uint64 entry     = (clockcache_entry *)page.page - data->cc.entry;
+   uint64 rc_number = clockcache_get_ref_internal(&data->cc, entry);
+   uint64 count     = (uint64)UINT8_MAX + 2;
    for (uint64 i = 0; i < count; i++) {
       cache_pin(cc, &page);
    }
@@ -1540,14 +1554,12 @@ CTEST2(writeback_set, test_read_ref_total_exceeds_uint32)
    uint64      addr = alloc_and_dirty_extent(&data->cc, &data->al);
    page_handle page;
    ASSERT_TRUE(SUCCESS(cache_get(cc, addr, TRUE, PAGE_TYPE_MISC, &page)));
-   uint64 entry = (clockcache_entry *)page.page - data->cc.entry;
-   uint64 rc_number =
-      entry % data->cc.cfg->cacheline_capacity * PLATFORM_CACHELINE_SIZE
-      + entry / data->cc.cfg->cacheline_capacity;
-   uint64 expected = (uint64)MAX_READ_REFCOUNT * CC_RC_WIDTH;
+   uint64 entry     = (clockcache_entry *)page.page - data->cc.entry;
+   uint64 rc_number = clockcache_get_ref_internal(&data->cc, entry);
+   uint64 expected  = (uint64)MAX_READ_REFCOUNT * CC_RC_WIDTH;
    for (uint32 stripe = 0; stripe < CC_RC_WIDTH; stripe++) {
       __atomic_store_n(
-         &data->cc.refcount[stripe * data->cc.cfg->page_capacity + rc_number],
+         &data->cc.refcount[stripe * data->cc.rc_stride + rc_number],
          MAX_READ_REFCOUNT - (stripe == page.read_ref_stripe),
          __ATOMIC_SEQ_CST);
    }
@@ -1559,7 +1571,7 @@ CTEST2(writeback_set, test_read_ref_total_exceeds_uint32)
    ASSERT_EQUAL_U(expected - 1, cache_get_read_ref(cc, &page));
    for (uint32 stripe = 0; stripe < CC_RC_WIDTH; stripe++) {
       __atomic_store_n(
-         &data->cc.refcount[stripe * data->cc.cfg->page_capacity + rc_number],
+         &data->cc.refcount[stripe * data->cc.rc_stride + rc_number],
          stripe == page.read_ref_stripe,
          __ATOMIC_SEQ_CST);
    }

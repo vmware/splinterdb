@@ -9,6 +9,7 @@
  *-----------------------------------------------------------------------------
  */
 #include "clockcache.h"
+#include "clockcache_map.h"
 #include "platform_threads.h"
 #include "wait.h"
 #include "platform_typed_alloc.h"
@@ -28,12 +29,6 @@
  * Constants and Fixed Parameters
  *-----------------------------------------------------------------------------
  */
-
-/* invalid "pointers" used to indicate that the given page or lookup is
- * unmapped
- */
-#define CC_UNMAPPED_ENTRY UINT32_MAX
-#define CC_UNMAPPED_ADDR  UINT64_MAX
 
 // Number of entries to clean/evict/get_free in one clock batch
 #define CC_ENTRIES_PER_BATCH 64
@@ -391,82 +386,10 @@ clockcache_divide_by_page_size(const clockcache *cc, uint64 addr)
    return addr >> cc->cfg->log_page_size;
 }
 
-/*
- * Page addresses are a cache security boundary: many originate in on-disk
- * structures, and lookup_no indexes cc->lookup directly. Keep these checks in
- * production and centralize them here so every lookup-table user is covered.
- */
-/* Keep diagnostic formatting out of the normal cache lookup path. */
-static void __attribute__((cold, noinline))
-clockcache_report_invalid_address(const clockcache *cc, uint64 addr)
-{
-   uint64 page_size = clockcache_config_page_size(cc->cfg);
-   if (addr % page_size != 0) {
-      platform_error_log(
-         "Unaligned cache page address %lu (page size %lu)\n", addr, page_size);
-   } else {
-      uint64 lookup_capacity = cc->lookup_bh.length / sizeof(cc->lookup[0]);
-      platform_error_log("Cache page address %lu is outside lookup capacity "
-                         "%lu\n",
-                         addr,
-                         lookup_capacity * page_size);
-   }
-}
-
-static inline bool32
-clockcache_try_lookup_number(const clockcache *cc,
-                             uint64            addr,
-                             uint64           *lookup_no)
-{
-   uint64 page_size = clockcache_config_page_size(cc->cfg);
-   if (UNLIKELY((addr & (page_size - 1)) != 0)) {
-      clockcache_report_invalid_address(cc, addr);
-      return FALSE;
-   }
-   *lookup_no             = clockcache_divide_by_page_size(cc, addr);
-   uint64 lookup_capacity = cc->lookup_bh.length / sizeof(cc->lookup[0]);
-   if (UNLIKELY(*lookup_no >= lookup_capacity)) {
-      clockcache_report_invalid_address(cc, addr);
-      return FALSE;
-   }
-   return TRUE;
-}
-
-/* Internal operations on existing mappings must still satisfy this invariant.
- * Demand reads use the fallible helpers to reject addresses from disk. */
-static inline uint64
-clockcache_lookup_number(const clockcache *cc, uint64 addr)
-{
-   uint64 lookup_no;
-   platform_assert(clockcache_try_lookup_number(cc, addr, &lookup_no));
-   return lookup_no;
-}
-
-static inline bool32
-clockcache_try_lookup(const clockcache *cc, uint64 addr, uint32 *entry_number)
-{
-   uint64 lookup_no;
-   if (!clockcache_try_lookup_number(cc, addr, &lookup_no)) {
-      return FALSE;
-   }
-   *entry_number = __atomic_load_n(&cc->lookup[lookup_no], __ATOMIC_ACQUIRE);
-
-   debug_assert(((*entry_number < cc->cfg->page_capacity)
-                 || (*entry_number == CC_UNMAPPED_ENTRY)),
-                "entry_number=%u is out-of-bounds. "
-                " Should be either CC_UNMAPPED_ENTRY,"
-                " or should be < %d.",
-                *entry_number,
-                cc->cfg->page_capacity);
-   return TRUE;
-}
-
 static inline uint32
 clockcache_lookup(const clockcache *cc, uint64 addr)
 {
-   uint32 entry_number;
-   platform_assert(clockcache_try_lookup(cc, addr, &entry_number));
-   return entry_number;
+   return clockcache_map_lookup(&cc->map, addr);
 }
 
 static inline void
@@ -492,27 +415,6 @@ clockcache_assert_page_access_valid(clockcache *cc, uint64 addr, page_type type)
                    "Invalid or unallocated page addr %lu (type %d)",
                    addr,
                    type);
-}
-
-static inline clockcache_entry *
-clockcache_lookup_entry(const clockcache *cc, uint64 addr)
-{
-   return &cc->entry[clockcache_lookup(cc, addr)];
-}
-
-/* A stale directory candidate can inspect identity while an admission or
- * failed load changes it. Ref acquisition and CC_LOADING protect page bytes;
- * the identity itself needs atomic access even before that validation. */
-static inline uint64
-clockcache_entry_addr(const clockcache_entry *entry)
-{
-   return __atomic_load_n(&entry->page.disk_addr, __ATOMIC_RELAXED);
-}
-
-static inline void
-clockcache_entry_set_addr(clockcache_entry *entry, uint64 addr)
-{
-   __atomic_store_n(&entry->page.disk_addr, addr, __ATOMIC_RELAXED);
 }
 
 static inline clockcache_entry *
@@ -560,17 +462,10 @@ clockcache_extent_size(const clockcache *cc)
  *      different cache line from both the ref count for entry 1 tid 0 and
  *      entry 0 tid 1. This reduces false sharing.
  *
- *      get_ref_internal converts an entry_number and tid to the index in
- *      cc->refcount where the ref count is stored.
+ *      clockcache_get_ref_internal converts an entry_number to the index of
+ *      its counters.
  *-----------------------------------------------------------------------------
  */
-
-static inline uint32
-clockcache_get_ref_internal(clockcache *cc, uint32 entry_number)
-{
-   return entry_number % cc->cfg->cacheline_capacity * PLATFORM_CACHELINE_SIZE
-          + entry_number / cc->cfg->cacheline_capacity;
-}
 
 static inline uint32
 clockcache_get_ref_by_number(clockcache *cc,
@@ -578,10 +473,9 @@ clockcache_get_ref_by_number(clockcache *cc,
                              uint64      counter_no)
 {
    counter_no %= CC_RC_WIDTH;
-   debug_assert(rc_number < cc->cfg->page_capacity);
-   return __atomic_load_n(
-      &cc->refcount[counter_no * cc->cfg->page_capacity + rc_number],
-      __ATOMIC_SEQ_CST);
+   debug_assert(rc_number < cc->rc_stride);
+   return __atomic_load_n(&cc->refcount[counter_no * cc->rc_stride + rc_number],
+                          __ATOMIC_SEQ_CST);
 }
 
 static inline uint32
@@ -610,12 +504,12 @@ clockcache_inc_ref_by_number(clockcache *cc,
                              threadid    counter_no)
 {
    counter_no %= CC_RC_WIDTH;
-   debug_assert(rc_number < cc->cfg->page_capacity);
+   debug_assert(rc_number < cc->rc_stride);
 
-   uint32 count = __atomic_add_fetch(
-      &cc->refcount[counter_no * cc->cfg->page_capacity + rc_number],
-      1,
-      __ATOMIC_SEQ_CST);
+   uint32 count =
+      __atomic_add_fetch(&cc->refcount[counter_no * cc->rc_stride + rc_number],
+                         1,
+                         __ATOMIC_SEQ_CST);
    platform_assert(count <= MAX_READ_REFCOUNT,
                    "Read refcount overflow for entry %u, stripe %lu\n",
                    entry_number,
@@ -638,14 +532,10 @@ clockcache_dec_ref_by_number(clockcache *cc,
    threadid input_counter_no = counter_no;
 
    counter_no %= CC_RC_WIDTH;
-   debug_assert((rc_number < cc->cfg->page_capacity),
-                "Entry number, %lu, is out of allocator "
-                "page capacity range, %u.\n",
-                rc_number,
-                cc->cfg->page_capacity);
+   debug_assert(rc_number < cc->rc_stride);
 
    uint32 refcount = __sync_fetch_and_sub(
-      &cc->refcount[counter_no * cc->cfg->page_capacity + rc_number], 1);
+      &cc->refcount[counter_no * cc->rc_stride + rc_number], 1);
    platform_assert((refcount != 0),
                    "Invalid refcount, %u, before decrement."
                    " input counter_no=%lu, rc_number=%lu, counter_no=%lu\n",
@@ -665,7 +555,7 @@ clockcache_dec_ref(clockcache *cc, uint32 entry_number, threadid counter_no)
 static inline uint32
 clockcache_get_pin_by_number(clockcache *cc, uint64 rc_number)
 {
-   debug_assert(rc_number < cc->cfg->page_capacity);
+   debug_assert(rc_number < cc->rc_stride);
    return __atomic_load_n(&cc->pincount[rc_number], __ATOMIC_SEQ_CST);
 }
 
@@ -680,7 +570,7 @@ static inline void
 clockcache_inc_pin(clockcache *cc, uint32 entry_number)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
-   debug_assert(rc_number < cc->cfg->page_capacity);
+   debug_assert(rc_number < cc->rc_stride);
    uint32 count =
       __atomic_add_fetch(&cc->pincount[rc_number], 1, __ATOMIC_SEQ_CST);
    platform_assert(
@@ -691,7 +581,7 @@ static inline void
 clockcache_dec_pin(clockcache *cc, uint32 entry_number)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
-   debug_assert(rc_number < cc->cfg->page_capacity);
+   debug_assert(rc_number < cc->rc_stride);
    uint32 refcount = __sync_fetch_and_sub(&cc->pincount[rc_number], 1);
    platform_assert(refcount != 0);
 }
@@ -700,7 +590,7 @@ static inline void
 clockcache_reset_pin(clockcache *cc, uint32 entry_number)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
-   debug_assert(rc_number < cc->cfg->page_capacity);
+   debug_assert(rc_number < cc->rc_stride);
    if (__atomic_load_n(&cc->pincount[rc_number], __ATOMIC_SEQ_CST) != 0) {
       __sync_lock_test_and_set(&cc->pincount[rc_number], 0);
    }
@@ -1561,9 +1451,12 @@ clockcache_batch_start_writeback(clockcache *cc, uint64 batch, bool32 is_urgent)
             clockcache_divide_by_page_size(cc, end_addr - first_addr);
 
          for (i = 0; i < req_count; i++) {
-            addr       = first_addr + clockcache_multiply_by_page_size(cc, i);
-            next_entry = clockcache_lookup_entry(cc, addr);
+            addr = first_addr + clockcache_multiply_by_page_size(cc, i);
             next_entry_no = clockcache_lookup(cc, addr);
+            platform_assert(next_entry_no != CC_UNMAPPED_ENTRY);
+            // We have claimed all these pages, so they are still in the cache.
+            debug_assert(clockcache_test_flag(cc, next_entry_no, CC_WRITEBACK));
+            next_entry = clockcache_get_entry(cc, next_entry_no);
 
             clockcache_log_stream(addr,
                                   next_entry_no,
@@ -1703,7 +1596,7 @@ clockcache_writeback_dirty(clockcache *cc)
  *      non-resident page as written.
  *----------------------------------------------------------------------
  */
-static void
+MIGHT_SPIN static void
 clockcache_try_evict(clockcache *cc, uint32 entry_number)
 {
    clockcache_entry *entry     = clockcache_get_entry(cc, entry_number);
@@ -1779,15 +1672,7 @@ clockcache_try_evict(clockcache *cc, uint32 entry_number)
    /* 5. clear lookup, disk addr */
    uint64 addr = clockcache_entry_addr(entry);
    if (addr != CC_UNMAPPED_ADDR) {
-      uint64 lookup_no = clockcache_lookup_number(cc, addr);
-      bool32 unmapped  = __sync_bool_compare_and_swap(
-         &cc->lookup[lookup_no], entry_number, CC_UNMAPPED_ENTRY);
-      platform_assert(unmapped,
-                      "eviction of entry %u at addr %lu found lookup entry %u",
-                      entry_number,
-                      addr,
-                      cc->lookup[lookup_no]);
-      clockcache_entry_set_addr(entry, CC_UNMAPPED_ADDR);
+      clockcache_map_remove(&cc->map, addr, entry_number);
    }
    debug_only uint32 debug_status =
       clockcache_test_flag(cc, entry_number, CC_WRITELOCKED | CC_CLAIMED);
@@ -1823,7 +1708,7 @@ out:
  *      Evicts all evictable pages in the batch.
  *----------------------------------------------------------------------
  */
-void
+MIGHT_SPIN void
 clockcache_evict_batch(clockcache *cc, uint32 batch)
 {
    debug_assert(cc != NULL);
@@ -2079,18 +1964,9 @@ clockcache_evict_all(clockcache *cc, bool32 ignore_pinned_pages)
       return STATUS_BUSY;
    }
 
-   if (!ignore_pinned_pages) {
-      uint64 lookup_capacity =
-         allocator_get_capacity(cc->al) / clockcache_page_size(cc);
-      for (uint64 lookup_no = 0; lookup_no < lookup_capacity; lookup_no++) {
-         if (cc->lookup[lookup_no] != CC_UNMAPPED_ENTRY) {
-            platform_error_log("clockcache_evict_all: lookup %lu still maps "
-                               "entry %u\n",
-                               lookup_no,
-                               cc->lookup[lookup_no]);
-            return STATUS_INVALID_STATE;
-         }
-      }
+   if (!ignore_pinned_pages && !clockcache_map_is_empty(&cc->map)) {
+      platform_error_log("clockcache_evict_all: the map is not empty\n");
+      return STATUS_INVALID_STATE;
    }
 
    return STATUS_OK;
@@ -2116,17 +1992,12 @@ clockcache_alloc(clockcache *cc, uint64 addr, page_type type, page_handle *page)
                                               TRUE); // blocking
    clockcache_entry *entry    = &cc->entry[entry_no];
    entry->read_status         = STATUS_OK;
-   clockcache_entry_set_addr(entry, addr);
-   entry->type = type;
-   uint64 lookup_no =
-      clockcache_lookup_number(cc, clockcache_entry_addr(entry));
-   bool32 mapped = __sync_bool_compare_and_swap(
-      &cc->lookup[lookup_no], CC_UNMAPPED_ENTRY, entry_no);
+   entry->type                = type;
+   bool32 mapped              = clockcache_map_insert(&cc->map, addr, entry_no);
    platform_assert(mapped,
-                   "allocation of entry %u at addr %lu found lookup entry %u",
+                   "allocation of entry %u found addr %lu in the cache",
                    entry_no,
-                   addr,
-                   cc->lookup[lookup_no]);
+                   addr);
    clockcache_record_backtrace(cc, entry_no);
 
    clockcache_log(clockcache_entry_addr(entry),
@@ -2229,16 +2100,8 @@ clockcache_try_page_discard(clockcache *cc, uint64 addr)
       clockcache_get_write(cc, entry_number, tid);
 
       /* 5. clear lookup and disk addr; set status to CC_FREE_STATUS */
-      uint64 lookup_no = clockcache_lookup_number(cc, addr);
-      bool32 unmapped  = __sync_bool_compare_and_swap(
-         &cc->lookup[lookup_no], entry_number, CC_UNMAPPED_ENTRY);
-      platform_assert(unmapped,
-                      "discard of entry %u at addr %lu found lookup entry %u",
-                      entry_number,
-                      addr,
-                      cc->lookup[lookup_no]);
       debug_assert(clockcache_entry_addr(entry) == addr);
-      clockcache_entry_set_addr(entry, CC_UNMAPPED_ADDR);
+      clockcache_map_remove(&cc->map, addr, entry_number);
 
       /* 6. set status to CC_FREE_STATUS (clears claim and write lock) */
       platform_assert(entry->waiters.head == NULL);
@@ -2275,6 +2138,19 @@ clockcache_extent_discard(clockcache *cc, uint64 addr, page_type type)
       uint64 page_addr = addr + clockcache_multiply_by_page_size(cc, i);
       clockcache_try_page_discard(cc, page_addr);
    }
+}
+
+/*
+ * Start to load the first bytes of a page into the CPU's cache. Its reader
+ * needs them soon, but must increment a reference count before. On x86, no
+ * later load can start until that is done, which takes long if the count is not
+ * in the CPU's cache either.
+ */
+static inline void
+clockcache_preload_header(const clockcache *cc, uint32 entry_number)
+{
+   __builtin_prefetch(cc->data
+                      + clockcache_multiply_by_page_size(cc, entry_number));
 }
 
 /*
@@ -2379,7 +2255,7 @@ static void
 clockcache_release_unpublished_entry(clockcache *cc, uint32 entry_number)
 {
    clockcache_entry *entry = clockcache_get_entry(cc, entry_number);
-   clockcache_entry_set_addr(entry, CC_UNMAPPED_ADDR);
+   debug_assert(clockcache_entry_addr(entry) == CC_UNMAPPED_ADDR);
    entry->type = PAGE_TYPE_INVALID;
    __atomic_store_n(&entry->dirty_generation, 0, __ATOMIC_RELAXED);
    platform_assert(entry->waiters.head == NULL);
@@ -2392,21 +2268,20 @@ clockcache_acquire_entry_for_load(clockcache *cc, // IN
                                   page_type   type) // OUT
 {
    /* The demand-read caller has already validated allocation membership. */
-   threadid          tid          = platform_get_tid();
-   uint64            lookup_no    = clockcache_lookup_number(cc, addr);
-   uint32            entry_number = clockcache_get_free_page(cc,
-                                                  CC_READ_LOADING_STATUS,
-                                                  type,
-                                                  TRUE,  // refcount
-                                                  TRUE); // blocking
-   clockcache_entry *entry        = clockcache_get_entry(cc, entry_number);
-   /*
-    * If someone else is loading the page and has reserved the lookup, let them
-    * do it.
-    */
-   if (!__sync_bool_compare_and_swap(
-          &cc->lookup[lookup_no], CC_UNMAPPED_ENTRY, entry_number))
-   {
+   threadid tid = platform_get_tid();
+   /* Keep the entry write-locked until it is mapped. Otherwise a reader whose
+    * earlier lookup of addr also found this entry could take a reference, and
+    * we could not free the entry if someone else maps addr first. */
+   uint32 entry_number =
+      clockcache_get_free_page(cc,
+                               CC_READ_LOADING_STATUS | CC_WRITELOCKED,
+                               type,
+                               TRUE,  // refcount
+                               TRUE); // blocking
+   clockcache_entry *entry = clockcache_get_entry(cc, entry_number);
+   entry->read_status      = STATUS_OK;
+   /* If someone else is loading the page, let them do it. */
+   if (!clockcache_map_insert(&cc->map, addr, entry_number)) {
       clockcache_dec_ref(cc, entry_number, tid);
       clockcache_release_unpublished_entry(cc, entry_number);
       clockcache_log(addr,
@@ -2417,9 +2292,7 @@ clockcache_acquire_entry_for_load(clockcache *cc, // IN
       return CC_UNMAPPED_ENTRY;
    }
 
-   /* Set up the page */
-   entry->read_status = STATUS_OK;
-   clockcache_entry_set_addr(entry, addr);
+   clockcache_clear_flag(cc, entry_number, CC_WRITELOCKED);
    return entry_number;
 }
 
@@ -2435,11 +2308,7 @@ clockcache_finish_load(clockcache     *cc,   // IN
       /* A failed load has no readable bytes. Remove its mapping before waking
        * waiters, so a subsequent get can retry with a new cache entry. Existing
        * readers protect this entry until they observe the published failure. */
-      uint64 lookup_no = clockcache_lookup_number(cc, addr);
-      bool32 removed   = __sync_bool_compare_and_swap(
-         &cc->lookup[lookup_no], entry_number, CC_UNMAPPED_ENTRY);
-      platform_assert(removed);
-      clockcache_entry_set_addr(entry, CC_UNMAPPED_ADDR);
+      clockcache_map_remove(&cc->map, addr, entry_number);
    }
    clockcache_log(addr,
                   entry_number,
@@ -2534,13 +2403,9 @@ clockcache_get_internal(clockcache      *cc,       // IN
 {
    clockcache_assert_page_type_valid(addr, type);
 
-   uint32 entry_number;
-   if (!clockcache_try_lookup(cc, addr, &entry_number)) {
-      *rc = STATUS_BAD_PARAM;
-      return FALSE;
-   }
-
+   uint32 entry_number = clockcache_lookup(cc, addr);
    if (entry_number != CC_UNMAPPED_ENTRY) {
+      clockcache_preload_header(cc, entry_number);
 #if SPLINTER_DEBUG
       if (cc->before_candidate_ref != NULL) {
          cc->before_candidate_ref(
@@ -2839,15 +2704,10 @@ clockcache_get_internal_async(clockcache_get_async_state *state, uint64 depth)
    state->ref_stripe = tid % CC_RC_WIDTH;
    clockcache_assert_page_type_valid(state->addr, state->type);
 
-   uint32 entry_number;
-   if (!clockcache_try_lookup(state->cc, state->addr, &entry_number)) {
-      state->result_status = STATUS_BAD_PARAM;
-      state->succeeded     = TRUE;
-      async_return(state);
-   }
-   state->entry_number = entry_number;
+   state->entry_number = clockcache_lookup(state->cc, state->addr);
 
    if (state->entry_number != CC_UNMAPPED_ENTRY) {
+      clockcache_preload_header(state->cc, state->entry_number);
       async_await_subroutine(state, clockcache_get_in_cache_async);
    } else {
       async_await_subroutine(state, clockcache_get_from_disk_async);
@@ -3609,10 +3469,7 @@ clockcache_prefetch_pages(clockcache *cc,
    /* Prefetch is a hint: reject malformed pointers without publishing a
     * mapping. A later demand read will return the address error to its caller.
     */
-   uint64 lookup_no;
-   if (!clockcache_try_lookup_number(cc, first_addr, &lookup_no)
-       || !allocator_page_valid(cc->al, first_addr))
-   {
+   if (!allocator_page_valid(cc->al, first_addr)) {
       return;
    }
 
@@ -3627,9 +3484,7 @@ clockcache_prefetch_pages(clockcache *cc,
    if (last_addr != first_addr) {
       /* A legal-sized prefetch can straddle an extent boundary. Validate the
        * allocation state at both ends before publishing any cache entries. */
-      if (!clockcache_try_lookup_number(cc, last_addr, &lookup_no)
-          || !allocator_page_valid(cc->al, last_addr))
-      {
+      if (!allocator_page_valid(cc->al, last_addr)) {
          return;
       }
    }
@@ -3704,9 +3559,7 @@ clockcache_prefetch_pages(clockcache *cc,
                return; // Leave the remaining pages for demand reads.
             }
             clockcache_entry *entry = &cc->entry[free_entry_no];
-            clockcache_entry_set_addr(entry, addr);
-            entry->type      = type;
-            uint64 lookup_no = clockcache_lookup_number(cc, addr);
+            entry->type             = type;
 #if SPLINTER_DEBUG
             if (cc->before_prefetch_publish != NULL) {
                cc->before_prefetch_publish(
@@ -3753,9 +3606,7 @@ clockcache_prefetch_pages(clockcache *cc,
                }
             }
 
-            if (__sync_bool_compare_and_swap(
-                   &cc->lookup[lookup_no], CC_UNMAPPED_ENTRY, free_entry_no))
-            {
+            if (clockcache_map_insert(&cc->map, addr, free_entry_no)) {
                clockcache_clear_flag(cc, free_entry_no, CC_WRITELOCKED);
                platform_status rc =
                   io_async_state_append_page(state->iostate, entry->page.data);
@@ -4527,17 +4378,12 @@ clockcache_init(clockcache        *cc,   // OUT
    cc->cfg       = cfg;
    cc->super.ops = &clockcache_ops;
 
-   uint64 allocator_page_capacity =
-      clockcache_divide_by_page_size(cc, allocator_get_capacity(al));
    uint64 debug_capacity =
       clockcache_multiply_by_page_size(cc, cc->cfg->page_capacity);
    cc->cfg->batch_capacity = cc->cfg->page_capacity / CC_ENTRIES_PER_BATCH;
-   cc->cfg->cacheline_capacity =
-      cc->cfg->page_capacity / PLATFORM_CACHELINE_SIZE;
    cc->cfg->pages_per_extent =
       clockcache_divide_by_page_size(cc, clockcache_extent_size(cc));
 
-   platform_assert(cc->cfg->page_capacity % PLATFORM_CACHELINE_SIZE == 0);
    platform_assert(cc->cfg->capacity == debug_capacity);
    platform_assert(cc->cfg->page_capacity % CC_ENTRIES_PER_BATCH == 0);
 
@@ -4575,23 +4421,8 @@ clockcache_init(clockcache        *cc,   // OUT
                                ? ~0ULL
                                : ((1ULL << CC_IO_STATE_POOL_SIZE) - 1);
 
-   /* lookup maps addrs to entries, entry contains the entries themselves */
    platform_status rc = platform_buffer_init(
-      &cc->lookup_bh, allocator_page_capacity * sizeof(cc->lookup[0]));
-   if (!SUCCESS(rc)) {
-      platform_error_log("clockcache_init: failed to allocate lookup table "
-                         "(%lu bytes): %s\n",
-                         allocator_page_capacity * sizeof(cc->lookup[0]),
-                         platform_status_to_string(rc));
-      goto alloc_error;
-   }
-   cc->lookup = platform_buffer_getaddr(&cc->lookup_bh);
-   for (i = 0; i < allocator_page_capacity; i++) {
-      cc->lookup[i] = CC_UNMAPPED_ENTRY;
-   }
-
-   rc = platform_buffer_init(&cc->entry_bh,
-                             cc->cfg->page_capacity * sizeof(cc->entry[0]));
+      &cc->entry_bh, cc->cfg->page_capacity * sizeof(cc->entry[0]));
    if (!SUCCESS(rc)) {
       platform_error_log("clockcache_init: failed to allocate entries "
                          "(%lu bytes): %s\n",
@@ -4623,9 +4454,19 @@ clockcache_init(clockcache        *cc,   // OUT
       async_wait_queue_init(&cc->entry[i].waiters);
    }
 
+   rc = clockcache_map_init(
+      &cc->map, cc->entry, cc->cfg->page_capacity, clockcache_page_size(cc));
+   if (!SUCCESS(rc)) {
+      platform_error_log("clockcache_init: failed to allocate the map from "
+                         "disk addresses to entries (%lu bytes): %s\n",
+                         clockcache_map_num_bytes(cc->cfg->page_capacity),
+                         platform_status_to_string(rc));
+      goto alloc_error;
+   }
+
    /* Each reader stripe has a counter for every cache entry. */
-   size_t refcount_size =
-      sizeof(cc->refcount[0]) * CC_RC_WIDTH * cc->cfg->page_capacity;
+   cc->rc_stride = ROUNDUP((uint64)cc->cfg->page_capacity, CC_RC_BLOCK_SIZE);
+   size_t refcount_size = sizeof(cc->refcount[0]) * CC_RC_WIDTH * cc->rc_stride;
 
    rc = platform_buffer_init(&cc->rc_bh, refcount_size);
    if (!SUCCESS(rc)) {
@@ -4639,11 +4480,11 @@ clockcache_init(clockcache        *cc,   // OUT
 
    /* Separate ref counts for pins */
    rc = platform_buffer_init(&cc->pincount_bh,
-                             cc->cfg->page_capacity * sizeof(cc->pincount[0]));
+                             cc->rc_stride * sizeof(cc->pincount[0]));
    if (!SUCCESS(rc)) {
       platform_error_log("clockcache_init: failed to allocate pincounts "
                          "(%lu bytes): %s\n",
-                         cc->cfg->page_capacity * sizeof(cc->pincount[0]),
+                         cc->rc_stride * sizeof(cc->pincount[0]),
                          platform_status_to_string(rc));
       goto alloc_error;
    }
@@ -4705,14 +4546,7 @@ clockcache_deinit(clockcache *cc) // IN/OUT
       io_wait_all(cc->io);
    }
 
-   if (cc->lookup) {
-      rc = platform_buffer_deinit(&cc->lookup_bh);
-      if (!SUCCESS(rc)) {
-         platform_error_log("platform_buffer_deinit(&cc->lookup_bh) failed: %s",
-                            platform_status_to_string(rc));
-      }
-      cc->lookup = NULL;
-   }
+   clockcache_map_deinit(&cc->map);
    if (cc->entry) {
       for (uint32 i = 0; i < cc->cfg->page_capacity; i++) {
          async_wait_queue_deinit(&cc->entry[i].waiters);
@@ -4772,7 +4606,7 @@ clockcache_deinit(clockcache *cc) // IN/OUT
 void
 clockcache_detach(const clockcache *cc) // IN
 {
-   platform_buffer_detach(&cc->lookup_bh);
+   clockcache_map_detach(&cc->map);
    platform_buffer_detach(&cc->entry_bh);
    platform_buffer_detach(&cc->data_bh);
    platform_buffer_detach(&cc->rc_bh);

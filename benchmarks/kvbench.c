@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <linux/perf_event.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -40,6 +41,7 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -425,12 +427,66 @@ violation(worker_t *w, const char *fmt, ...)
 /* Process metrics                                                           */
 /* ------------------------------------------------------------------------ */
 
+/*
+ * Counts of events in user mode, of all threads. They depend much less than
+ * times do on the clock frequency. All are zero if the kernel does not let us
+ * count (see /proc/sys/kernel/perf_event_paranoid).
+ */
+static const uint64_t counter_configs[] = {
+   0x003c, // cycles
+   0x00c0, // instructions
+   0x00c5, // mispredicted branches
+   0x10d1, // loads which missed L2, on Skylake and Alder Lake
+   0x20d1, // loads which missed L3
+};
+#define NUM_COUNTERS (sizeof(counter_configs) / sizeof(counter_configs[0]))
+static int counter_fds[NUM_COUNTERS];
+
+/* Call this before creating threads, because only new threads inherit. */
+static void
+open_counters(void)
+{
+   int   type = PERF_TYPE_RAW;
+   FILE *f    = fopen("/sys/bus/event_source/devices/cpu_core/type", "r");
+   if (f) {
+      if (fscanf(f, "%d", &type) != 1) {
+         type = PERF_TYPE_RAW;
+      }
+      fclose(f);
+   }
+   for (size_t i = 0; i < NUM_COUNTERS; i++) {
+      struct perf_event_attr attr = {
+         .type           = type,
+         .size           = sizeof(attr),
+         .config         = counter_configs[i],
+         .inherit        = 1,
+         .exclude_kernel = 1,
+         .exclude_hv     = 1,
+      };
+      counter_fds[i] = syscall(SYS_perf_event_open, &attr, 0, -1, -1, 0);
+   }
+}
+
+static void
+read_counters(uint64_t *counters)
+{
+   for (size_t i = 0; i < NUM_COUNTERS; i++) {
+      if (counter_fds[i] < 0
+          || read(counter_fds[i], &counters[i], sizeof(counters[i]))
+                != sizeof(counters[i]))
+      {
+         counters[i] = 0;
+      }
+   }
+}
+
 typedef struct {
    uint64_t t_ns;
    double   cpu_s;
    uint64_t rd, wr;
    uint64_t swpin, swpout;
    uint64_t majflt;
+   uint64_t counters[NUM_COUNTERS];
 } snap_t;
 
 static void
@@ -483,6 +539,7 @@ take_snap(snap_t *s)
    s->majflt = ru.ru_majflt;
    proc_io(&s->rd, &s->wr);
    vm_swap(&s->swpin, &s->swpout);
+   read_counters(s->counters);
    s->t_ns = now_ns();
 }
 
@@ -1210,6 +1267,17 @@ csv_row(const phase_t *ph,
           swin,
           swout,
           majflt);
+   double per_op[NUM_COUNTERS];
+   for (size_t i = 0; i < NUM_COUNTERS; i++) {
+      per_op[i] = ops ? (double)(b->counters[i] - a->counters[i]) / ops : 0;
+   }
+   printf("   cycles/op=%.0f instr/op=%.0f br_miss/op=%.2f l2_miss/op=%.2f "
+          "l3_miss/op=%.2f\n",
+          per_op[0],
+          per_op[1],
+          per_op[2],
+          per_op[3],
+          per_op[4]);
    if (ph->kind == PH_RANGE) {
       printf("   startup us p50=%.2f p99=%.2f mean=%.2f  per-tuple=%.1f ns  "
              "deinit mean=%.2f us  tuples/s=%.0f\n",
@@ -1256,7 +1324,8 @@ csv_row(const phase_t *ph,
                  "deinit_mean_us,tuples,tuples_s,"
                  "insert_s,drain_s,total_s,drain_cpu_s,drain_rd,drain_wr,wamp,"
                  "db_apparent,db_alloc,open_s,violations,errors,swapin,swapout,"
-                 "majflt\n");
+                 "majflt,cycles_op,instr_op,br_miss_op,l2_miss_op,"
+                 "l3_miss_op\n");
       }
       csv_header_written = 1;
    }
@@ -1268,7 +1337,7 @@ csv_row(const phase_t *ph,
            "%.3f,%" PRIu64 ",%.1f,"
            "%.3f,%.3f,%.3f,%.3f,%" PRIu64 ",%" PRIu64 ",%.4f,"
            "%" PRIu64 ",%" PRIu64 ",%.3f,%" PRIu64 ",%" PRIu64 ",%" PRIu64
-           ",%" PRIu64 ",%" PRIu64 "\n",
+           ",%" PRIu64 ",%" PRIu64 ",%.1f,%.1f,%.3f,%.3f,%.3f\n",
            opt.vtag,
            opt.stag,
            opt.otag,
@@ -1312,7 +1381,12 @@ csv_row(const phase_t *ph,
            errs,
            swin,
            swout,
-           majflt);
+           majflt,
+           per_op[0],
+           per_op[1],
+           per_op[2],
+           per_op[3],
+           per_op[4]);
    fclose(f);
 }
 
@@ -1706,6 +1780,7 @@ main(int argc, char **argv)
    pthread_t wd;
    pthread_create(&wd, NULL, watchdog_main, NULL);
 
+   open_counters();
    db_open(mode == 1);
    for (int i = 0; i < opt.nphases; i++) {
       run_phase(&opt.phases[i], i == opt.nphases - 1);

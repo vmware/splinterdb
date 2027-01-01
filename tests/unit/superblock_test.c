@@ -715,12 +715,12 @@ CTEST2(superblock, test_read_bootstrap_allocation_state)
    ASSERT_FALSE(SUCCESS(rc));
 }
 
-/* A checksummed geometry still cannot make the cache allocate more lookup
- * metadata than the caller's trusted cache budget. */
+/* A checksummed geometry still cannot make the allocator use more memory for
+ * reference counts than the caller's trusted cache budget. */
 CTEST2(superblock, test_bootstrap_geometry_metadata_budget)
 {
    allocator_config oversized;
-   allocator_config_init(&oversized, &data->io_cfg, 128 * GiB);
+   allocator_config_init(&oversized, &data->io_cfg, 32 * TiB);
 
    superblock_context ctx;
    platform_status    rc =
@@ -739,7 +739,7 @@ CTEST2(superblock, test_bootstrap_geometry_metadata_budget)
       .data_cfg          = &dcfg,
    };
    splinterdb *kvs = NULL;
-   ASSERT_NOT_EQUAL(0, splinterdb_open(&cfg, &kvs));
+   ASSERT_EQUAL(STATUS_LIMIT_EXCEEDED.r, splinterdb_open(&cfg, &kvs));
    ASSERT_TRUE(kvs == NULL);
 }
 

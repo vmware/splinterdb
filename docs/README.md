@@ -12,6 +12,8 @@
 
 [Waiting, and cooperative schedulers](./waiting.md)
 
+[How the cache finds a page](./cache-map.md)
+
 [Diagnostics](./diagnostics.md)
 
 [Example C-programs](../examples/README.md)

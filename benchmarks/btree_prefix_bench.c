@@ -1071,7 +1071,7 @@ setup(benchmark *b)
          "cache init");
    /* Preserve contents while faulting each anonymous cache data page in. */
    prefault_buffer(&b->cc.data_bh);
-   prefault_buffer(&b->cc.lookup_bh);
+   prefault_buffer(&b->cc.map.slot_bh);
    prefault_buffer(&b->cc.entry_bh);
    prefault_buffer(&b->cc.rc_bh);
    prefault_buffer(&b->cc.pincount_bh);

@@ -391,17 +391,20 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
    allocator_config_init(&kvs->allocator_cfg, &kvs->io_cfg, cfg.disk_size);
 
    /*
-    * clockcache keeps one uint32 lookup entry per device page.  Bound that
-    * geometry-derived allocation by the caller's trusted cache budget before
-    * clockcache_init() allocates it.  This also makes a correctly checksummed
-    * but hostile geometry incapable of requesting unbounded metadata memory.
+    * The allocator keeps the reference counts of all extents in memory.  Bound
+    * that geometry-derived allocation by the caller's trusted cache budget
+    * before rc_allocator_init() makes it.  This also makes a correctly
+    * checksummed but hostile geometry incapable of requesting unbounded
+    * metadata memory.  The cache's own memory does not depend on the geometry.
     */
-   if (kvs->allocator_cfg.page_capacity > cfg.cache_size / sizeof(uint32)) {
-      platform_error_log(
-         "Device geometry needs %lu bytes of cache lookup metadata, which "
-         "exceeds the configured cache budget of %lu bytes.\n",
-         kvs->allocator_cfg.page_capacity * sizeof(uint32),
-         cfg.cache_size);
+   uint64 refcount_bytes =
+      kvs->allocator_cfg.extent_capacity * RC_REFCOUNT_BITS / 8;
+   if (refcount_bytes > cfg.cache_size) {
+      platform_error_log("Device geometry needs %lu bytes of extent reference "
+                         "counts, which exceeds the configured cache budget of "
+                         "%lu bytes.\n",
+                         refcount_bytes,
+                         cfg.cache_size);
       return STATUS_LIMIT_EXCEEDED;
    }
    if (geometry != NULL) {

@@ -5,6 +5,7 @@
 #include "task.h"
 #include "rc_allocator.h"
 #include "clockcache.h"
+#include "clockcache_map.h"
 #include "test.h"
 #include "random.h"
 
@@ -1207,12 +1208,13 @@ ycsb_test(int argc, char *argv[])
       goto cleanup;
    }
 
-   uint64 overhead_bytes =
+   uint64 max_cache_pages =
       memory_bytes
-         / cache_config_page_size((cache_config *)&system_cfg->cache_cfg)
-         * (sizeof(clockcache_entry) + 64)
-      + system_cfg->allocator_cfg.extent_capacity * sizeof(uint8)
-      + system_cfg->allocator_cfg.page_capacity * sizeof(uint32);
+      / cache_config_page_size((cache_config *)&system_cfg->cache_cfg);
+   uint64 overhead_bytes =
+      max_cache_pages * (sizeof(clockcache_entry) + 64)
+      + clockcache_map_num_bytes(max_cache_pages)
+      + system_cfg->allocator_cfg.extent_capacity * sizeof(uint8);
    uint64 buffer_bytes = MiB_TO_B(1024);
    // if (memory_bytes > GiB_TO_B(40)) {
    //   buffer_bytes = use_existing ? MiB_TO_B(2048) : MiB_TO_B(1280);
