@@ -4,7 +4,7 @@
 #include "core.h"
 #include "task.h"
 #include "rc_allocator.h"
-#include "clockcache.h"
+#include "one_disk_cache.h"
 #include "clockcache_map.h"
 #include "test.h"
 #include "random.h"
@@ -1213,7 +1213,8 @@ ycsb_test(int argc, char *argv[])
       / cache_config_page_size((cache_config *)&system_cfg->cache_cfg);
    uint64 overhead_bytes =
       max_cache_pages * (sizeof(clockcache_entry) + 64)
-      + clockcache_map_num_bytes(max_cache_pages)
+      + clockcache_map_num_bytes(max_cache_pages,
+                                 system_cfg->cache_cfg.keys_per_page)
       + system_cfg->allocator_cfg.extent_capacity * sizeof(uint8);
    uint64 buffer_bytes = MiB_TO_B(1024);
    // if (memory_bytes > GiB_TO_B(40)) {
@@ -1229,7 +1230,7 @@ ycsb_test(int argc, char *argv[])
                         B_TO_MiB(buffer_bytes));
    system_cfg->cache_cfg.capacity = memory_bytes - buffer_bytes;
    system_cfg->cache_cfg.page_capacity =
-      system_cfg->cache_cfg.capacity / system_cfg->cache_cfg.io_cfg->page_size;
+      system_cfg->cache_cfg.capacity / system_cfg->cache_cfg.page_size;
 
    uint64 al_size = system_cfg->allocator_cfg.extent_capacity * sizeof(uint8);
    al_size        = ROUNDUP(al_size, 2 * MiB);
@@ -1278,22 +1279,23 @@ ycsb_test(int argc, char *argv[])
       goto destroy_iohandle;
    }
 
-   rc_allocator al;
-   clockcache  *cc = TYPED_MALLOC(hid, cc);
-   core_handle  spl;
+   rc_allocator    al;
+   one_disk_cache *cc = TYPED_MALLOC(hid, cc);
+   core_handle     spl;
 
    if (use_existing) {
       platform_assert_status_ok(rc_allocator_mount(
          &al, &system_cfg->allocator_cfg, io, hid, platform_get_module_id()));
-      rc = clockcache_init(cc,
-                           &system_cfg->cache_cfg,
-                           io,
-                           (allocator *)&al,
-                           "test",
-                           hid,
-                           platform_get_module_id());
+      rc = one_disk_cache_init(cc,
+                               &system_cfg->cache_cfg,
+                               io,
+                               (allocator *)&al,
+                               "test",
+                               hid,
+                               platform_get_module_id());
       platform_assert_status_ok(rc);
-      rc = core_mount(&spl,
+      cc->disk.use_stats = system_cfg->splinter_cfg.use_stats;
+      rc                 = core_mount(&spl,
                       &system_cfg->splinter_cfg,
                       (allocator *)&al,
                       (cache *)cc,
@@ -1305,15 +1307,16 @@ ycsb_test(int argc, char *argv[])
    } else {
       platform_assert_status_ok(rc_allocator_init(
          &al, &system_cfg->allocator_cfg, io, hid, platform_get_module_id()));
-      rc = clockcache_init(cc,
-                           &system_cfg->cache_cfg,
-                           io,
-                           (allocator *)&al,
-                           "test",
-                           hid,
-                           platform_get_module_id());
+      rc = one_disk_cache_init(cc,
+                               &system_cfg->cache_cfg,
+                               io,
+                               (allocator *)&al,
+                               "test",
+                               hid,
+                               platform_get_module_id());
       platform_assert_status_ok(rc);
-      rc = core_mkfs(&spl,
+      cc->disk.use_stats = system_cfg->splinter_cfg.use_stats;
+      rc                 = core_mkfs(&spl,
                      &system_cfg->splinter_cfg,
                      (allocator *)&al,
                      (cache *)cc,
@@ -1327,7 +1330,7 @@ ycsb_test(int argc, char *argv[])
    run_all_ycsb_phases(&spl, phases, nphases, &ts, hid);
 
    platform_assert_status_ok(core_unmount(&spl, FALSE));
-   clockcache_deinit(cc);
+   one_disk_cache_deinit(cc);
    platform_free(hid, cc);
    // core_unmount() already persisted the map and published the superblock.
    rc_allocator_deinit(&al);

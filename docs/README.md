@@ -14,6 +14,8 @@
 
 [How the cache finds a page](./cache-map.md)
 
+[One cache for several disks](./cache-disks.md)
+
 [Diagnostics](./diagnostics.md)
 
 [Example C-programs](../examples/README.md)

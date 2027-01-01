@@ -155,18 +155,23 @@ typedef struct database {
    data_config       data_cfg;
    splinterdb_config cfg;
    splinterdb       *kvs;
+   uint64            id; // part of all values
+   // If this is NULL, the database gets an environment of its own while it is
+   // open.
+   splinterdb_env *shared_env;
+   splinterdb_env  own_env;
+   bool32          own_env_is_private;
 } database;
 
 static void
 init_database(database *db, uint64 num_bg_threads)
 {
+   ZERO_CONTENTS(db);
    default_data_config_init(&db->data_cfg);
    db->cfg = (splinterdb_config){
       .filename                = TEST_CONFIG_DEFAULT_IO_FILENAME,
-      .cache_size              = 64 * Mega,
       .memtable_capacity       = 2 * Mega,
       .disk_size               = 1 * Giga,
-      .use_shmem               = TRUE,
       .use_log                 = TRUE,
       .num_memtable_bg_threads = num_bg_threads,
       .num_normal_bg_threads   = num_bg_threads,
@@ -174,11 +179,71 @@ init_database(database *db, uint64 num_bg_threads)
    };
 }
 
+/* Another one, which can be open at the same time */
+static void
+init_second_database(database *db, uint64 num_bg_threads)
+{
+   init_database(db, num_bg_threads);
+   db->cfg.filename = TEST_CONFIG_DEFAULT_IO_FILENAME ".second";
+   db->id           = 1;
+}
+
+static int
+try_init_env(splinterdb_env *env, bool32 use_shmem)
+{
+   splinterdb_env_config cfg = {
+      .cache_size = 64 * Mega,
+      .use_shmem  = use_shmem,
+   };
+   return splinterdb_env_init(env, &cfg);
+}
+
+static void
+init_env(splinterdb_env *env, bool32 use_shmem)
+{
+   int rc = try_init_env(env, use_shmem);
+   platform_assert(rc == 0, "splinterdb_env_init() failed: rc=%d", rc);
+}
+
+static void
+deinit_env(splinterdb_env *env)
+{
+   int rc = splinterdb_env_deinit(env);
+   platform_assert(rc == 0, "splinterdb_env_deinit() failed: rc=%d", rc);
+}
+
+/* Returns the environment in which to open the database. */
+static splinterdb_env *
+get_env(database *db)
+{
+   if (db->shared_env != NULL) {
+      return db->shared_env;
+   }
+   init_env(&db->own_env, !db->own_env_is_private);
+   return &db->own_env;
+}
+
 static void
 create_database(database *db)
 {
-   int rc = splinterdb_create(&db->cfg, &db->kvs);
+   int rc = splinterdb_create(get_env(db), &db->cfg, &db->kvs);
    platform_assert(rc == 0, "splinterdb_create() failed: rc=%d", rc);
+}
+
+static void
+open_database(database *db)
+{
+   int rc = splinterdb_open(get_env(db), &db->cfg, &db->kvs);
+   platform_assert(rc == 0, "splinterdb_open() failed: rc=%d", rc);
+}
+
+/* This process has closed the database. */
+static void
+release_env(database *db)
+{
+   if (db->shared_env == NULL) {
+      deinit_env(&db->own_env);
+   }
 }
 
 static void
@@ -187,6 +252,7 @@ close_database(database *db)
    int rc = splinterdb_close(&db->kvs, FALSE);
    platform_assert(rc == 0, "splinterdb_close() failed: rc=%d", rc);
    platform_assert(db->kvs == NULL);
+   release_env(db);
 }
 
 /* 2000 of these fill a memtable. */
@@ -195,12 +261,13 @@ typedef struct number_value {
 } number_value;
 
 static number_value
-make_value(uint64 number)
+make_value(const database *db, uint64 number)
 {
    number_value value;
    for (uint64 i = 0; i < ARRAY_SIZE(value.number); i++) {
       value.number[i] = number;
    }
+   value.number[0] = db->id;
    return value;
 }
 
@@ -209,7 +276,7 @@ static void
 insert_numbers(database *db, uint64 first, uint64 end)
 {
    for (uint64 number = first; number < end; number++) {
-      number_value value = make_value(number);
+      number_value value = make_value(db, number);
       int          rc    = splinterdb_insert(db->kvs,
                                  slice_create(sizeof(number), &number),
                                  message_create(sizeof(value), &value),
@@ -219,9 +286,9 @@ insert_numbers(database *db, uint64 first, uint64 end)
 }
 
 static void
-check_value(uint64 number, slice actual)
+check_value(const database *db, uint64 number, slice actual)
 {
-   number_value expected = make_value(number);
+   number_value expected = make_value(db, number);
    platform_assert(slice_length(actual) == sizeof(expected)
                       && memcmp(slice_data(actual), &expected, sizeof(expected))
                             == 0,
@@ -239,7 +306,7 @@ lookup_number(database *db, splinterdb_lookup_result *result, uint64 number)
    slice value;
    rc = splinterdb_lookup_result_value(result, &value);
    platform_assert(rc == 0, "No value for %lu: rc=%d", number, rc);
-   check_value(number, value);
+   check_value(db, number, value);
 }
 
 /* Checks that exactly the numbers below end are in the database. */
@@ -300,8 +367,7 @@ check_closed_database(database *db, uint64 end, bool32 all_have_closed)
       destroy_log(db->cfg.filename, &image.tree);
    }
 
-   int rc = splinterdb_open(&db->cfg, &db->kvs);
-   platform_assert(rc == 0, "splinterdb_open() failed: rc=%d", rc);
+   open_database(db);
    check_numbers(db, end);
    close_database(db);
 }
@@ -537,6 +603,7 @@ close_without_durability(void)
       io->ops = &failing_ops;
       rc      = splinterdb_close(&db.kvs, TRUE);
       platform_assert(rc == EIO && db.kvs == NULL, "rc=%d", rc);
+      release_env(&db);
       exit(0);
    }
    wait_for_success(child);
@@ -556,8 +623,7 @@ close_one_of_two_databases(void)
 {
    database first, second;
    init_database(&first, 1);
-   init_database(&second, 1);
-   second.cfg.filename = TEST_CONFIG_DEFAULT_IO_FILENAME ".second";
+   init_second_database(&second, 1);
    create_database(&first);
    create_database(&second);
    event closed_first = create_event(), closed_second = create_event();
@@ -598,8 +664,7 @@ close_in_grandchild_last(void)
 {
    database first, second;
    init_database(&first, 1);
-   init_database(&second, 1);
-   second.cfg.filename = TEST_CONFIG_DEFAULT_IO_FILENAME ".second";
+   init_second_database(&second, 1);
    create_database(&first);
    event closed = create_event();
 
@@ -607,8 +672,8 @@ close_in_grandchild_last(void)
    if (child == 0) {
       database own;
       init_database(&own, 1);
-      own.cfg.filename  = TEST_CONFIG_DEFAULT_IO_FILENAME ".own";
-      own.cfg.use_shmem = FALSE;
+      own.cfg.filename       = TEST_CONFIG_DEFAULT_IO_FILENAME ".own";
+      own.own_env_is_private = TRUE;
       create_database(&own);
       create_database(&second);
       insert_numbers(&own, 0, 1000);
@@ -883,7 +948,7 @@ scan_numbers_of_workers(database     *db,
       splinterdb_iterator_get_current(it, &key, &value);
       platform_assert(slice_length(key) == sizeof(number));
       memcpy(&number, slice_data(key), sizeof(number));
-      check_value(number, value);
+      check_value(db, number, value);
       uint64 worker_no = number >> 32;
       uint64 i         = number & UINT32_MAX;
       platform_assert(worker_no < NUM_WORKERS
@@ -1049,8 +1114,7 @@ kill_worker_at_any_moment(void)
       at_least[victim - workers] = num_inserted;
    }
    for (uint64 i = 0; i < 2; i++) {
-      rc = splinterdb_open(&db.cfg, &db.kvs);
-      platform_assert(rc == 0, "splinterdb_open() failed: rc=%d", rc);
+      open_database(&db);
       scan_numbers_of_workers(&db, workers, at_least);
       close_database(&db);
    }
@@ -1110,7 +1174,7 @@ keep_blob_in_child(bool32 force)
    pid_t child = start_process();
    if (child == 0) {
       uint64       number = 0;
-      number_value value  = make_value(number);
+      number_value value  = make_value(&db, number);
       message      blob;
       int          rc = splinterdb_blob_create(
          db.kvs, slice_create(sizeof(value), &value), &blob);
@@ -1125,6 +1189,7 @@ keep_blob_in_child(bool32 force)
       if (force) {
          rc = splinterdb_close(&db.kvs, TRUE);
          platform_assert(rc == 0 && db.kvs == NULL);
+         release_env(&db);
       } else {
          splinterdb_blob_release(&blob);
          close_database(&db);
@@ -1164,7 +1229,7 @@ check_not_supported(database *db)
    platform_assert(platform_register_thread() == -1);
 
    uint64       number = 0;
-   number_value value  = make_value(number);
+   number_value value  = make_value(db, number);
    int          rc     = splinterdb_insert(db->kvs,
                               slice_create(sizeof(number), &number),
                               message_create(sizeof(value), &value),
@@ -1181,25 +1246,42 @@ check_not_supported(database *db)
    database other;
    init_database(&other, 0);
    other.cfg.filename = TEST_CONFIG_DEFAULT_IO_FILENAME ".other";
-   rc                 = splinterdb_create(&other.cfg, &other.kvs);
+   rc = splinterdb_create(db->shared_env, &other.cfg, &other.kvs);
    platform_assert(rc == ENOTSUP, "splinterdb_create() returned %d", rc);
 }
 
+/* A child cannot use an environment in private memory, nor have another one. */
 static void
-fork_with_private_database(void)
+check_env_not_supported(splinterdb_env *env)
 {
-   database db;
+   int rc = splinterdb_env_deinit(env);
+   platform_assert(rc == ENOTSUP, "splinterdb_env_deinit() returned %d", rc);
+   for (bool32 use_shmem = FALSE; use_shmem <= TRUE; use_shmem++) {
+      splinterdb_env other;
+      rc = try_init_env(&other, use_shmem);
+      platform_assert(rc == ENOTSUP, "splinterdb_env_init() returned %d", rc);
+   }
+}
+
+static void
+fork_with_private_env(void)
+{
+   splinterdb_env env;
+   database       db;
+   init_env(&env, FALSE);
    init_database(&db, 1);
-   db.cfg.use_shmem = FALSE;
+   db.shared_env = &env;
    create_database(&db);
    insert_numbers(&db, 0, 1000);
 
    pid_t child = start_process();
    if (child == 0) {
       check_not_supported(&db);
+      check_env_not_supported(&env);
       pid_t grandchild = start_process();
       if (grandchild == 0) {
          check_not_supported(&db);
+         check_env_not_supported(&env);
          exit(0);
       }
       wait_for_success(grandchild);
@@ -1211,18 +1293,32 @@ fork_with_private_database(void)
    check_numbers(&db, 2000);
    close_database(&db);
 
+   // It does not matter that no database is open now.
+   child = start_process();
+   if (child == 0) {
+      check_env_not_supported(&env);
+      exit(0);
+   }
+   wait_for_success(child);
+   open_database(&db);
+   check_numbers(&db, 2000);
+   close_database(&db);
+   deinit_env(&env);
+
    // Now there is nothing that a child could not use.
    child = start_process();
    if (child == 0) {
+      init_env(&env, FALSE);
       check_closed_database(&db, 2000, TRUE);
+      deinit_env(&env);
       exit(0);
    }
    wait_for_success(child);
 }
 
-CTEST(splinterdb_sharing, test_fork_with_private_database)
+CTEST(splinterdb_sharing, test_fork_with_private_env)
 {
-   run_in_child(fork_with_private_database);
+   run_in_child(fork_with_private_env);
 }
 
 static void
@@ -1314,4 +1410,241 @@ count_sharers(void)
 CTEST(splinterdb_sharing, test_platform_sharers)
 {
    run_in_child(count_sharers);
+}
+
+/****************************************
+ * Databases in one environment
+ ****************************************/
+
+/* Tries to open the database in env, or in an environment of its own. */
+static void
+check_cannot_open(database *db, splinterdb_env *env, int expected)
+{
+   database other   = *db;
+   other.shared_env = env;
+   splinterdb *kvs  = NULL;
+   int         rc   = splinterdb_open(get_env(&other), &db->cfg, &kvs);
+   platform_assert(rc == expected && kvs == NULL, "rc=%d", rc);
+   release_env(&other);
+   rc = splinterdb_create(get_env(&other), &db->cfg, &kvs);
+   platform_assert(rc == expected && kvs == NULL, "rc=%d", rc);
+   release_env(&other);
+}
+
+/* Like check_closed_database(), but it does not see what is in the cache. */
+static void
+check_database_on_disk(database *db, uint64 end, bool32 all_have_closed)
+{
+   db->shared_env = NULL;
+   check_closed_database(db, end, all_have_closed);
+}
+
+/*
+ * The databases are larger than the cache. So while a process works with one of
+ * them, it has to write back pages of the other one, even if it has already
+ * closed that.
+ */
+static void
+close_databases_in_env(void)
+{
+   splinterdb_env env;
+   database       first, second;
+   init_env(&env, TRUE);
+   init_database(&first, 1);
+   init_second_database(&second, 0);
+   first.shared_env  = &env;
+   second.shared_env = &env;
+   create_database(&first);
+   create_database(&second);
+   insert_numbers(&first, 0, 1000);
+   insert_numbers(&second, 0, 1000);
+   event closed_first = create_event(), closed_second = create_event();
+
+   pid_t child = start_process();
+   if (child == 0) {
+      insert_numbers(&first, 1000, 2000);
+      close_database(&first);
+      notify(closed_first);
+      wait_for_event(closed_second);
+      insert_numbers(&second, 2000, 40000);
+      check_numbers(&second, 40000);
+      // Each process counts only the databases which it has open itself.
+      int rc = splinterdb_env_deinit(&env);
+      platform_assert(rc == EBUSY, "rc=%d", rc);
+      close_database(&second);
+      deinit_env(&env);
+      exit(0);
+   }
+   insert_numbers(&second, 1000, 2000);
+   close_database(&second);
+   notify(closed_second);
+   wait_for_event(closed_first);
+   insert_numbers(&first, 2000, 40000);
+   check_numbers(&first, 40000);
+   int rc = splinterdb_env_deinit(&env);
+   platform_assert(rc == EBUSY, "rc=%d", rc);
+   close_database(&first);
+   deinit_env(&env);
+   wait_for_success(child);
+   check_database_on_disk(&first, 40000, TRUE);
+   check_database_on_disk(&second, 40000, TRUE);
+   unlink(second.cfg.filename);
+}
+
+CTEST(splinterdb_sharing, test_close_databases_in_env)
+{
+   run_in_child(close_databases_in_env);
+}
+
+/* No process can add a database to an environment after a fork. */
+static void
+open_database_after_fork(void)
+{
+   splinterdb_env env;
+   database       first, second;
+   init_env(&env, TRUE);
+   init_database(&first, 1);
+   init_second_database(&second, 1);
+   first.shared_env  = &env;
+   second.shared_env = &env;
+   create_database(&second);
+   insert_numbers(&second, 0, 1000);
+   close_database(&second);
+   create_database(&first);
+   event checked = create_event();
+
+   pid_t child = start_process();
+   if (child == 0) {
+      wait_for_event(checked);
+      check_cannot_open(&second, &env, ENOTSUP);
+      insert_numbers(&first, 0, 1000);
+      close_database(&first);
+      deinit_env(&env);
+      // The child can have a new one, too, even at the same address.
+      init_env(&env, TRUE);
+      open_database(&second);
+      insert_numbers(&second, 1000, 2000);
+      close_database(&second);
+      deinit_env(&env);
+      exit(0);
+   }
+   check_cannot_open(&second, &env, ENOTSUP);
+   notify(checked); // Now the child can open it.
+   wait_for_success(child);
+   check_cannot_open(&second, &env, ENOTSUP);
+   insert_numbers(&first, 1000, 2000);
+   check_numbers(&first, 2000);
+   close_database(&first);
+   check_cannot_open(&first, &env, ENOTSUP);
+   deinit_env(&env);
+
+   init_env(&env, TRUE);
+   open_database(&first);
+   open_database(&second);
+   check_numbers(&first, 2000);
+   check_numbers(&second, 2000);
+   close_database(&first);
+   close_database(&second);
+   deinit_env(&env);
+   unlink(second.cfg.filename);
+}
+
+CTEST(splinterdb_sharing, test_open_database_after_fork)
+{
+   run_in_child(open_database_after_fork);
+}
+
+/*
+ * When a process ends without closing a database, its pages stay in the cache,
+ * and others write them back at some time. So nobody can open the database
+ * before they have deinitialized the environment.
+ */
+static void
+kill_child_with_env(void)
+{
+   splinterdb_env env;
+   database       first, second;
+   init_env(&env, TRUE);
+   init_database(&first, 1);
+   init_second_database(&second, 1);
+   first.shared_env  = &env;
+   second.shared_env = &env;
+   create_database(&first);
+   create_database(&second);
+   event is_idle = create_event();
+
+   pid_t child = start_process();
+   if (child == 0) {
+      insert_numbers(&first, 0, 5000);
+      insert_numbers(&second, 0, 5000);
+      become_idle(&first);
+      become_idle(&second);
+      notify(is_idle);
+      pause();
+      _exit(1);
+   }
+   wait_for_event(is_idle);
+   kill(child, SIGKILL);
+   wait_for_kill(child);
+
+   insert_numbers(&first, 5000, 8000);
+   close_database(&first);
+   check_cannot_open(&first, NULL, EBUSY);
+   insert_numbers(&second, 5000, 40000);
+   check_numbers(&second, 40000);
+   close_database(&second);
+   check_cannot_open(&first, NULL, EBUSY);
+   check_cannot_open(&second, NULL, EBUSY);
+   deinit_env(&env);
+   check_database_on_disk(&first, 8000, FALSE);
+   check_database_on_disk(&second, 40000, FALSE);
+   unlink(second.cfg.filename);
+}
+
+CTEST(splinterdb_sharing, test_child_with_env_is_killed)
+{
+   run_in_child(kill_child_with_env);
+}
+
+/* A program which a process executes does not keep its databases busy. */
+static void
+execute_program(void)
+{
+   // When a process ends, its children become ours.
+   int rc = prctl(PR_SET_CHILD_SUBREAPER, 1);
+   platform_assert(rc == 0, "prctl() failed: %s", strerror(errno));
+   event  executed = create_event();
+   pid_t *program  = map_shared(sizeof(*program));
+   rc              = fcntl(executed.fds[1], F_SETFD, FD_CLOEXEC);
+   platform_assert(rc == 0, "fcntl() failed: %s", strerror(errno));
+
+   database db;
+   init_database(&db, 1);
+   pid_t opener = start_process();
+   if (opener == 0) {
+      create_database(&db);
+      insert_numbers(&db, 0, 3000);
+      become_idle(&db);
+      pid_t pid = start_process();
+      if (pid == 0) {
+         execl("/bin/sleep", "sleep", "100", NULL);
+         platform_assert(FALSE, "execl() failed: %s", strerror(errno));
+      }
+      *program = pid;
+      raise(SIGKILL);
+   }
+   wait_for_kill(opener);
+   close(executed.fds[1]);
+   char c;
+   platform_assert(read(executed.fds[0], &c, 1) == 0);
+   open_database(&db);
+   check_numbers(&db, 3000);
+   close_database(&db);
+   kill(*program, SIGKILL);
+   wait_for_kill(*program);
+}
+
+CTEST(splinterdb_sharing, test_program_does_not_keep_database)
+{
+   run_in_child(execute_program);
 }

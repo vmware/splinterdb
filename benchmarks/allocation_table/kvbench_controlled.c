@@ -1,10 +1,12 @@
 // kvbench.c -- SplinterDB public-API benchmark used to compare two versions.
 //
 // Uses only splinterdb/splinterdb.h + splinterdb/default_data_config.h + libc,
-// so the same source builds against versions whose internals differ. The one
-// public-API difference handled here is splinterdb_close():
+// so the same source builds against versions whose internals differ. The
+// public-API differences handled here are splinterdb_close():
 //   -DKVBENCH_CLOSE_HAS_FORCE  => int splinterdb_close(splinterdb **, bool32)
 //   otherwise                  => void splinterdb_close(splinterdb **)
+// and that older versions do not have a splinterdb_env, which their header
+// tells. Opening and closing the database includes its environment.
 //
 // Key scheme: logical id in [0,N). Present key = 8-byte big-endian(2*id)
 // followed by 16 bytes of fixed padding (24 bytes total), so memcmp order ==
@@ -313,6 +315,9 @@ typedef struct {
 
 static options     opt;
 static splinterdb *kvs;
+#ifdef SPLINTERDB_ENV_BUFSIZE
+static splinterdb_env env;
+#endif
 static data_config data_cfg;
 static perm_t      load_perm, zipf_perm;
 static zipf_t      zipf;
@@ -603,7 +608,6 @@ fill_config(splinterdb_config *cfg)
 {
    *cfg = (splinterdb_config){
       .filename                = opt.db,
-      .cache_size              = opt.cache_mib << 20,
       .disk_size               = opt.disk_gib << 30,
       .data_cfg                = &data_cfg,
       .io_flags                = O_RDWR | O_CREAT | O_DIRECT,
@@ -640,8 +644,18 @@ db_open(bool create)
       }
    }
    uint64_t t0 = now_ns();
-   int      rc =
+#ifdef SPLINTERDB_ENV_BUFSIZE
+   splinterdb_env_config env_cfg = {.cache_size = opt.cache_mib << 20};
+   int                   rc      = splinterdb_env_init(&env, &env_cfg);
+   if (rc == 0) {
+      rc = create ? splinterdb_create(&env, &cfg, &kvs)
+                  : splinterdb_open(&env, &cfg, &kvs);
+   }
+#else
+   cfg.cache_size = opt.cache_mib << 20;
+   int rc =
       create ? splinterdb_create(&cfg, &kvs) : splinterdb_open(&cfg, &kvs);
+#endif
    open_secs = (now_ns() - t0) / 1e9;
    if (bg_affinity_enabled && sched_setaffinity(0, sizeof(previous), &previous))
    {
@@ -685,6 +699,12 @@ db_close(void)
    }
 #else
    splinterdb_close(&kvs);
+#endif
+#ifdef SPLINTERDB_ENV_BUFSIZE
+   rc = splinterdb_env_deinit(&env);
+   if (rc) {
+      fprintf(stderr, "FINDING: splinterdb_env_deinit() rc=%d\n", rc);
+   }
 #endif
    double s = (now_ns() - t0) / 1e9;
    atomic_store(&wd_mode, WD_IDLE);

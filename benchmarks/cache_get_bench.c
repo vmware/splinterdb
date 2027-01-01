@@ -8,7 +8,8 @@
  *     adding and removing pages. It does no I/O while it measures.
  *
  *     The same source builds against versions of the cache with different maps
- *     from disk addresses to cache entries.
+ *     from disk addresses to cache entries, and against those which can hold
+ *     the pages of only one disk.
  *
  *     The cache is filled with hot pages, which the benchmark reads, and cold
  *     pages, which only occupy space. --layout says where the pages are on
@@ -123,6 +124,87 @@ open_counters(void)
 
 /*
  *-----------------------------------------------------------------------------
+ * A cache for one disk
+ *-----------------------------------------------------------------------------
+ */
+
+#ifdef CC_MAX_DISKS
+
+typedef struct {
+   clockcache_disk disk; // first, so that one can cast this to cache
+   clockcache      clock;
+} bench_cache;
+
+static platform_status
+bench_cache_init(bench_cache       *cc,
+                 clockcache_config *cfg,
+                 uint64             capacity,
+                 io_config         *io_cfg,
+                 io_handle         *io,
+                 allocator         *al,
+                 platform_heap_id   hid)
+{
+   clockcache_config_init(
+      cfg, io_cfg->page_size, io_cfg->extent_size, capacity, NULL);
+   platform_status rc = clockcache_init(
+      &cc->clock, cfg, "cache_get_bench", hid, platform_get_module_id());
+   return SUCCESS(rc)
+             ? clockcache_mount(&cc->disk, &cc->clock, io, al, capacity, FALSE)
+             : rc;
+}
+
+/* Not declared in clockcache.h */
+void
+clockcache_try_page_discard(clockcache_disk *disk,
+                            uint64           key,
+                            bool32           is_unmounting);
+
+static void
+discard_page(bench_cache *cc, uint64 addr)
+{
+   clockcache_try_page_discard(
+      &cc->disk, cc->disk.key_base | (addr / CACHE_KEY_UNIT), FALSE);
+}
+
+#else // A cache holds the pages of only one disk.
+
+typedef struct {
+   clockcache clock;
+} bench_cache;
+
+static platform_status
+bench_cache_init(bench_cache       *cc,
+                 clockcache_config *cfg,
+                 uint64             capacity,
+                 io_config         *io_cfg,
+                 io_handle         *io,
+                 allocator         *al,
+                 platform_heap_id   hid)
+{
+   clockcache_config_init(cfg, io_cfg, capacity, NULL, FALSE);
+   return clockcache_init(&cc->clock,
+                          cfg,
+                          io,
+                          al,
+                          "cache_get_bench",
+                          hid,
+                          platform_get_module_id());
+}
+
+/* Not declared in clockcache.h */
+void
+clockcache_try_page_discard(clockcache *cc, uint64 addr);
+
+static void
+discard_page(bench_cache *cc, uint64 addr)
+{
+   clockcache_try_page_discard(&cc->clock, addr);
+}
+
+#endif
+
+/*
+ *-----------------------------------------------------------------------------
  * Setup
  *-----------------------------------------------------------------------------
  */
@@ -157,7 +239,7 @@ typedef struct {
 
 typedef struct {
    options           opt;
-   clockcache        cc;
+   bench_cache       cc;
    rc_allocator      al;
    uint64           *hot; // addresses, in the order of the chain
    uint64           *sorted_hot;
@@ -213,15 +295,10 @@ compare_uint64(const void *a, const void *b)
    return x < y ? -1 : x > y;
 }
 
-/* Not declared in clockcache.h */
-void
-clockcache_try_page_discard(clockcache *cc, uint64 addr);
-
 /* The page is pinned, so it stays until it is discarded. */
 static void
-make_page(clockcache *clock, uint64 addr)
+make_page(cache *cc, uint64 addr)
 {
-   cache      *cc = (cache *)clock;
    page_handle page;
    cache_alloc(cc, addr, PAGE_TYPE_MISC, &page);
    memset(page_handle_data(&page), 0, PAGE_BYTES);
@@ -240,7 +317,7 @@ static void
 setup_pages(benchmark *b)
 {
    const options *opt       = &b->opt;
-   uint64         capacity  = b->cc.cfg->page_capacity;
+   uint64         capacity  = b->cc.clock.cfg->page_capacity;
    uint64         rng       = opt->seed;
    uint64         num_pages = capacity * opt->fill_percent / 100;
    // Leave a few batches free.
@@ -272,13 +349,13 @@ setup_pages(benchmark *b)
    shuffle(units, num_units, &rng);
    for (uint64 i = 0; i < num_resident; i++) {
       for (uint64 p = 0; p < unit_pages; p++) {
-         make_page(&b->cc, units[i] + p * PAGE_BYTES);
+         make_page((cache *)&b->cc, units[i] + p * PAGE_BYTES);
       }
    }
    for (uint64 n = 0; n < num_resident * opt->churn_percent / 100; n++) {
       uint64 i = next_random(&rng) % num_resident;
       for (uint64 p = 0; p < unit_pages; p++) {
-         clockcache_try_page_discard(&b->cc, units[i] + p * PAGE_BYTES);
+         discard_page(&b->cc, units[i] + p * PAGE_BYTES);
       }
       if (num_units > num_resident) {
          uint64 j =
@@ -288,7 +365,7 @@ setup_pages(benchmark *b)
          units[j]     = saved;
       }
       for (uint64 p = 0; p < unit_pages; p++) {
-         make_page(&b->cc, units[i] + p * PAGE_BYTES);
+         make_page((cache *)&b->cc, units[i] + p * PAGE_BYTES);
       }
    }
 
@@ -675,15 +752,14 @@ main(int argc, char **argv)
    check(rc_allocator_init(&b.al, &al_cfg, io, hid, platform_get_module_id()),
          "rc_allocator_init");
    clockcache_config cfg;
-   clockcache_config_init(&cfg, &io_cfg, b.opt.cache_mib * MiB, NULL, FALSE);
-   check(clockcache_init(&b.cc,
-                         &cfg,
-                         io,
-                         (allocator *)&b.al,
-                         "cache_get_bench",
-                         hid,
-                         platform_get_module_id()),
-         "clockcache_init");
+   check(bench_cache_init(&b.cc,
+                          &cfg,
+                          b.opt.cache_mib * MiB,
+                          &io_cfg,
+                          io,
+                          (allocator *)&b.al,
+                          hid),
+         "bench_cache_init");
    setup_pages(&b);
 
    // Mutating changes where pages are, so do that last.

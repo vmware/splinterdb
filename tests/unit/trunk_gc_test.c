@@ -192,7 +192,7 @@ gc_init_node(gc_cache *cc, uint64 index, uint64 child_addr)
 {
    cache_page *identity     = &cc->pages[index];
    identity->data           = (char *)cc->words[index];
-   identity->disk_addr      = (index + 1) * GC_EXTENT_SIZE;
+   identity->key            = (index + 1) * GC_EXTENT_SIZE / CACHE_KEY_UNIT;
    page_handle     receipt  = {.page = identity};
    page_handle    *page     = &receipt;
    gc_node_header *header   = (gc_node_header *)page_handle_data(page);

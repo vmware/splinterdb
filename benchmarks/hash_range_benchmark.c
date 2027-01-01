@@ -184,15 +184,17 @@ main(int argc, char **argv)
 #endif
    data_config data_cfg;
    default_data_config_init(&data_cfg);
-   data_cfg.key_hash     = hash_tenant;
-   splinterdb_config cfg = {.filename          = argv[1],
-                            .io_flags          = O_RDWR | O_CREAT | O_DIRECT,
-                            .cache_size        = 64ULL << 20,
-                            .disk_size         = 2ULL << 30,
-                            .memtable_capacity = 4ULL << 20,
-                            .data_cfg          = &data_cfg};
-   splinterdb       *db  = NULL;
-   check(splinterdb_create(&cfg, &db));
+   data_cfg.key_hash         = hash_tenant;
+   splinterdb_config     cfg = {.filename  = argv[1],
+                                .io_flags  = O_RDWR | O_CREAT | O_DIRECT,
+                                .disk_size = 2ULL << 30,
+                                .memtable_capacity = 4ULL << 20,
+                                .data_cfg          = &data_cfg};
+   splinterdb_env        env;
+   splinterdb_env_config env_cfg = {.cache_size = 64ULL << 20};
+   check(splinterdb_env_init(&env, &env_cfg));
+   splinterdb *db = NULL;
+   check(splinterdb_create(&env, &cfg, &db));
    unsigned char key[16];
    unsigned char value[64] = {0};
    uint64_t      begin     = nanos();
@@ -262,5 +264,6 @@ main(int argc, char **argv)
       fflush(stdout);
    }
    check(splinterdb_close(&db, false));
+   check(splinterdb_env_deinit(&env));
    return 0;
 }

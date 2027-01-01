@@ -83,3 +83,9 @@ laio_handle_destroy(io_handle *ioh);
 // This process must not use the handle any more.
 MIGHT_WAIT void
 laio_handle_detach(io_handle *ioh);
+
+platform_status
+laio_handle_try_lock(io_handle *ioh);
+
+void
+laio_handle_unlock(io_handle *ioh);

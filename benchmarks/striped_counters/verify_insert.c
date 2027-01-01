@@ -83,7 +83,6 @@ main(int argc, char **argv)
    default_data_config_init(&dc);
    splinterdb_config cfg = {
       .filename                  = argv[1],
-      .cache_size                = strtoull(argv[2], NULL, 10) << 20,
       .disk_size                 = strtoull(argv[3], NULL, 10) << 30,
       .data_cfg                  = &dc,
       .io_flags                  = O_RDWR,
@@ -93,8 +92,20 @@ main(int argc, char **argv)
       .memtable_capacity         = 24 << 20,
       .checkpoint_log_size_bytes = UINT64_MAX,
    };
-   splinterdb *db = NULL;
-   int         rc = splinterdb_open(&cfg, &db);
+   uint64_t    cache_size = strtoull(argv[2], NULL, 10) << 20;
+   splinterdb *db         = NULL;
+   // Versions which do not have environments are checked with this, too.
+#ifdef SPLINTERDB_ENV_BUFSIZE
+   splinterdb_env        env;
+   splinterdb_env_config env_cfg = {.cache_size = cache_size};
+   int                   rc      = splinterdb_env_init(&env, &env_cfg);
+   if (rc == 0) {
+      rc = splinterdb_open(&env, &cfg, &db);
+   }
+#else
+   cfg.cache_size = cache_size;
+   int rc         = splinterdb_open(&cfg, &db);
+#endif
    if (rc != 0) {
       fprintf(stderr, "open failed: %d\n", rc);
       return 1;
@@ -186,6 +197,11 @@ main(int argc, char **argv)
       }
    }
    rc = splinterdb_close(&db, false);
+#ifdef SPLINTERDB_ENV_BUFSIZE
+   if (rc == 0) {
+      rc = splinterdb_env_deinit(&env);
+   }
+#endif
    printf("{\"ok\":%s,\"expected_records\":%" PRIu64
           ",\"sample_checks\":%" PRIu64 ",\"full_scan_records\":%" PRIu64 "}\n",
           rc == 0 ? "true" : "false",

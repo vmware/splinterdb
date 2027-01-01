@@ -43,6 +43,39 @@ checked(int rc, const char *what)
    }
 }
 
+/* Older versions, to which this gets compared, do not have environments. */
+#ifdef SPLINTERDB_ENV_BUFSIZE
+static splinterdb_env env;
+#endif
+
+static splinterdb *
+open_database(splinterdb_config *cfg, bool create)
+{
+   const uint64 cache_size = 256 * 1024 * 1024;
+   splinterdb  *db         = NULL;
+#ifdef SPLINTERDB_ENV_BUFSIZE
+   splinterdb_env_config env_cfg = {.cache_size = cache_size};
+   checked(splinterdb_env_init(&env, &env_cfg), "environment init");
+   checked(create ? splinterdb_create(&env, cfg, &db)
+                  : splinterdb_open(&env, cfg, &db),
+           create ? "create" : "open");
+#else
+   cfg->cache_size = cache_size;
+   checked(create ? splinterdb_create(cfg, &db) : splinterdb_open(cfg, &db),
+           create ? "create" : "open");
+#endif
+   return db;
+}
+
+static void
+close_database(splinterdb **db)
+{
+   checked(splinterdb_close(db, false), "close");
+#ifdef SPLINTERDB_ENV_BUFSIZE
+   checked(splinterdb_env_deinit(&env), "environment deinit");
+#endif
+}
+
 static void
 make_key(uint64_t id, char key[24])
 {
@@ -86,8 +119,7 @@ run_workload(splinterdb_config *cfg,
              uint64_t           count,
              uint64_t           depth)
 {
-   splinterdb *db;
-   checked(splinterdb_create(cfg, &db), "create");
+   splinterdb      *db         = open_database(cfg, true);
    uint64_t        *launch     = calloc(count, sizeof(*launch));
    uint64_t        *completion = calloc(count, sizeof(*completion));
    pending_barrier *pending    = calloc(depth, sizeof(*pending));
@@ -201,7 +233,6 @@ main(int argc, char **argv)
    default_data_config_init(&dcfg);
    splinterdb_config cfg = {
       .filename                = argv[1],
-      .cache_size              = 256 * 1024 * 1024,
       .disk_size               = (uint64_t)8 * 1024 * 1024 * 1024,
       .data_cfg                = &dcfg,
       .use_log                 = logging,
@@ -238,8 +269,7 @@ main(int argc, char **argv)
    assert(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
    /* The child never cleanly closed: only completed barriers made these
     * updates durable. Recovery and full validation are outside timing. */
-   splinterdb *db;
-   checked(splinterdb_open(&cfg, &db), "open");
+   splinterdb          *db = open_database(&cfg, false);
    splinterdb_iterator *it;
    checked(splinterdb_iterator_init(db, &it), "iterator init");
    for (uint64_t id = 0; id < batch * count; id++) {
@@ -257,7 +287,7 @@ main(int argc, char **argv)
    assert(!splinterdb_iterator_valid(it));
    checked(splinterdb_iterator_status(it), "iterator status");
    splinterdb_iterator_deinit(it);
-   checked(splinterdb_close(&db, false), "verified close");
+   close_database(&db);
    FILE *csv = fopen(argv[2], "a+");
    assert(csv);
    fseek(csv, 0, SEEK_END);

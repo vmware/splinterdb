@@ -25,9 +25,7 @@
 #include "platform_units.h"
 
 static void
-create_default_cfg(splinterdb_config *out_cfg,
-                   data_config       *default_data_cfg,
-                   bool               use_shmem);
+create_default_cfg(splinterdb_config *out_cfg, data_config *default_data_cfg);
 
 static int
 limitations_merge_tuples(const data_config *cfg,
@@ -64,6 +62,10 @@ CTEST_DATA(limitations)
    // Test execution related configuration
    test_exec_config test_exec_cfg;
    bool             use_shmem;
+
+   // For the tests which create databases
+   splinterdb_env_config env_cfg;
+   splinterdb_env        env;
 };
 
 /*
@@ -83,6 +85,12 @@ CTEST_SETUP(limitations)
    platform_status rc = platform_heap_create(
       platform_get_module_id(), heap_capacity, data->use_shmem, &data->hid);
    platform_assert_status_ok(rc);
+
+   data->env_cfg = (splinterdb_env_config){
+      .cache_size = 256 * Mega,
+      .use_shmem  = data->use_shmem,
+   };
+   ASSERT_EQUAL(0, splinterdb_env_init(&data->env, &data->env_cfg));
 }
 
 /*
@@ -90,6 +98,7 @@ CTEST_SETUP(limitations)
  */
 CTEST_TEARDOWN(limitations)
 {
+   ASSERT_EQUAL(0, splinterdb_env_deinit(&data->env));
    platform_heap_destroy(&data->hid);
    platform_deregister_thread();
 }
@@ -225,48 +234,47 @@ CTEST2(limitations, test_splinterdb_create_invalid_task_system_config)
    data_config       default_data_cfg;
 
    default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
 
    // Cannot use up all possible threads for just bg-threads.
    cfg.num_normal_bg_threads   = (MAX_THREADS - 1);
    cfg.num_memtable_bg_threads = 1;
 
-   int rc = splinterdb_create(&cfg, &kvsb);
+   int rc = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
    cfg.num_normal_bg_threads = UINT64_MAX;
-   rc                        = splinterdb_create(&cfg, &kvsb);
+   rc                        = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
    cfg.num_memtable_bg_threads = UINT64_MAX;
-   rc                          = splinterdb_create(&cfg, &kvsb);
+   rc                          = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 }
 
-CTEST2(limitations, test_splinterdb_create_invalid_cache_size)
+/* Checks that an environment cannot be initialized with this configuration. */
+static void
+check_invalid_env_config(const splinterdb_env_config *cfg)
 {
-   splinterdb       *kvsb = NULL;
-   splinterdb_config cfg;
-   data_config       default_data_cfg;
+   splinterdb_env env;
+   ASSERT_EQUAL(EINVAL, splinterdb_env_init(&env, cfg));
+}
 
-   default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
-
-   cfg.cache_size++;
-   int rc = splinterdb_create(&cfg, &kvsb);
-   ASSERT_NOT_EQUAL(0, rc);
-
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
-   cfg.cache_size = 65 * cfg.page_size;
-   rc             = splinterdb_create(&cfg, &kvsb);
-   ASSERT_NOT_EQUAL(0, rc);
-
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
-   cfg.cache_size = (UINT64_C(1) << 32) * cfg.page_size;
-   rc             = splinterdb_create(&cfg, &kvsb);
-   ASSERT_NOT_EQUAL(0, rc);
+CTEST2(limitations, test_env_invalid_cache_size)
+{
+   const uint64 bad_sizes[] = {
+      0,
+      data->env_cfg.cache_size + 1,
+      65 * TEST_CONFIG_DEFAULT_PAGE_SIZE,
+      (UINT64_C(1) << 32) * TEST_CONFIG_DEFAULT_PAGE_SIZE,
+   };
+   for (uint64 i = 0; i < ARRAY_SIZE(bad_sizes); i++) {
+      splinterdb_env_config cfg = data->env_cfg;
+      cfg.cache_size            = bad_sizes[i];
+      check_invalid_env_config(&cfg);
+   }
 }
 
 CTEST2(limitations, test_splinterdb_create_invalid_fanout)
@@ -276,28 +284,38 @@ CTEST2(limitations, test_splinterdb_create_invalid_fanout)
    data_config       default_data_cfg;
 
    default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
 
    cfg.fanout = 1;
-   int rc     = splinterdb_create(&cfg, &kvsb);
+   int rc     = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
    cfg.fanout = (UINT64_C(1) << 32) + 1;
-   rc         = splinterdb_create(&cfg, &kvsb);
+   rc         = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
-   cfg.fanout = trunk_max_fanout(cfg.page_size) + 1;
-   rc         = splinterdb_create(&cfg, &kvsb);
+   create_default_cfg(&cfg, &default_data_cfg);
+   cfg.fanout = trunk_max_fanout(TEST_CONFIG_DEFAULT_PAGE_SIZE) + 1;
+   rc         = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 
    /* The format-derived bound itself remains valid. */
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
-   cfg.fanout = trunk_max_fanout(cfg.page_size);
-   rc         = splinterdb_create(&cfg, &kvsb);
+   create_default_cfg(&cfg, &default_data_cfg);
+   cfg.fanout = trunk_max_fanout(TEST_CONFIG_DEFAULT_PAGE_SIZE);
+   rc         = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_EQUAL(0, rc);
    ASSERT_EQUAL(0, splinterdb_close(&kvsb, FALSE));
+}
+
+/* Uses an environment whose cache has this size instead of the current one. */
+static void
+set_cache_size(struct CTEST_IMPL_DATA_SNAME(limitations) * data,
+               uint64 cache_size)
+{
+   ASSERT_EQUAL(0, splinterdb_env_deinit(&data->env));
+   data->env_cfg.cache_size = cache_size;
+   ASSERT_EQUAL(0, splinterdb_env_init(&data->env, &data->env_cfg));
 }
 
 CTEST2(limitations, test_cache_must_fit_all_pinned_memtables)
@@ -306,25 +324,23 @@ CTEST2(limitations, test_cache_must_fit_all_pinned_memtables)
    splinterdb_config cfg;
    data_config       dcfg;
    default_data_config_init(&dcfg);
-   create_default_cfg(&cfg, &dcfg, data->use_shmem);
+   create_default_cfg(&cfg, &dcfg);
 
    // Four default memtables have a combined physical budget of 192 MiB.
-   cfg.cache_size = 192 * MiB - 64 * cfg.page_size;
-   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&cfg, &db));
+   set_cache_size(data, 192 * MiB - 64 * TEST_CONFIG_DEFAULT_PAGE_SIZE);
+   ASSERT_EQUAL(EINVAL, splinterdb_create(&data->env, &cfg, &db));
    ASSERT_NULL(db);
-   cfg.cache_size = 192 * MiB;
-   ASSERT_EQUAL(0, splinterdb_create(&cfg, &db));
+   set_cache_size(data, 192 * MiB);
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &cfg, &db));
    ASSERT_EQUAL(0, splinterdb_close(&db, FALSE));
 
-   // Each slot needs its own final partial extent. On open the extent
-   // size comes from the database.
+   // Each slot needs its own final partial extent.
    cfg.memtable_capacity = 1 * MiB + 1;
-   cfg.cache_size        = 8 * MiB + 2 * cfg.extent_size;
-   cfg.extent_size       = 0;
-   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_open(&cfg, &db));
+   set_cache_size(data, 8 * MiB + 2 * TEST_CONFIG_DEFAULT_EXTENT_SIZE);
+   ASSERT_EQUAL(EINVAL, splinterdb_open(&data->env, &cfg, &db));
    ASSERT_NULL(db);
-   cfg.cache_size = 8 * MiB + 4 * TEST_CONFIG_DEFAULT_EXTENT_SIZE;
-   ASSERT_EQUAL(0, splinterdb_open(&cfg, &db));
+   set_cache_size(data, 8 * MiB + 4 * TEST_CONFIG_DEFAULT_EXTENT_SIZE);
+   ASSERT_EQUAL(0, splinterdb_open(&data->env, &cfg, &db));
    ASSERT_EQUAL(0, splinterdb_close(&db, FALSE));
 }
 
@@ -335,11 +351,11 @@ CTEST2(limitations, test_splinterdb_create_invalid_memtable_capacity)
    data_config       default_data_cfg;
 
    default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
    cfg.memtable_capacity = UINT64_MAX / MEMTABLE_SPACE_OVERHEAD_FACTOR + 1;
-   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&cfg, &kvsb));
+   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&data->env, &cfg, &kvsb));
    cfg.memtable_capacity--;
-   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&cfg, &kvsb));
+   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&data->env, &cfg, &kvsb));
 }
 
 CTEST2(limitations, test_memtable_capacity_must_allow_first_insert)
@@ -348,16 +364,16 @@ CTEST2(limitations, test_memtable_capacity_must_allow_first_insert)
    splinterdb_config cfg;
    data_config       dcfg;
    default_data_config_init(&dcfg);
-   create_default_cfg(&cfg, &dcfg, data->use_shmem);
+   create_default_cfg(&cfg, &dcfg);
 
    // An empty tree already uses 11 extents. One more byte rounds the
    // physical limit up to 12 extents and admits the first insertion.
    cfg.memtable_capacity =
-      11 * cfg.extent_size / MEMTABLE_SPACE_OVERHEAD_FACTOR;
-   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&cfg, &db));
+      11 * TEST_CONFIG_DEFAULT_EXTENT_SIZE / MEMTABLE_SPACE_OVERHEAD_FACTOR;
+   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&data->env, &cfg, &db));
    ASSERT_NULL(db);
    cfg.memtable_capacity++;
-   ASSERT_EQUAL(0, splinterdb_create(&cfg, &db));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &cfg, &db));
    ASSERT_EQUAL(0,
                 splinterdb_insert(
                    db, slice_create(1, "k"), message_create(1, "v"), NULL));
@@ -375,28 +391,28 @@ CTEST2(limitations, test_splinterdb_create_invalid_data_callbacks)
 
    invalid             = valid;
    invalid.key_compare = NULL;
-   create_default_cfg(&cfg, &invalid, data->use_shmem);
-   ASSERT_NOT_EQUAL(0, splinterdb_create(&cfg, &kvsb));
+   create_default_cfg(&cfg, &invalid);
+   ASSERT_NOT_EQUAL(0, splinterdb_create(&data->env, &cfg, &kvsb));
 
    invalid          = valid;
    invalid.key_hash = NULL;
-   create_default_cfg(&cfg, &invalid, data->use_shmem);
-   ASSERT_NOT_EQUAL(0, splinterdb_create(&cfg, &kvsb));
+   create_default_cfg(&cfg, &invalid);
+   ASSERT_NOT_EQUAL(0, splinterdb_create(&data->env, &cfg, &kvsb));
 
    invalid               = valid;
    invalid.key_to_string = NULL;
-   create_default_cfg(&cfg, &invalid, data->use_shmem);
-   ASSERT_NOT_EQUAL(0, splinterdb_create(&cfg, &kvsb));
+   create_default_cfg(&cfg, &invalid);
+   ASSERT_NOT_EQUAL(0, splinterdb_create(&data->env, &cfg, &kvsb));
 
    invalid                   = valid;
    invalid.message_to_string = NULL;
-   create_default_cfg(&cfg, &invalid, data->use_shmem);
-   ASSERT_NOT_EQUAL(0, splinterdb_create(&cfg, &kvsb));
+   create_default_cfg(&cfg, &invalid);
+   ASSERT_NOT_EQUAL(0, splinterdb_create(&data->env, &cfg, &kvsb));
 
    invalid              = valid;
    invalid.merge_tuples = limitations_merge_tuples;
-   create_default_cfg(&cfg, &invalid, data->use_shmem);
-   ASSERT_NOT_EQUAL(0, splinterdb_create(&cfg, &kvsb));
+   create_default_cfg(&cfg, &invalid);
+   ASSERT_NOT_EQUAL(0, splinterdb_create(&data->env, &cfg, &kvsb));
 
    invalid                    = valid;
    invalid.merge_tuples       = NULL;
@@ -416,8 +432,8 @@ CTEST2(limitations, test_splinterdb_create_invalid_data_callbacks)
                     data_merge_tuples_final(&invalid, tuple_key, &accumulator));
    merge_accumulator_deinit(&accumulator);
 
-   create_default_cfg(&cfg, &invalid, data->use_shmem);
-   ASSERT_EQUAL(0, splinterdb_create(&cfg, &kvsb));
+   create_default_cfg(&cfg, &invalid);
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &cfg, &kvsb));
    ASSERT_EQUAL(STATUS_BAD_PARAM.r,
                 splinterdb_update(
                    kvsb, slice_create(1, "k"), message_create(1, "v"), NULL));
@@ -431,13 +447,13 @@ CTEST2(limitations, test_allocation_exhaustion_returns_error)
    data_config       default_data_cfg;
 
    default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
    cfg.disk_size = 4 * MiB;
 
    /* This fills part of the memtable ring before a later mini-allocator
     * reservation fails.  Repeating it also exercises the complete unwind. */
    for (uint64 attempt = 0; attempt < 2; attempt++) {
-      int rc = splinterdb_create(&cfg, &kvsb);
+      int rc = splinterdb_create(&data->env, &cfg, &kvsb);
       ASSERT_EQUAL(STATUS_NO_SPACE.r, rc);
       ASSERT_NULL(kvsb);
    }
@@ -456,10 +472,10 @@ CTEST2(limitations, test_runtime_allocation_exhaustion_returns_error)
 
    for (uint64 size_no = 0; size_no < ARRAY_SIZE(disk_sizes); size_no++) {
       splinterdb_config cfg;
-      create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+      create_default_cfg(&cfg, &default_data_cfg);
       cfg.disk_size         = disk_sizes[size_no];
       cfg.memtable_capacity = 1 * MiB;
-      ASSERT_EQUAL(0, splinterdb_create(&cfg, &kvsb));
+      ASSERT_EQUAL(0, splinterdb_create(&data->env, &cfg, &kvsb));
 
       char key[32];
       char value[1024];
@@ -495,78 +511,68 @@ CTEST2(limitations, test_splinterdb_create_invalid_filter_config)
    data_config       default_data_cfg;
 
    default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
 
    cfg.filter_hash_size = 33;
-   int rc               = splinterdb_create(&cfg, &kvsb);
+   int rc               = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
    cfg.filter_log_index_size = 32;
-   rc                        = splinterdb_create(&cfg, &kvsb);
+   rc                        = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
    cfg.filter_hash_size      = 8;
    cfg.filter_log_index_size = 9;
-   rc                        = splinterdb_create(&cfg, &kvsb);
+   rc                        = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
    cfg.filter_hash_size = (UINT64_C(1) << 32) + 26;
-   rc                   = splinterdb_create(&cfg, &kvsb);
+   rc                   = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
    cfg.filter_log_index_size = (UINT64_C(1) << 32) + 9;
-   rc                        = splinterdb_create(&cfg, &kvsb);
+   rc                        = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 }
 
-/*
- * Test splinterdb_*() interfaces with invalid page- / extent-size
- * configurations, and verify that they fail correctly.
- */
-CTEST2(limitations, test_splinterdb_create_invalid_page_size)
+CTEST2(limitations, test_env_invalid_page_size)
 {
-   splinterdb       *kvsb;
-   splinterdb_config cfg;
-   data_config       default_data_cfg;
-
-   default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
-
-   uint64 page_size_configured = cfg.page_size;
-
-   // Futz around with invalid page sizes.
-   cfg.page_size = (2 * KiB);
-   int rc        = splinterdb_create(&cfg, &kvsb);
-   ASSERT_NOT_EQUAL(0, rc);
-
-   cfg.page_size = (2 * page_size_configured);
-   rc            = splinterdb_create(&cfg, &kvsb);
-   ASSERT_NOT_EQUAL(0, rc);
+   const uint64 bad_sizes[] = {
+      2 * KiB, 2 * TEST_CONFIG_DEFAULT_PAGE_SIZE, 3000};
+   for (uint64 i = 0; i < ARRAY_SIZE(bad_sizes); i++) {
+      splinterdb_env_config cfg = data->env_cfg;
+      cfg.page_size             = bad_sizes[i];
+      check_invalid_env_config(&cfg);
+   }
 }
 
-CTEST2(limitations, test_splinterdb_create_invalid_extent_size)
+CTEST2(limitations, test_env_invalid_extent_size)
 {
-   splinterdb       *kvsb;
-   splinterdb_config cfg;
-   data_config       default_data_cfg;
+   const uint64 bad_sizes[] = {TEST_CONFIG_DEFAULT_EXTENT_SIZE / 2,
+                               TEST_CONFIG_DEFAULT_EXTENT_SIZE * 2};
+   for (uint64 i = 0; i < ARRAY_SIZE(bad_sizes); i++) {
+      splinterdb_env_config cfg = data->env_cfg;
+      cfg.extent_size           = bad_sizes[i];
+      check_invalid_env_config(&cfg);
+   }
+}
 
-   default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+CTEST2(limitations, test_env_invalid_shmem_size)
+{
+   splinterdb_env_config cfg = data->env_cfg;
+   cfg.use_shmem             = FALSE;
+   cfg.shmem_size            = 64 * MiB;
+   check_invalid_env_config(&cfg);
 
-   uint64 extent_size_configured = cfg.extent_size;
-
-   // Futz around with invalid extent sizes.
-   cfg.extent_size = (extent_size_configured / 2);
-   int rc          = splinterdb_create(&cfg, &kvsb);
-   ASSERT_NOT_EQUAL(0, rc);
-
-   cfg.extent_size = (extent_size_configured * 2);
-   rc              = splinterdb_create(&cfg, &kvsb);
-   ASSERT_NOT_EQUAL(0, rc);
+   // The cache needs more than this.
+   cfg.use_shmem  = TRUE;
+   cfg.shmem_size = 64 * KiB;
+   splinterdb_env env;
+   ASSERT_EQUAL(ENOMEM, splinterdb_env_init(&env, &cfg));
 }
 
 /*
@@ -581,12 +587,12 @@ CTEST2(limitations, test_create_zero_disk_size)
    data_config       default_data_cfg;
 
    default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
 
    // Hard-fix this, to see if an error is raised.
    cfg.disk_size = 0;
 
-   int rc = splinterdb_create(&cfg, &kvsb);
+   int rc = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 }
 
@@ -597,12 +603,12 @@ CTEST2(limitations, test_create_zero_extent_capacity)
    data_config       default_data_cfg;
 
    default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
 
    // Hard-fix this to some non-zero value, to see if an error is raised.
    cfg.disk_size = 256; // bytes
 
-   int rc = splinterdb_create(&cfg, &kvsb);
+   int rc = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 }
 
@@ -613,14 +619,15 @@ CTEST2(limitations, test_disk_size_not_integral_multiple_of_page_size)
    data_config       default_data_cfg;
 
    default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
 
    // Hard-fix this to some non-integral multiple of configured page-size.
    // Will trip an internal check that validates that disk-capacity specified
    // can be carved up into exact # of pages.
-   cfg.disk_size = (cfg.page_size * 100) + (cfg.page_size / 2);
+   cfg.disk_size = (TEST_CONFIG_DEFAULT_PAGE_SIZE * 100)
+                   + (TEST_CONFIG_DEFAULT_PAGE_SIZE / 2);
 
-   int rc = splinterdb_create(&cfg, &kvsb);
+   int rc = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 }
 
@@ -631,37 +638,20 @@ CTEST2(limitations, test_disk_size_not_integral_multiple_of_extents)
    data_config       default_data_cfg;
 
    default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
 
    // Hard-fix this to some non-integral multiple of configured extent-size.
    // Will trip an internal check that validates that disk-capacity specified
    // can be carved up into exact # of extents. Configure the disk-size so
    // that it _is_ a multiple of page-size, thereby, moving past the checks
    // verified by test_disk_size_not_integral_multiple_of_page_size() case.
-   cfg.disk_size = (cfg.extent_size * 100) + (cfg.page_size);
+   cfg.disk_size =
+      (TEST_CONFIG_DEFAULT_EXTENT_SIZE * 100) + TEST_CONFIG_DEFAULT_PAGE_SIZE;
 
-   int rc = splinterdb_create(&cfg, &kvsb);
+   int rc = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
 }
 
-CTEST2(limitations, test_zero_cache_size)
-{
-   splinterdb       *kvsb;
-   splinterdb_config cfg;
-   data_config       default_data_cfg;
-
-   default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
-
-   // Hard-fix this to an illegal value.
-   // We need more error checking in clockcache_init(), for totally bogus
-   // configured cache sizes; like, say, 256 or some random number. Leave all
-   // that for another day.
-   cfg.cache_size = 0;
-
-   int rc = splinterdb_create(&cfg, &kvsb);
-   ASSERT_NOT_EQUAL(0, rc);
-}
 /*
  * Check that errors on file-opening are returned, not asserted.
  * Previously, a user error, e.g. bad file permissions, would
@@ -674,12 +664,12 @@ CTEST2(limitations, test_file_error_returns)
    data_config       default_data_cfg;
 
    default_data_config_init(&default_data_cfg);
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
 
    cfg.filename = "/dev/null/this-file-cannot-possibly-be-opened";
 
    // this will fail, but shouldn't crash!
-   int rc = splinterdb_create(&cfg, &kvsb);
+   int rc = splinterdb_create(&data->env, &cfg, &kvsb);
    ASSERT_NOT_EQUAL(0, rc);
    // if we've made it this far, at least the application can report
    // the error and recover!
@@ -696,32 +686,19 @@ CTEST2(limitations, test_oversized_paths_return_bad_param)
    oversized_path[sizeof(oversized_path) - 1] = '\0';
    default_data_config_init(&default_data_cfg);
 
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
+   create_default_cfg(&cfg, &default_data_cfg);
    cfg.filename = oversized_path;
-   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&cfg, &kvsb));
-   ASSERT_NULL(kvsb);
-
-   create_default_cfg(&cfg, &default_data_cfg, data->use_shmem);
-   cfg.cache_logfile = oversized_path;
-   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&cfg, &kvsb));
+   ASSERT_EQUAL(STATUS_BAD_PARAM.r, splinterdb_create(&data->env, &cfg, &kvsb));
    ASSERT_NULL(kvsb);
 }
 
 /*
- * Helper routine to create a valid Splinter configuration using default
- * page- and extent-size. Shared-memory usage is OFF by default.
+ * Helper routine to create a valid Splinter configuration.
  */
 static void
-create_default_cfg(splinterdb_config *out_cfg,
-                   data_config       *default_data_cfg,
-                   bool               use_shmem)
+create_default_cfg(splinterdb_config *out_cfg, data_config *default_data_cfg)
 {
-   *out_cfg =
-      (splinterdb_config){.filename    = TEST_CONFIG_DEFAULT_IO_FILENAME,
-                          .cache_size  = 256 * Mega,
-                          .disk_size   = 127 * Mega,
-                          .page_size   = TEST_CONFIG_DEFAULT_PAGE_SIZE,
-                          .extent_size = TEST_CONFIG_DEFAULT_EXTENT_SIZE,
-                          .use_shmem   = use_shmem,
-                          .data_cfg    = default_data_cfg};
+   *out_cfg = (splinterdb_config){.filename  = TEST_CONFIG_DEFAULT_IO_FILENAME,
+                                  .disk_size = 127 * Mega,
+                                  .data_cfg  = default_data_cfg};
 }

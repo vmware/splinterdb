@@ -27,6 +27,7 @@
 #include "platform_log.h"
 #include "wait.h"
 #include <linux/fs.h>
+#include <sys/file.h>
 #include <sys/prctl.h>
 #include <sys/ioctl.h>
 #include <sys/types.h>
@@ -917,6 +918,24 @@ laio_cleanup(io_handle *ioh, uint64 count)
 }
 
 /*
+ * laio_process_completions() - Handle the completions that have arrived. More
+ * can arrive in the meantime, so limit their number to that of the outstanding
+ * IO requests.
+ */
+MIGHT_WAIT static void
+laio_process_completions(io_handle *ioh)
+{
+   laio_handle *io  = (laio_handle *)ioh;
+   threadid     pid = platform_linux_get_pid();
+   platform_assert(pid < MAX_THREADS, "Invalid pid=%lu", pid);
+   io_process_context *pctx  = &io->ctx[pid];
+   uint64              count = laio_io_count_load(pctx);
+   while (0 < count && laio_cleanup_one(pctx, 0) != 0) {
+      count--;
+   }
+}
+
+/*
  * laio_wait_all() - Handle completion of outstanding IO requests for our
  * process, and wait for all other process's IOs to complete.
  */
@@ -1017,15 +1036,16 @@ laio_process_termination_callback(threadid pid, void *arg)
  * Define an implementation of the abstract IO Ops interface methods.
  */
 static io_ops laio_ops = {
-   .read              = laio_read,
-   .write             = laio_write,
-   .range_is_readable = laio_range_is_readable,
-   .async_state_init  = laio_async_state_init,
-   .cleanup           = laio_cleanup,
-   .wait_all          = laio_wait_all,
-   .durable_barrier   = laio_durable_barrier,
-   .print_stats       = laio_print_stats,
-   .reset_stats       = laio_reset_stats,
+   .read                = laio_read,
+   .write               = laio_write,
+   .range_is_readable   = laio_range_is_readable,
+   .async_state_init    = laio_async_state_init,
+   .cleanup             = laio_cleanup,
+   .process_completions = laio_process_completions,
+   .wait_all            = laio_wait_all,
+   .durable_barrier     = laio_durable_barrier,
+   .print_stats         = laio_print_stats,
+   .reset_stats         = laio_reset_stats,
 };
 
 /*
@@ -1054,11 +1074,13 @@ laio_handle_create(io_config *cfg, platform_heap_id hid)
    io->cfg       = cfg;
    io->heap_id   = hid;
 
-   bool32 is_create = ((cfg->flags & O_CREAT) != 0);
+   // A program which a forked child executes must not keep the file locked.
+   int    flags     = cfg->flags | O_CLOEXEC;
+   bool32 is_create = ((flags & O_CREAT) != 0);
    if (is_create) {
-      io->fd = open(cfg->filename, cfg->flags, cfg->perms);
+      io->fd = open(cfg->filename, flags, cfg->perms);
    } else {
-      io->fd = open(cfg->filename, cfg->flags);
+      io->fd = open(cfg->filename, flags);
    }
    if (io->fd == -1) {
       platform_error_log(
@@ -1162,6 +1184,28 @@ laio_handle_detach(io_handle *ioh)
                          strerror(errno));
    }
    platform_assert(status == 0);
+}
+
+/*
+ * Such a lock belongs to the open file. Forked processes share that, and
+ * whoever opens the file again does not.
+ */
+platform_status
+laio_handle_try_lock(io_handle *ioh)
+{
+   laio_handle *io = (laio_handle *)ioh;
+   if (flock(io->fd, LOCK_EX | LOCK_NB) == 0) {
+      return STATUS_OK;
+   }
+   return CONST_STATUS(errno == EWOULDBLOCK ? EBUSY : errno);
+}
+
+void
+laio_handle_unlock(io_handle *ioh)
+{
+   laio_handle *io = (laio_handle *)ioh;
+   int          rc = flock(io->fd, LOCK_UN);
+   platform_assert(rc == 0, "flock() failed: %s", strerror(errno));
 }
 
 /*

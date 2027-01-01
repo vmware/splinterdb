@@ -23,8 +23,7 @@
 #include "platform_units.h"
 #include "platform_sleep.h"
 #include "rc_allocator.h"
-#include "clockcache.h"
-#include "clockcache_map.h"
+#include "one_disk_cache.h"
 // For the init_*_config_from_master_config() helpers.
 #include "btree_test_common.h"
 #include "writeback_set.h"
@@ -41,7 +40,7 @@ CTEST_DATA(writeback_set)
    platform_heap_id hid;
    io_handle       *io;
    rc_allocator     al;
-   clockcache       cc;
+   one_disk_cache   cc;
 };
 
 CTEST_SETUP(writeback_set)
@@ -58,8 +57,8 @@ CTEST_SETUP(writeback_set)
        || !init_io_config_from_master_config(&data->io_cfg, &data->master_cfg)
        || !init_rc_allocator_config_from_master_config(
           &data->allocator_cfg, &data->master_cfg, &data->io_cfg)
-       || !init_clockcache_config_from_master_config(
-          &data->cache_cfg, &data->master_cfg, &data->io_cfg))
+       || !init_clockcache_config_from_master_config(&data->cache_cfg,
+                                                     &data->master_cfg))
    {
       ASSERT_TRUE(FALSE, "Failed to parse args\n");
    }
@@ -80,18 +79,18 @@ CTEST_SETUP(writeback_set)
                                          data->io,
                                          data->hid,
                                          platform_get_module_id())));
-   ASSERT_TRUE(SUCCESS(clockcache_init(&data->cc,
-                                       &data->cache_cfg,
-                                       data->io,
-                                       (allocator *)&data->al,
-                                       "test",
-                                       data->hid,
-                                       platform_get_module_id())));
+   ASSERT_TRUE(SUCCESS(one_disk_cache_init(&data->cc,
+                                           &data->cache_cfg,
+                                           data->io,
+                                           (allocator *)&data->al,
+                                           "test",
+                                           data->hid,
+                                           platform_get_module_id())));
 }
 
 CTEST_TEARDOWN(writeback_set)
 {
-   clockcache_deinit(&data->cc);
+   one_disk_cache_deinit(&data->cc);
    rc_allocator_deinit(&data->al);
    io_handle_destroy(data->io);
    platform_heap_destroy(&data->hid);
@@ -112,7 +111,7 @@ CTEST_TEARDOWN(writeback_set)
  * extent's base address; page i is at base + i * page_size.
  */
 static uint64
-alloc_and_dirty_extent(clockcache *cc, rc_allocator *al)
+alloc_and_dirty_extent(one_disk_cache *cc, rc_allocator *al)
 {
    uint64          base_addr;
    platform_status rc =
@@ -827,36 +826,39 @@ CTEST2(writeback_set, test_failed_prefetch_leaves_demand_read_retryable)
 CTEST2(writeback_set, test_prefetch_with_one_free_slot)
 {
    uint64 addr = alloc_and_dirty_extent(&data->cc, &data->al);
-   cache_flush(&data->cc.super);
-   ASSERT_TRUE(SUCCESS(cache_evict(&data->cc.super, FALSE)));
+   cache_flush(&data->cc.disk.super);
+   ASSERT_TRUE(SUCCESS(cache_evict(&data->cc.disk.super, FALSE)));
 
    // Use a single clock batch so its index never wraps.
    const uint64      page_size = data->io_cfg.page_size;
    clockcache_config cfg;
-   clockcache_config_init(&cfg, &data->io_cfg, 64 * page_size, NULL, TRUE);
-   clockcache clock;
-   ASSERT_TRUE(SUCCESS(clockcache_init(&clock,
-                                       &cfg,
-                                       data->io,
-                                       (allocator *)&data->al,
-                                       "prefetch",
-                                       data->hid,
-                                       platform_get_module_id())));
-   cache       *cc    = &clock.super;
-   cache_stats *stats = &clock.stats[stats_stripe(platform_get_tid())];
+   clockcache_config_init(
+      &cfg, page_size, data->io_cfg.extent_size, 64 * page_size, NULL);
+   one_disk_cache small;
+   ASSERT_TRUE(SUCCESS(one_disk_cache_init(&small,
+                                           &cfg,
+                                           data->io,
+                                           (allocator *)&data->al,
+                                           "prefetch",
+                                           data->hid,
+                                           platform_get_module_id())));
+   clockcache *clock    = &small.clock;
+   cache      *cc       = &small.disk.super;
+   small.disk.use_stats = TRUE;
+   cache_stats *stats   = &small.disk.stats[stats_stripe(platform_get_tid())];
    ASSERT_EQUAL_U(1, cfg.batch_capacity);
 
    // Model another caller publishing a hint just before a cleaner claims
    // the only batch. Prefetch must still give up without stealing the lock.
    uint32 *hint =
-      &clock.free_hand[platform_get_tid() % CC_FREE_HAND_STRIPES].batch;
+      &clock->free_hand[platform_get_tid() % CC_FREE_HAND_STRIPES].batch;
    ASSERT_EQUAL_U(UINT32_MAX, __atomic_load_n(hint, __ATOMIC_RELAXED));
    __atomic_store_n(hint, 0, __ATOMIC_RELAXED);
-   clock.batches[0].busy = TRUE;
+   clock->batches[0].busy = TRUE;
    cache_prefetch_page(cc, addr, PAGE_TYPE_MISC);
-   ASSERT_TRUE(clock.batches[0].busy);
+   ASSERT_TRUE(clock->batches[0].busy);
    ASSERT_EQUAL_U(0, stats_load(&stats->prefetches_issued[PAGE_TYPE_MISC]));
-   clock.batches[0].busy = FALSE;
+   clock->batches[0].busy = FALSE;
    __atomic_store_n(hint, UINT32_MAX, __ATOMIC_RELAXED);
 
    page_handle guards[63];
@@ -864,13 +866,14 @@ CTEST2(writeback_set, test_prefetch_with_one_free_slot)
    for (uint64 i = 0; i < ARRAY_SIZE(guards); i++) {
       uint64 offset = i % cfg.pages_per_extent;
       if (offset == 0) {
-         ASSERT_TRUE(SUCCESS(allocator_alloc(clock.al, &base, PAGE_TYPE_MISC)));
+         ASSERT_TRUE(SUCCESS(
+            allocator_alloc(cache_get_allocator(cc), &base, PAGE_TYPE_MISC)));
       }
       cache_alloc(cc, base + offset * page_size, PAGE_TYPE_MISC, &guards[i]);
       memset(page_handle_data(&guards[i]), 0, page_size);
    }
    ASSERT_EQUAL_U(0, __atomic_load_n(hint, __ATOMIC_RELAXED));
-   ASSERT_FALSE(clock.batches[0].busy);
+   ASSERT_FALSE(clock->batches[0].busy);
 
    // Hold the first completion past the retry. The partial read must be
    // submitted even though the rest of the extent cannot be admitted.
@@ -901,7 +904,7 @@ CTEST2(writeback_set, test_prefetch_with_one_free_slot)
       cache_unget(cc, &guards[i]);
    }
    cache_assert_free(cc);
-   clockcache_deinit(&clock);
+   one_disk_cache_deinit(&small);
 }
 
 typedef struct sync_read_waiter {
@@ -936,8 +939,8 @@ CTEST2(writeback_set, test_failed_load_releases_synchronous_waiter)
    ASSERT_EQUAL(ASYNC_STATUS_RUNNING, cache_get_async(&state));
    /* The async owner holds this entry stable. Wait until the synchronous
     * reader owns its reference before publishing the failed completion. */
-   uint32           entry   = clockcache_map_lookup(&data->cc.map, addr);
-   page_handle      loading = {.page = &data->cc.entry[entry].page};
+   uint32           entry   = test_find_entry(&data->cc.disk, addr);
+   page_handle      loading = {.page = &data->cc.clock.entry[entry].page};
    sync_read_waiter waiter  = {.cc = cc, .addr = addr};
    platform_thread  thread;
    ASSERT_TRUE(SUCCESS(platform_thread_create(
@@ -1013,9 +1016,9 @@ page_handoff_receive(void *arg)
 
 CTEST2(writeback_set, test_page_handle_thread_handoff)
 {
-   cache *cc                 = (cache *)&data->cc;
-   uint64 addr               = alloc_and_dirty_extent(&data->cc, &data->al);
-   data->cache_cfg.use_stats = TRUE;
+   cache *cc               = (cache *)&data->cc;
+   uint64 addr             = alloc_and_dirty_extent(&data->cc, &data->al);
+   data->cc.disk.use_stats = TRUE;
    for (unsigned mode = 0; mode < 3; mode++) {
       cache_reset_stats(cc);
       page_handle                 owned;
@@ -1061,7 +1064,7 @@ CTEST2(writeback_set, test_page_handle_thread_handoff)
       uint64 source   = stats_stripe(handoff.source_tid);
       uint64 receiver = stats_stripe(handoff.receiver_tid);
       for (uint64 i = 0; i < STATS_STRIPES; i++) {
-         const cache_stats *stats = &data->cc.stats[i];
+         const cache_stats *stats = &data->cc.disk.stats[i];
          uint64             hits = (i == receiver) + (mode == 0 && i == source);
          uint64             misses = mode == 1 && i == source;
          ASSERT_EQUAL_U(hits, stats_load(&stats->cache_hits[PAGE_TYPE_MISC]));
@@ -1211,7 +1214,7 @@ CTEST2(writeback_set, test_extent_with_write_locked_page)
 {
    cache      *cc    = (cache *)&data->cc;
    uint64      addr  = alloc_and_dirty_extent(&data->cc, &data->al);
-   uint32      entry = clockcache_map_lookup(&data->cc.map, addr);
+   uint32      entry = test_find_entry(&data->cc.disk, addr);
    page_handle page  = test_cache_get_page(cc, addr, TRUE, PAGE_TYPE_MISC);
    cache_writeback_request page_req, extent_req;
 
@@ -1226,14 +1229,15 @@ CTEST2(writeback_set, test_extent_with_write_locked_page)
       &thread, FALSE, lock_and_unlock_page, &writer, data->hid)));
    const uint32 write_locked = 1u << 5; // CC_WRITELOCKED in clockcache.c
    timestamp    start        = platform_get_timestamp();
-   while (!(__atomic_load_n(&data->cc.entry[entry].status, __ATOMIC_SEQ_CST)
-            & write_locked)
-          && platform_timestamp_elapsed(start) < SEC_TO_NSEC(5))
+   while (
+      !(__atomic_load_n(&data->cc.clock.entry[entry].status, __ATOMIC_SEQ_CST)
+        & write_locked)
+      && platform_timestamp_elapsed(start) < SEC_TO_NSEC(5))
    {
       platform_sleep_ns(USEC_TO_NSEC(50));
    }
    bool32 locked =
-      (__atomic_load_n(&data->cc.entry[entry].status, __ATOMIC_SEQ_CST)
+      (__atomic_load_n(&data->cc.clock.entry[entry].status, __ATOMIC_SEQ_CST)
        & write_locked)
       != 0;
    platform_status rc =
@@ -1306,7 +1310,7 @@ neighbor_race_thread(void *arg)
 {
    neighbor_race *race  = arg;
    cache         *cc    = race->cc;
-   clockcache    *clock = (clockcache *)cc;
+   clockcache    *clock = ((clockcache_disk *)cc)->cc;
 
    // The neighbor is the only page that can be evicted to make room.
    page_handle other;
@@ -1323,8 +1327,9 @@ neighbor_race_thread(void *arg)
    cache_unclaim(cc, &other);
    cache_unget(cc, &other);
    if (race->fate == NEIGHBOR_REMOVED) {
-      platform_assert(allocator_dec_ref(clock->al, race->other, PAGE_TYPE_MISC)
-                      == AL_NO_REFS);
+      platform_assert(
+         allocator_dec_ref(cache_get_allocator(cc), race->other, PAGE_TYPE_MISC)
+         == AL_NO_REFS);
       cache_extent_discard(cc, race->other, PAGE_TYPE_MISC);
    }
 }
@@ -1369,16 +1374,17 @@ test_neighbor_race(struct CTEST_IMPL_DATA_SNAME(writeback_set) * data,
    const uint64      page_size = data->io_cfg.page_size;
    allocator        *al        = (allocator *)&data->al;
    clockcache_config cfg;
-   clockcache_config_init(&cfg, &data->io_cfg, 64 * page_size, NULL, TRUE);
-   clockcache clock;
-   ASSERT_TRUE(SUCCESS(clockcache_init(&clock,
-                                       &cfg,
-                                       data->io,
-                                       al,
-                                       "neighbor",
-                                       data->hid,
-                                       platform_get_module_id())));
-   cache        *cc   = &clock.super;
+   clockcache_config_init(
+      &cfg, page_size, data->io_cfg.extent_size, 64 * page_size, NULL);
+   one_disk_cache small;
+   ASSERT_TRUE(SUCCESS(one_disk_cache_init(&small,
+                                           &cfg,
+                                           data->io,
+                                           al,
+                                           "neighbor",
+                                           data->hid,
+                                           platform_get_module_id())));
+   cache        *cc   = &small.disk.super;
    neighbor_race race = {.cc = cc, .hid = data->hid, .fate = fate};
    uint64        extent;
    ASSERT_TRUE(SUCCESS(allocator_alloc(al, &extent, PAGE_TYPE_MISC)));
@@ -1403,8 +1409,8 @@ test_neighbor_race(struct CTEST_IMPL_DATA_SNAME(writeback_set) * data,
    cache_unget(cc, &page);
    ASSERT_EQUAL(1, cache_count_dirty(cc));
 
-   clock.before_writeback_claim_arg = &race;
-   clock.before_writeback_claim     = neighbor_race_run;
+   small.clock.before_writeback_claim_arg = &race;
+   small.clock.before_writeback_claim     = neighbor_race_run;
    if (checkpoint) {
       ASSERT_TRUE(SUCCESS(cache_writeback_dirty(cc)));
    } else {
@@ -1414,7 +1420,7 @@ test_neighbor_race(struct CTEST_IMPL_DATA_SNAME(writeback_set) * data,
       ASSERT_EQUAL(CACHE_WRITEBACK_COMPLETE,
                    cache_wait_for_writeback(cc, &req));
    }
-   clock.before_writeback_claim = NULL;
+   small.clock.before_writeback_claim = NULL;
    ASSERT_TRUE(race.done);
 
    // If anything issued a write of `other`, let it finish, so that it shows.
@@ -1434,7 +1440,7 @@ test_neighbor_race(struct CTEST_IMPL_DATA_SNAME(writeback_set) * data,
       cache_unget(cc, &race.guards[i]);
    }
    cache_assert_free(cc);
-   clockcache_deinit(&clock);
+   one_disk_cache_deinit(&small);
 }
 
 CTEST2(writeback_set, test_checkpoint_previous_page_replaced)
@@ -1494,7 +1500,7 @@ CTEST2(writeback_set, test_read_stripe_exceeds_uint16)
 /* Each cache entry has counters of its own, and all are in the arrays. */
 CTEST2(writeback_set, test_entries_do_not_share_ref_counts)
 {
-   clockcache *cc   = &data->cc;
+   clockcache *cc   = &data->cc.clock;
    bool32     *used = TYPED_ARRAY_ZALLOC(data->hid, used, cc->rc_stride);
    ASSERT_NOT_NULL(used);
    for (uint32 entry = 0; entry < cc->cfg->page_capacity; entry++) {
@@ -1515,25 +1521,28 @@ CTEST2(writeback_set, test_pin_count_exceeds_uint8)
    ASSERT_TRUE(SUCCESS(cache_get(cc, addr, TRUE, PAGE_TYPE_MISC, &page)));
    ASSERT_TRUE(cache_try_claim(cc, &page));
    cache_lock(cc, &page);
-   uint64 entry     = (clockcache_entry *)page.page - data->cc.entry;
-   uint64 rc_number = clockcache_get_ref_internal(&data->cc, entry);
+   uint64 entry     = (clockcache_entry *)page.page - data->cc.clock.entry;
+   uint64 rc_number = clockcache_get_ref_internal(&data->cc.clock, entry);
    uint64 count     = (uint64)UINT8_MAX + 2;
    for (uint64 i = 0; i < count; i++) {
       cache_pin(cc, &page);
    }
    ASSERT_EQUAL_U(
-      count, __atomic_load_n(&data->cc.pincount[rc_number], __ATOMIC_SEQ_CST));
+      count,
+      __atomic_load_n(&data->cc.clock.pincount[rc_number], __ATOMIC_SEQ_CST));
    for (uint64 i = 1; i < count; i++) {
       cache_unpin(cc, &page);
    }
    ASSERT_EQUAL_U(
-      1, __atomic_load_n(&data->cc.pincount[rc_number], __ATOMIC_SEQ_CST));
+      1,
+      __atomic_load_n(&data->cc.clock.pincount[rc_number], __ATOMIC_SEQ_CST));
    cache_unpin(cc, &page);
    ASSERT_EQUAL_U(
-      0, __atomic_load_n(&data->cc.pincount[rc_number], __ATOMIC_SEQ_CST));
+      0,
+      __atomic_load_n(&data->cc.clock.pincount[rc_number], __ATOMIC_SEQ_CST));
 
    // Also exercise the last valid pin without allocating billions of handles.
-   volatile uint32 *pins = &data->cc.pincount[rc_number];
+   volatile uint32 *pins = &data->cc.clock.pincount[rc_number];
    __atomic_store_n(pins, INT32_MAX - 1, __ATOMIC_SEQ_CST);
    cache_pin(cc, &page);
    ASSERT_EQUAL_U(INT32_MAX, __atomic_load_n(pins, __ATOMIC_SEQ_CST));
@@ -1554,12 +1563,13 @@ CTEST2(writeback_set, test_read_ref_total_exceeds_uint32)
    uint64      addr = alloc_and_dirty_extent(&data->cc, &data->al);
    page_handle page;
    ASSERT_TRUE(SUCCESS(cache_get(cc, addr, TRUE, PAGE_TYPE_MISC, &page)));
-   uint64 entry     = (clockcache_entry *)page.page - data->cc.entry;
-   uint64 rc_number = clockcache_get_ref_internal(&data->cc, entry);
+   uint64 entry     = (clockcache_entry *)page.page - data->cc.clock.entry;
+   uint64 rc_number = clockcache_get_ref_internal(&data->cc.clock, entry);
    uint64 expected  = (uint64)MAX_READ_REFCOUNT * CC_RC_WIDTH;
    for (uint32 stripe = 0; stripe < CC_RC_WIDTH; stripe++) {
       __atomic_store_n(
-         &data->cc.refcount[stripe * data->cc.rc_stride + rc_number],
+         &data->cc.clock
+             .refcount[stripe * data->cc.clock.rc_stride + rc_number],
          MAX_READ_REFCOUNT - (stripe == page.read_ref_stripe),
          __ATOMIC_SEQ_CST);
    }
@@ -1571,7 +1581,8 @@ CTEST2(writeback_set, test_read_ref_total_exceeds_uint32)
    ASSERT_EQUAL_U(expected - 1, cache_get_read_ref(cc, &page));
    for (uint32 stripe = 0; stripe < CC_RC_WIDTH; stripe++) {
       __atomic_store_n(
-         &data->cc.refcount[stripe * data->cc.rc_stride + rc_number],
+         &data->cc.clock
+             .refcount[stripe * data->cc.clock.rc_stride + rc_number],
          stripe == page.read_ref_stripe,
          __ATOMIC_SEQ_CST);
    }

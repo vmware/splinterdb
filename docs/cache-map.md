@@ -48,8 +48,8 @@ the window, or to a linked list. This is where the pages end up when a cache of
 | Data | At home | In the second slot | In a list |
 |---|---:|---:|---:|
 | 4 GiB | 100% | 0 | 0 |
-| 16 GiB | 94.6% | 5.1% | 0.3% |
-| 256 GiB | 94.1% | 5.2% | 0.6% |
+| 16 GiB | 95.2% | 4.3% | 0.4% |
+| 256 GiB | 93.8% | 5.8% | 0.5% |
 | 256 GiB, only one page of each extent in the cache | 96.8% | 3.0% | 0.3% |
 
 In a real database of 1 million keys, after 86 million overwrites, queries found
@@ -104,34 +104,12 @@ not take more memory than the cache. So a cache of 64 MiB can serve a disk of
 
 ## More than one disk
 
-The cache has one disk, with one allocator and one I/O handle. But its map can
-hold the pages of several, because a key can be any 64-bit number which is a
-multiple of the page size. A cache of several disks could give each disk a
-number when it is mounted. Then the key of a page is the number of its disk in
-the upper bits, plus the address of the page. If the number has 16 bits, a disk
-can have 256 TiB.
-
-Only the cache would know these numbers. Pointers on a disk would still be
-addresses on the same disk. This needs some care.
-
-- Callers store some of the addresses which they get from `page_handle_addr()`
-  on the disk. So it must return the address, and not the key.
-- The cache must check that an address fits into the lower bits of a key.
-  Otherwise, a corrupt pointer on one disk could lead to a page of another. With
-  one disk, this check is not necessary. A bad address is never in the map, and
-  then the allocator rejects it.
-
-All disks probably fill up from the start, and then their pages have the same
-homes. To avoid that, add an offset to the key which depends on the disk. This
-is where the pages of 16 disks end up in a cache of 512 MiB. Here, the offset is
-the number of the disk times 0.618 windows.
-
-| Data | Offset | At home | In the second slot | In a list |
-|---|---|---:|---:|---:|
-| 1 GiB on each disk | no | 79.0% | 19.3% | 1.7% |
-| 1 GiB on each disk | yes | 95.5% | 4.2% | 0.3% |
-| 32 MiB on each disk, all in the cache | no | 6.2% | 93.8% | 0 |
-| 32 MiB on each disk, all in the cache | yes | 100% | 0 | 0 |
+A cache can serve [several disks](cache-disks.md). So the code does not look up
+an address but a key, which consists of the id of the disk and the address on
+it. The id also moves the homes of the pages, because most disks fill up from
+the start, and so their pages have the same addresses. All of the above is about
+the pages of one disk. For them, the id makes no difference, because it moves
+all of their homes in the same way.
 
 ## Measurements
 

@@ -22,7 +22,7 @@
 #include "platform_threads.h"
 #include "platform_units.h"
 #include "rc_allocator.h"
-#include "clockcache.h"
+#include "one_disk_cache.h"
 #include "btree_private.h"
 #include "btree_test_common.h"
 
@@ -124,10 +124,10 @@ CTEST_DATA(btree_stress)
    platform_heap_id hid;
 
    // Stuff needed to setup and exercise multiple threads.
-   io_handle   *io;
-   task_system  ts;
-   rc_allocator al;
-   clockcache   cc;
+   io_handle     *io;
+   task_system    ts;
+   rc_allocator   al;
+   one_disk_cache cc;
 };
 
 // Setup function for suite, called before every test in suite
@@ -145,8 +145,8 @@ CTEST_SETUP(btree_stress)
        || !init_io_config_from_master_config(&data->io_cfg, &data->master_cfg)
        || !init_rc_allocator_config_from_master_config(
           &data->allocator_cfg, &data->master_cfg, &data->io_cfg)
-       || !init_clockcache_config_from_master_config(
-          &data->cache_cfg, &data->master_cfg, &data->io_cfg)
+       || !init_clockcache_config_from_master_config(&data->cache_cfg,
+                                                     &data->master_cfg)
        || !init_btree_config_from_master_config(&data->dbtree_cfg,
                                                 &data->master_cfg,
                                                 &data->cache_cfg.super,
@@ -179,13 +179,13 @@ CTEST_SETUP(btree_stress)
                                      data->io,
                                      data->hid,
                                      platform_get_module_id()))
-       || !SUCCESS(clockcache_init(&data->cc,
-                                   &data->cache_cfg,
-                                   data->io,
-                                   (allocator *)&data->al,
-                                   "test",
-                                   data->hid,
-                                   platform_get_module_id())))
+       || !SUCCESS(one_disk_cache_init(&data->cc,
+                                       &data->cache_cfg,
+                                       data->io,
+                                       (allocator *)&data->al,
+                                       "test",
+                                       data->hid,
+                                       platform_get_module_id())))
    {
       ASSERT_TRUE(FALSE,
                   "Failed to create io or init task system or rc_allocator or "
@@ -196,7 +196,7 @@ CTEST_SETUP(btree_stress)
 // Optional teardown function for suite, called after every test in suite
 CTEST_TEARDOWN(btree_stress)
 {
-   clockcache_deinit(&data->cc);
+   one_disk_cache_deinit(&data->cc);
    rc_allocator_deinit(&data->al);
    task_system_deinit(&data->ts);
    io_handle_destroy(data->io);
@@ -385,7 +385,7 @@ CTEST2(btree_stress, insert_callback_failure_after_root_growth)
                                              &height)));
    ASSERT_EQUAL_U(0, height);
 
-   uint64  pins_before       = count_pins(&data->cc);
+   uint64  pins_before       = count_pins(&data->cc.clock);
    uint8   large_value[1400] = {2};
    message replacement =
       message_create_internal(MESSAGE_TYPE_INSERT,
@@ -415,7 +415,7 @@ CTEST2(btree_stress, insert_callback_failure_after_root_growth)
    ASSERT_EQUAL_U(1, callback_ctxt.calls);
    // Root growth keeps one new left child. The unpublished right child
    // from the rejected leaf split must have released its pin.
-   ASSERT_EQUAL_U(pins_before + 1, count_pins(&data->cc));
+   ASSERT_EQUAL_U(pins_before + 1, count_pins(&data->cc.clock));
 
    // Force the other failure after allocation, while retaining the old
    // blob. Verify we reached a split and abandoned it before the callback.
@@ -427,12 +427,12 @@ CTEST2(btree_stress, insert_callback_failure_after_root_growth)
    btree_insert_results_init(&results, &lookup);
    btree_insert_results_set_callback(
       &results, failing_insert_callback, &callback_ctxt);
-   allocator           *al       = cache_get_allocator(&data->cc.super);
+   allocator           *al       = cache_get_allocator(&data->cc.disk.super);
    const allocator_ops *original = al->ops;
    allocator_ops        ops      = *original;
    ops.inc_ref                   = reject_blob_retain;
    al->ops                       = &ops;
-   rc                            = btree_insert(&data->cc.super,
+   rc                            = btree_insert(&data->cc.disk.super,
                      &data->dbtree_cfg,
                      data->hid,
                      data->test_scratch,
@@ -446,7 +446,7 @@ CTEST2(btree_stress, insert_callback_failure_after_root_growth)
    ASSERT_TRUE(STATUS_IS_EQ(rc, STATUS_NO_MEMORY));
    ASSERT_NOT_EQUAL(next_leaf, mini_next_addr(&mini, NUM_BLOB_BATCHES));
    ASSERT_EQUAL_U(1, callback_ctxt.calls);
-   ASSERT_EQUAL_U(pins_before + 1, count_pins(&data->cc));
+   ASSERT_EQUAL_U(pins_before + 1, count_pins(&data->cc.clock));
    ASSERT_FALSE(lookup_result_found(&lookup));
 
    ASSERT_TRUE(SUCCESS(btree_get_root_height((cache *)&data->cc,
@@ -499,7 +499,7 @@ retry_leaf_claim(cache *cc, page_handle *page)
 
 CTEST2(btree_stress, insert_retries_sibling_claim_before_allocating)
 {
-   cache         *cc  = &data->cc.super;
+   cache         *cc  = &data->cc.disk.super;
    btree_config  *cfg = &data->dbtree_cfg;
    mini_allocator mini;
    uint64 root_addr = test_btree_create(cc, cfg, &mini, PAGE_TYPE_MEMTABLE);
@@ -578,7 +578,7 @@ full_last_leaf(cache *cc, btree_config *cfg, uint64 root_addr)
 
 CTEST2(btree_stress, insert_releases_parent_after_leaf_claim_retries)
 {
-   cache         *cc  = &data->cc.super;
+   cache         *cc  = &data->cc.disk.super;
    btree_config  *cfg = &data->dbtree_cfg;
    mini_allocator mini;
    uint64 root_addr = test_btree_create(cc, cfg, &mini, PAGE_TYPE_MEMTABLE);
@@ -1352,6 +1352,7 @@ pack_tests(cache           *cc,
 
    uint64 packed_root_addr = req.root_addr;
    btree_pack_req_deinit(&req, hid);
+   btree_iterator_deinit(&dbiter);
 
    return packed_root_addr;
 }

@@ -4,7 +4,7 @@
 /*
  * clockcache_map_test.c --
  *
- *     Tests the map from disk addresses to cache entries, without a cache.
+ *     Tests the map from keys to cache entries, without a cache.
  */
 
 #include "clockcache_map.h"
@@ -15,7 +15,6 @@
 #include "unit_tests.h"
 #include "poison.h"
 
-#define PAGE_SIZE    4096ULL
 #define EXTENT_PAGES 32
 #define NUM_ENTRIES  64
 #define NUM_PAGES    128
@@ -26,15 +25,23 @@ CTEST_DATA(clockcache_map)
    clockcache_entry entry[NUM_ENTRIES];
    clockcache_map   map;
    // Pages which compete for few slots
-   uint64 addr[NUM_PAGES];
+   uint64 key[NUM_PAGES];
 };
+
+/* The key of a page, if each page has one key */
+static uint64
+page_key(uint32 disk_no, uint64 page_no)
+{
+   return ((uint64)clockcache_map_disk_id(disk_no) << CC_DISK_ID_SHIFT)
+          | page_no;
+}
 
 static void
 init_entries(clockcache_entry *entry, uint32 num_entries)
 {
    memset(entry, 0, num_entries * sizeof(*entry));
    for (uint32 i = 0; i < num_entries; i++) {
-      clockcache_entry_set_addr(&entry[i], CC_UNMAPPED_ADDR);
+      clockcache_entry_set_key(&entry[i], CC_UNMAPPED_KEY);
    }
 }
 
@@ -44,8 +51,8 @@ CTEST_SETUP(clockcache_map)
    ASSERT_TRUE(SUCCESS(platform_heap_create(
       platform_get_module_id(), 16 * MiB, FALSE, &data->hid)));
    init_entries(data->entry, NUM_ENTRIES);
-   ASSERT_TRUE(SUCCESS(
-      clockcache_map_init(&data->map, data->entry, NUM_ENTRIES, PAGE_SIZE)));
+   ASSERT_TRUE(
+      SUCCESS(clockcache_map_init(&data->map, data->entry, NUM_ENTRIES, 1)));
 
    /*
     * A page's two slots are a multiple of 32 slots apart. So the pages whose
@@ -53,8 +60,9 @@ CTEST_SETUP(clockcache_map)
     */
    uint64 num_pages = 0;
    for (uint64 page_no = 0; num_pages < NUM_PAGES; page_no++) {
-      if (clockcache_map_home(&data->map, page_no * PAGE_SIZE) % 128 == 3) {
-         data->addr[num_pages++] = page_no * PAGE_SIZE;
+      uint64 key = page_key(1, page_no);
+      if (clockcache_map_home(&data->map, key) % 128 == 3) {
+         data->key[num_pages++] = key;
       }
    }
    // So when all entries are used, most of them are in a few long lists.
@@ -87,15 +95,49 @@ CTEST2(clockcache_map, test_homes_in_a_window)
    for (uint64 window = 0; window < 100; window += 33) {
       memset(used, 0, num_slots * sizeof(*used));
       for (uint64 i = 0; i < num_slots; i++) {
-         uint64 page_no = window * num_slots + i;
-         uint64 home    = clockcache_map_home(&data->map, page_no * PAGE_SIZE);
-         uint64 first   = page_no / EXTENT_PAGES * EXTENT_PAGES;
+         uint64 key   = page_key(1, window * num_slots + i);
+         uint64 home  = clockcache_map_home(&data->map, key);
+         uint64 first = key / EXTENT_PAGES * EXTENT_PAGES;
          ASSERT_TRUE(home < num_slots);
          ASSERT_FALSE(used[home]);
          used[home] = TRUE;
-         ASSERT_EQUAL(clockcache_map_home(&data->map, first * PAGE_SIZE)
-                         / EXTENT_PAGES,
+         ASSERT_EQUAL(clockcache_map_home(&data->map, first) / EXTENT_PAGES,
                       home / EXTENT_PAGES);
+      }
+   }
+   platform_free(data->hid, used);
+}
+
+/* No page has the id of a key which is not in the map. */
+CTEST2(clockcache_map, test_disk_ids_are_unique)
+{
+   static bool32 used[CC_NUM_DISK_IDS];
+   memset(used, 0, sizeof(used));
+   used[CC_NO_DISK_ID]                       = TRUE;
+   used[CC_UNMAPPED_KEY >> CC_DISK_ID_SHIFT] = TRUE;
+   for (uint32 disk_no = 1; disk_no <= CC_MAX_DISKS; disk_no++) {
+      uint32 id = clockcache_map_disk_id(disk_no);
+      ASSERT_TRUE(id < CC_NUM_DISK_IDS);
+      ASSERT_FALSE(used[id]);
+      used[id] = TRUE;
+   }
+}
+
+/* The first pages of up to 16 disks have unique homes. */
+CTEST2(clockcache_map, test_homes_on_several_disks)
+{
+   uint64  num_slots = data->map.num_slots;
+   bool32 *used      = TYPED_ARRAY_MALLOC(data->hid, used, num_slots);
+   ASSERT_NOT_NULL(used);
+   for (uint32 num_disks = 1; num_disks <= 16; num_disks *= 2) {
+      memset(used, 0, num_slots * sizeof(*used));
+      for (uint32 disk_no = 1; disk_no <= num_disks; disk_no++) {
+         for (uint64 i = 0; i < num_slots / num_disks; i++) {
+            uint64 home = clockcache_map_home(&data->map, page_key(disk_no, i));
+            ASSERT_TRUE(home < num_slots);
+            ASSERT_FALSE(used[home]);
+            used[home] = TRUE;
+         }
       }
    }
    platform_free(data->hid, used);
@@ -117,16 +159,16 @@ CTEST2(clockcache_map, test_random_operations)
 
    for (uint64 step = 0; step < 20000; step++) {
       uint64 page = random_next_uint64(&rng) % NUM_PAGES;
-      uint64 addr = data->addr[page];
+      uint64 key  = data->key[page];
       if (entry_of[page] != CC_UNMAPPED_ENTRY && step % 2 == 0) {
-         clockcache_map_remove(&data->map, addr, entry_of[page]);
+         clockcache_map_remove(&data->map, key, entry_of[page]);
          free_entry[num_free++] = entry_of[page];
          entry_of[page]         = CC_UNMAPPED_ENTRY;
       } else if (num_free > 0) {
          uint32 entry_number = free_entry[num_free - 1];
          bool32 absent       = entry_of[page] == CC_UNMAPPED_ENTRY;
          ASSERT_EQUAL(absent,
-                      clockcache_map_insert(&data->map, addr, entry_number));
+                      clockcache_map_insert(&data->map, key, entry_number));
          if (absent) {
             entry_of[page] = entry_number;
             num_free--;
@@ -136,7 +178,7 @@ CTEST2(clockcache_map, test_random_operations)
       max_overflow    = MAX(max_overflow, NUM_ENTRIES - num_free - in_table);
       for (uint64 i = 0; i < NUM_PAGES; i++) {
          ASSERT_EQUAL(entry_of[i],
-                      clockcache_map_lookup(&data->map, data->addr[i]));
+                      clockcache_map_lookup(&data->map, data->key[i]));
       }
       ASSERT_EQUAL(num_free == NUM_ENTRIES,
                    clockcache_map_is_empty(&data->map));
@@ -145,33 +187,39 @@ CTEST2(clockcache_map, test_random_operations)
 
    for (uint64 i = 0; i < NUM_PAGES; i++) {
       if (entry_of[i] != CC_UNMAPPED_ENTRY) {
-         clockcache_map_remove(&data->map, data->addr[i], entry_of[i]);
+         clockcache_map_remove(&data->map, data->key[i], entry_of[i]);
       }
    }
    ASSERT_TRUE(clockcache_map_is_empty(&data->map));
 }
 
-/* Fill maps of several sizes with an extent, and with pages far away. */
+/*
+ * Fill maps of several sizes with an extent, and with pages far away. Do it for
+ * pages with one key and with two.
+ */
 CTEST2(clockcache_map, test_sizes)
 {
    uint32 sizes[] = {1, 2, 3, 31, 33, 42, 43, 63, NUM_ENTRIES};
-   for (uint64 i = 0; i < ARRAY_SIZE(sizes); i++) {
-      uint32         size = sizes[i];
+   for (uint64 i = 0; i < 2 * ARRAY_SIZE(sizes); i++) {
+      uint32         size          = sizes[i / 2];
+      uint64         keys_per_page = 1 + i % 2;
+      uint64         num_keys      = size * keys_per_page;
       clockcache_map map;
       ASSERT_TRUE(
-         SUCCESS(clockcache_map_init(&map, data->entry, size, PAGE_SIZE)));
-      // 6 to 12 slots of 5 bytes for each entry, but at least 32 slots
-      ASSERT_TRUE(clockcache_map_num_bytes(size) >= 30 * size);
-      ASSERT_TRUE(clockcache_map_num_bytes(size) <= MAX(60 * size, 160));
-      for (uint64 step = 1; step <= 1ULL << 40; step <<= 10) {
+         SUCCESS(clockcache_map_init(&map, data->entry, size, keys_per_page)));
+      // 6 to 12 slots of 5 bytes for each key, but at least 32 slots
+      uint64 num_bytes = clockcache_map_num_bytes(size, keys_per_page);
+      ASSERT_TRUE(num_bytes >= 30 * num_keys);
+      ASSERT_TRUE(num_bytes <= MAX(60 * num_keys, 160));
+      for (uint64 step = keys_per_page; step <= 1ULL << 40; step <<= 10) {
          for (uint32 j = 0; j < size; j++) {
-            ASSERT_TRUE(clockcache_map_insert(&map, j * step * PAGE_SIZE, j));
+            ASSERT_TRUE(clockcache_map_insert(&map, page_key(3, j * step), j));
          }
          for (uint32 j = 0; j < size; j++) {
-            ASSERT_EQUAL(j, clockcache_map_lookup(&map, j * step * PAGE_SIZE));
+            ASSERT_EQUAL(j, clockcache_map_lookup(&map, page_key(3, j * step)));
          }
          for (uint32 j = 0; j < size; j++) {
-            clockcache_map_remove(&map, j * step * PAGE_SIZE, j);
+            clockcache_map_remove(&map, page_key(3, j * step), j);
          }
          ASSERT_TRUE(clockcache_map_is_empty(&map));
       }
@@ -193,17 +241,16 @@ count_pages_in_lists(clockcache_map *map,
    for (uint32 num_mapped = 0; num_mapped < map->num_entries;) {
       uint64 disk   = random_next_uint64(&rng) % num_disks;
       uint64 extent = random_next_uint64(&rng) % extents_per_disk;
-      uint64 addr   = (disk << 48) + extent * EXTENT_PAGES * PAGE_SIZE;
-      if (clockcache_map_lookup(map, addr) == CC_UNMAPPED_ENTRY) {
+      uint64 key    = page_key(1 + disk, extent * EXTENT_PAGES);
+      if (clockcache_map_lookup(map, key) == CC_UNMAPPED_ENTRY) {
          for (uint64 i = 0; i < EXTENT_PAGES; i++) {
-            ASSERT_TRUE(
-               clockcache_map_insert(map, addr + i * PAGE_SIZE, num_mapped++));
+            ASSERT_TRUE(clockcache_map_insert(map, key + i, num_mapped++));
          }
       }
    }
    uint64 count = map->num_entries - count_pages_in_table(map);
    for (uint32 i = 0; i < map->num_entries; i++) {
-      clockcache_map_remove(map, clockcache_entry_addr(&map->entry[i]), i);
+      clockcache_map_remove(map, clockcache_entry_key(&map->entry[i]), i);
    }
    return count;
 }
@@ -217,8 +264,7 @@ CTEST2(clockcache_map, test_few_pages_in_lists)
    ASSERT_NOT_NULL(entry);
    init_entries(entry, num_entries);
    clockcache_map map;
-   ASSERT_TRUE(
-      SUCCESS(clockcache_map_init(&map, entry, num_entries, PAGE_SIZE)));
+   ASSERT_TRUE(SUCCESS(clockcache_map_init(&map, entry, num_entries, 1)));
 
    // One disk with more data than fits into the cache
    ASSERT_EQUAL(0, count_pages_in_lists(&map, 1, num_extents * 8));
@@ -226,11 +272,13 @@ CTEST2(clockcache_map, test_few_pages_in_lists)
                < num_entries / 50);
    ASSERT_TRUE(count_pages_in_lists(&map, 1, num_extents * 1000)
                < num_entries / 50);
-   // All data of several disks is in the cache, and has the same few homes.
-   for (uint64 num_disks = 2; num_disks <= 16; num_disks *= 2) {
-      uint64 num_in_lists =
-         count_pages_in_lists(&map, num_disks, num_extents / num_disks);
-      ASSERT_TRUE(num_in_lists < num_entries / 10);
+   for (uint64 num_disks = 2; num_disks <= 16; num_disks++) {
+      // Together, the disks have 4 times as much data as fits into the cache.
+      ASSERT_EQUAL(
+         0, count_pages_in_lists(&map, num_disks, num_extents * 4 / num_disks));
+      // Each of them has 8 times as much.
+      ASSERT_TRUE(count_pages_in_lists(&map, num_disks, num_extents * 8)
+                  < num_entries / 50);
    }
    ASSERT_TRUE(clockcache_map_is_empty(&map));
    clockcache_map_deinit(&map);
@@ -238,26 +286,26 @@ CTEST2(clockcache_map, test_few_pages_in_lists)
 }
 
 /* On large disks, a page's home and tag do not identify it. */
-CTEST2(clockcache_map, test_large_and_invalid_addresses)
+CTEST2(clockcache_map, test_large_and_invalid_keys)
 {
-   clockcache_map *map  = &data->map;
-   uint64          addr = data->addr[5];
-   uint64          far  = addr + (1ULL << 32) * PAGE_SIZE;
-   ASSERT_EQUAL(clockcache_map_home(map, addr), clockcache_map_home(map, far));
-   ASSERT_EQUAL(clockcache_map_tag(map, addr), clockcache_map_tag(map, far));
+   clockcache_map *map = &data->map;
+   uint64          key = data->key[5];
+   uint64          far = key + (1ULL << 32);
+   ASSERT_EQUAL(clockcache_map_home(map, key), clockcache_map_home(map, far));
+   ASSERT_EQUAL(clockcache_map_tag(map, key), clockcache_map_tag(map, far));
 
-   ASSERT_TRUE(clockcache_map_insert(map, addr, 7));
+   ASSERT_TRUE(clockcache_map_insert(map, key, 7));
    ASSERT_EQUAL(CC_UNMAPPED_ENTRY, clockcache_map_lookup(map, far));
    ASSERT_TRUE(clockcache_map_insert(map, far, 8));
-   ASSERT_FALSE(clockcache_map_insert(map, addr, 9));
+   ASSERT_FALSE(clockcache_map_insert(map, key, 9));
    ASSERT_FALSE(clockcache_map_insert(map, far, 9));
-   ASSERT_EQUAL(7, clockcache_map_lookup(map, addr));
+   ASSERT_EQUAL(7, clockcache_map_lookup(map, key));
    ASSERT_EQUAL(8, clockcache_map_lookup(map, far));
-   clockcache_map_remove(map, addr, 7);
-   ASSERT_EQUAL(CC_UNMAPPED_ENTRY, clockcache_map_lookup(map, addr));
+   clockcache_map_remove(map, key, 7);
+   ASSERT_EQUAL(CC_UNMAPPED_ENTRY, clockcache_map_lookup(map, key));
    ASSERT_EQUAL(8, clockcache_map_lookup(map, far));
 
-   uint64 invalid[] = {far + 1, far + PAGE_SIZE - 1, UINT64_MAX, 1};
+   uint64 invalid[] = {far + 1, far ^ (1ULL << 63), 0, 1, CC_UNMAPPED_KEY};
    for (uint64 i = 0; i < ARRAY_SIZE(invalid); i++) {
       ASSERT_EQUAL(CC_UNMAPPED_ENTRY, clockcache_map_lookup(map, invalid[i]));
    }
@@ -277,7 +325,7 @@ CTEST2(clockcache_map, test_large_and_invalid_addresses)
 typedef struct {
    platform_thread thread;
    clockcache_map *map;
-   const uint64   *addr;
+   const uint64   *key;
    uint32         *owner; // of each page: thread index + 1, or 0
    uint32          index;
    uint64          num_mapped;
@@ -290,11 +338,11 @@ typedef struct {
 static void
 map_test_unmap(map_test_thread *t, uint64 page, uint32 entry_number)
 {
-   uint64 addr = t->addr[page];
-   t->num_lost += clockcache_map_lookup(t->map, addr) != entry_number;
+   uint64 key = t->key[page];
+   t->num_lost += clockcache_map_lookup(t->map, key) != entry_number;
    uint32 owner = __atomic_exchange_n(&t->owner[page], 0, __ATOMIC_RELAXED);
    t->num_shared += owner != t->index + 1;
-   clockcache_map_remove(t->map, addr, entry_number);
+   clockcache_map_remove(t->map, key, entry_number);
 }
 
 static void
@@ -314,8 +362,7 @@ map_test_run(void *arg)
       if (own_page[own] != UINT64_MAX) {
          map_test_unmap(t, own_page[own], own_first + own);
          own_page[own] = UINT64_MAX;
-      } else if (clockcache_map_insert(t->map, t->addr[page], own_first + own))
-      {
+      } else if (clockcache_map_insert(t->map, t->key[page], own_first + own)) {
          uint32 owner = __atomic_exchange_n(
             &t->owner[page], t->index + 1, __ATOMIC_RELAXED);
          t->num_shared += owner != 0;
@@ -326,7 +373,7 @@ map_test_run(void *arg)
       }
       for (page = step % 4; page < NUM_FIXED_PAGES; page += 4) {
          t->num_lost_fixed +=
-            clockcache_map_lookup(t->map, t->addr[page]) != page;
+            clockcache_map_lookup(t->map, t->key[page]) != page;
       }
    }
    for (uint32 own = 0; own < OWN_ENTRIES; own++) {
@@ -343,19 +390,19 @@ CTEST2(clockcache_map, test_concurrent_operations)
    // Map the fixed pages last, so that they are in the lists.
    for (uint32 i = 0; i < NUM_ENTRIES - NUM_FIXED_PAGES; i++) {
       ASSERT_TRUE(clockcache_map_insert(
-         &data->map, data->addr[NUM_FIXED_PAGES + i], NUM_FIXED_PAGES + i));
+         &data->map, data->key[NUM_FIXED_PAGES + i], NUM_FIXED_PAGES + i));
    }
    for (uint32 i = 0; i < NUM_FIXED_PAGES; i++) {
-      ASSERT_TRUE(clockcache_map_insert(&data->map, data->addr[i], i));
+      ASSERT_TRUE(clockcache_map_insert(&data->map, data->key[i], i));
    }
    for (uint32 i = 0; i < NUM_ENTRIES - NUM_FIXED_PAGES; i++) {
       clockcache_map_remove(
-         &data->map, data->addr[NUM_FIXED_PAGES + i], NUM_FIXED_PAGES + i);
+         &data->map, data->key[NUM_FIXED_PAGES + i], NUM_FIXED_PAGES + i);
    }
 
    for (uint32 i = 0; i < NUM_THREADS; i++) {
       threads[i] = (map_test_thread){
-         .map = &data->map, .addr = data->addr, .owner = owner, .index = i};
+         .map = &data->map, .key = data->key, .owner = owner, .index = i};
       ASSERT_TRUE(SUCCESS(platform_thread_create(
          &threads[i].thread, FALSE, map_test_run, &threads[i], data->hid)));
    }
@@ -369,7 +416,7 @@ CTEST2(clockcache_map, test_concurrent_operations)
       ASSERT_TRUE(threads[i].num_mapped > 0 && threads[i].num_refused > 0);
    }
    for (uint32 i = 0; i < NUM_FIXED_PAGES; i++) {
-      clockcache_map_remove(&data->map, data->addr[i], i);
+      clockcache_map_remove(&data->map, data->key[i], i);
    }
    ASSERT_TRUE(clockcache_map_is_empty(&data->map));
 }
@@ -386,7 +433,7 @@ CTEST2(clockcache_map, test_concurrent_operations)
 typedef struct {
    platform_thread thread;
    clockcache_map *map;
-   uint64          addr;
+   uint64          key;
    uint32          entry_number;
    uint64          num_wrong;
 } map_test_reader;
@@ -396,7 +443,7 @@ map_test_read(void *arg)
 {
    map_test_reader *t = arg;
    for (uint64 i = 0; i < NUM_READS; i++) {
-      uint32 found = clockcache_map_lookup(t->map, t->addr);
+      uint32 found = clockcache_map_lookup(t->map, t->key);
       t->num_wrong += found != t->entry_number;
    }
 }
@@ -406,23 +453,23 @@ CTEST2(clockcache_map, test_lookup_passes_reused_entry)
    clockcache_map *map       = &data->map;
    uint32          fixed     = NUM_ENTRIES - 2;
    uint32          reused    = NUM_ENTRIES - 1;
-   uint64          addr      = data->addr[fixed];
-   uint64          in_front  = UINT64_MAX; // goes into the list of addr
+   uint64          key       = data->key[fixed];
+   uint64          in_front  = UINT64_MAX; // goes into the list of key
    uint64          elsewhere = UINT64_MAX; // goes into another list
    for (uint32 i = 0; i <= fixed; i++) {
-      ASSERT_TRUE(clockcache_map_insert(map, data->addr[i], i));
+      ASSERT_TRUE(clockcache_map_insert(map, data->key[i], i));
    }
    uint64 in_table = count_pages_in_table(map);
    for (uint64 i = NUM_ENTRIES; i < NUM_PAGES; i++) {
-      ASSERT_TRUE(clockcache_map_insert(map, data->addr[i], reused));
+      ASSERT_TRUE(clockcache_map_insert(map, data->key[i], reused));
       if (count_pages_in_table(map) == in_table) {
          if (map->entry[reused].map_next == fixed) {
-            in_front = data->addr[i];
+            in_front = data->key[i];
          } else {
-            elsewhere = data->addr[i];
+            elsewhere = data->key[i];
          }
       }
-      clockcache_map_remove(map, data->addr[i], reused);
+      clockcache_map_remove(map, data->key[i], reused);
    }
    ASSERT_NOT_EQUAL_U(UINT64_MAX, in_front);
    ASSERT_NOT_EQUAL_U(UINT64_MAX, elsewhere);
@@ -430,7 +477,7 @@ CTEST2(clockcache_map, test_lookup_passes_reused_entry)
    map_test_reader readers[NUM_THREADS - 1];
    for (uint32 i = 0; i < ARRAY_SIZE(readers); i++) {
       readers[i] =
-         (map_test_reader){.map = map, .addr = addr, .entry_number = fixed};
+         (map_test_reader){.map = map, .key = key, .entry_number = fixed};
       ASSERT_TRUE(SUCCESS(platform_thread_create(
          &readers[i].thread, FALSE, map_test_read, &readers[i], data->hid)));
    }
@@ -438,7 +485,7 @@ CTEST2(clockcache_map, test_lookup_passes_reused_entry)
    for (uint64 i = 0; i < NUM_READS / 4; i++) {
       num_wrong += !clockcache_map_insert(map, in_front, reused);
       clockcache_map_remove(map, in_front, reused);
-      num_wrong += clockcache_map_insert(map, addr, reused);
+      num_wrong += clockcache_map_insert(map, key, reused);
       num_wrong += !clockcache_map_insert(map, in_front, reused);
       clockcache_map_remove(map, in_front, reused);
       num_wrong += !clockcache_map_insert(map, elsewhere, reused);
@@ -450,7 +497,7 @@ CTEST2(clockcache_map, test_lookup_passes_reused_entry)
    }
    ASSERT_EQUAL(0, num_wrong);
    for (uint32 i = 0; i <= fixed; i++) {
-      clockcache_map_remove(map, data->addr[i], i);
+      clockcache_map_remove(map, data->key[i], i);
    }
    ASSERT_TRUE(clockcache_map_is_empty(map));
 }

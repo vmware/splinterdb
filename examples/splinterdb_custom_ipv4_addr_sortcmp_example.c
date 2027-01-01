@@ -95,8 +95,7 @@ static void
 configure_splinter_instance(splinterdb_config *splinterdb_cfg,
                             data_config       *splinter_data_cfg,
                             const char        *filename,
-                            uint64             dev_size,
-                            uint64             cache_size);
+                            uint64             dev_size);
 
 int
 custom_key_compare(const data_config *cfg, user_key key1, user_key key2);
@@ -143,17 +142,28 @@ main()
    // IP address order differs from bytewise lexical order.
    splinter_data_cfg.key_compare_is_lexical = FALSE;
 
+   // The memory that databases live in, which includes their cache
+   splinterdb_env_config env_cfg;
+   memset(&env_cfg, 0, sizeof(env_cfg));
+   env_cfg.cache_size = (CACHE_SIZE_MB * 1024 * 1024);
+
+   splinterdb_env env;
+   int            rc = splinterdb_env_init(&env, &env_cfg);
+   if (rc) {
+      printf("Error initializing the SplinterDB environment (rc=%d).\n", rc);
+      return rc;
+   }
+
    // Basic configuration of a SplinterDB instance
    splinterdb_config splinterdb_cfg;
    configure_splinter_instance(&splinterdb_cfg,
                                &splinter_data_cfg,
                                DB_FILE_NAME,
-                               (DB_FILE_SIZE_MB * 1024 * 1024),
-                               (CACHE_SIZE_MB * 1024 * 1024));
+                               (DB_FILE_SIZE_MB * 1024 * 1024));
 
    splinterdb *spl_handle = NULL; // To a running SplinterDB instance
 
-   int rc = splinterdb_create(&splinterdb_cfg, &spl_handle);
+   rc = splinterdb_create(&env, &splinterdb_cfg, &spl_handle);
    if (rc) {
       printf("SplinterDB creation failed. (rc=%d)\n", rc);
       return rc;
@@ -181,6 +191,12 @@ main()
              rc);
       return rc;
    }
+
+   rc = splinterdb_env_deinit(&env);
+   if (rc) {
+      printf("Error releasing the SplinterDB environment (rc=%d).\n", rc);
+      return rc;
+   }
    printf("Shutdown SplinterDB instance, dbname '%s'.\n\n", DB_FILE_NAME);
 
    return rc;
@@ -198,14 +214,12 @@ static void
 configure_splinter_instance(splinterdb_config *splinterdb_cfg,
                             data_config       *splinter_data_cfg,
                             const char        *filename,
-                            uint64             dev_size, // in bytes
-                            uint64             cache_size)           // in bytes
+                            uint64             dev_size) // in bytes
 {
    memset(splinterdb_cfg, 0, sizeof(*splinterdb_cfg));
-   splinterdb_cfg->filename   = filename;
-   splinterdb_cfg->disk_size  = dev_size;
-   splinterdb_cfg->cache_size = cache_size;
-   splinterdb_cfg->data_cfg   = splinter_data_cfg;
+   splinterdb_cfg->filename  = filename;
+   splinterdb_cfg->disk_size = dev_size;
+   splinterdb_cfg->data_cfg  = splinter_data_cfg;
    return;
 }
 

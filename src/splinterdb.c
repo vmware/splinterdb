@@ -23,6 +23,7 @@
 #include "lookup_result.h"
 #include "notification.h"
 #include "shard_log.h"
+#include "splinterdb_env.h"
 #include "splinterdb_tests_private.h"
 #include "task.h"
 #include "platform_typed_alloc.h"
@@ -51,13 +52,12 @@ typedef struct splinterdb_blob splinterdb_blob;
 
 typedef struct splinterdb {
    splinterdb_config  effective_cfg;
+   splinterdb_env    *env; // Each process has its own copy at this address.
    task_system        task_sys;
    io_config          io_cfg;
-   io_handle         *io_handle;
+   splinterdb_disk   *disk;
    allocator_config   allocator_cfg;
    rc_allocator       allocator_handle;
-   clockcache_config  cache_cfg;
-   clockcache         cache_handle;
    shard_log_config   log_cfg;
    task_system_config task_cfg;
    allocator_root_id  trunk_id;
@@ -68,7 +68,6 @@ typedef struct splinterdb {
    core_handle        spl;
    platform_heap_id   heap_id;
    data_config       *data_cfg;
-   bool               we_created_heap;
    batch_rwlock       stats_lock;
    splinterdb_blob   *blobs;
    platform_sharers   sharers; // unless it is in private memory
@@ -188,14 +187,9 @@ splinterdb_notification_wait(splinterdb              *kvs,
 }
 
 static void
-splinterdb_config_set_defaults(splinterdb_config *cfg)
+splinterdb_config_set_defaults(splinterdb_config           *cfg,
+                               const splinterdb_env_config *env_cfg)
 {
-   if (!cfg->page_size) {
-      cfg->page_size = IO_DEFAULT_PAGE_SIZE;
-   }
-   if (!cfg->extent_size) {
-      cfg->extent_size = IO_DEFAULT_EXTENT_SIZE;
-   }
    if (!cfg->io_flags) {
       cfg->io_flags = IO_DEFAULT_FLAGS;
    }
@@ -245,7 +239,7 @@ splinterdb_config_set_defaults(splinterdb_config *cfg)
        * much more log than the cache can hold gains little, since those pages
        * cannot stay resident anyway.
        */
-      cfg->checkpoint_log_size_bytes = cfg->cache_size;
+      cfg->checkpoint_log_size_bytes = env_cfg->cache_size;
    }
    if (!cfg->checkpoint_log_grace_bytes) {
       /*
@@ -287,13 +281,6 @@ splinterdb_validate_path_config(const splinterdb_config *cfg)
          MAX_STRING_LENGTH);
       return STATUS_BAD_PARAM;
    }
-   if (cfg->cache_logfile != NULL
-       && memchr(cfg->cache_logfile, '\0', MAX_STRING_LENGTH) == NULL)
-   {
-      platform_error_log("Cache logfile must be shorter than %u bytes.\n",
-                         MAX_STRING_LENGTH);
-      return STATUS_BAD_PARAM;
-   }
    return STATUS_OK;
 }
 
@@ -316,10 +303,13 @@ splinterdb_validate_path_config(const splinterdb_config *cfg)
 static platform_status
 splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
                        const disk_geometry     *geometry,
+                       splinterdb_env_state    *env,
                        splinterdb              *kvs // OUT
 )
 {
-   platform_status rc = STATUS_OK;
+   platform_status              rc      = STATUS_OK;
+   const splinterdb_env_config *env_cfg = splinterdb_env_state_get_config(env);
+   cache_config *cache_cfg              = splinterdb_env_get_cache_config(env);
 
    rc = splinterdb_validate_app_data_config(kvs_cfg->data_cfg);
    if (!SUCCESS(rc)) {
@@ -327,30 +317,25 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
    }
    kvs->data_cfg = kvs_cfg->data_cfg;
 
-   if (kvs_cfg->filename == NULL || kvs_cfg->cache_size == 0
+   if (kvs_cfg->filename == NULL
        || (geometry == NULL && kvs_cfg->disk_size == 0))
    {
-      platform_error_log("Expect filename and cache_size to be set; disk_size "
-                         "is required when creating.\n");
+      platform_error_log("Expect filename to be set; disk_size is required "
+                         "when creating.\n");
       return STATUS_BAD_PARAM;
    }
 
    // mutable local config block, where we can set defaults
    splinterdb_config cfg = {0};
    memcpy(&cfg, kvs_cfg, sizeof(cfg));
-   splinterdb_config_set_defaults(&cfg);
-   if (geometry != NULL) {
-      cfg.disk_size =
-         kvs_cfg->disk_size != 0 ? kvs_cfg->disk_size : geometry->disk_size;
-      cfg.page_size =
-         kvs_cfg->page_size != 0 ? kvs_cfg->page_size : geometry->page_size;
-      cfg.extent_size = kvs_cfg->extent_size != 0 ? kvs_cfg->extent_size
-                                                  : geometry->extent_size;
+   splinterdb_config_set_defaults(&cfg, env_cfg);
+   if (geometry != NULL && cfg.disk_size == 0) {
+      cfg.disk_size = geometry->disk_size;
    }
 
    io_config_init(&kvs->io_cfg,
-                  cfg.page_size,
-                  cfg.extent_size,
+                  env_cfg->page_size,
+                  env_cfg->extent_size,
                   cfg.io_flags,
                   cfg.io_perms,
                   cfg.io_async_queue_depth,
@@ -362,19 +347,7 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
       return rc;
    }
 
-   uint64 cache_pages = cfg.cache_size / cfg.page_size;
-   if (cfg.cache_size % cfg.page_size != 0 || cache_pages > UINT32_MAX
-       || cache_pages % PLATFORM_CACHELINE_SIZE != 0)
-   {
-      platform_error_log(
-         "Cache size must be an exact multiple of the page size and contain "
-         "a multiple of %u pages, with at most %u pages.\n",
-         PLATFORM_CACHELINE_SIZE,
-         UINT32_MAX);
-      return STATUS_BAD_PARAM;
-   }
-
-   uint64 max_fanout = trunk_max_fanout(cfg.page_size);
+   uint64 max_fanout = trunk_max_fanout(env_cfg->page_size);
    if (cfg.fanout < 2 || cfg.fanout > (UINT64_C(1) << 32)
        || cfg.fanout > max_fanout)
    {
@@ -399,12 +372,12 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
     */
    uint64 refcount_bytes =
       kvs->allocator_cfg.extent_capacity * RC_REFCOUNT_BITS / 8;
-   if (refcount_bytes > cfg.cache_size) {
+   if (refcount_bytes > env_cfg->cache_size) {
       platform_error_log("Device geometry needs %lu bytes of extent reference "
                          "counts, which exceeds the configured cache budget of "
                          "%lu bytes.\n",
                          refcount_bytes,
-                         cfg.cache_size);
+                         env_cfg->cache_size);
       return STATUS_LIMIT_EXCEEDED;
    }
    if (geometry != NULL) {
@@ -429,18 +402,13 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
       }
    }
 
-   clockcache_config_init(&kvs->cache_cfg,
-                          &kvs->io_cfg,
-                          cfg.cache_size,
-                          cfg.cache_logfile,
-                          cfg.use_stats);
-
    if (cfg.blob_max_descriptor_size < BLOB_MIN_MAX_DESCRIPTOR_SIZE
-       || cfg.blob_max_descriptor_size > MAX_INLINE_MESSAGE_SIZE(cfg.page_size))
+       || cfg.blob_max_descriptor_size
+             > MAX_INLINE_MESSAGE_SIZE(env_cfg->page_size))
    {
       return STATUS_BAD_PARAM;
    }
-   shard_log_config_init(&kvs->log_cfg, &kvs->cache_cfg.super, kvs->data_cfg);
+   shard_log_config_init(&kvs->log_cfg, cache_cfg, kvs->data_cfg);
    kvs->log_cfg.group_size_pages = cfg.log_group_size_pages;
    kvs->log_cfg.blob_cfg.blob_max_descriptor_size =
       cfg.blob_max_descriptor_size;
@@ -455,7 +423,7 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
    }
 
    rc = routing_config_init(&kvs->filter_cfg,
-                            &kvs->cache_cfg.super,
+                            cache_cfg,
                             kvs->data_cfg,
                             cfg.filter_hash_size,
                             cfg.filter_log_index_size,
@@ -469,7 +437,7 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
       return rc;
    }
 
-   btree_config_init(&kvs->btree_cfg, &kvs->cache_cfg.super, kvs->data_cfg);
+   btree_config_init(&kvs->btree_cfg, cache_cfg, kvs->data_cfg);
    kvs->btree_cfg.blob_cfg.blob_max_descriptor_size =
       cfg.blob_max_descriptor_size;
 
@@ -491,7 +459,7 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
                      cfg.use_stats);
 
    rc = core_config_init(&kvs->trunk_cfg,
-                         &kvs->cache_cfg.super,
+                         cache_cfg,
                          kvs->data_cfg,
                          &kvs->btree_cfg,
                          (log_config *)&kvs->log_cfg,
@@ -511,12 +479,12 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
    // Memtable pages stay pinned through rotation. Budget for all slots,
    // including the spare extents charged by each tree's mini-allocator.
    // Divide the cache budget to avoid overflowing on a large capacity.
-   const memtable_config *mt_cfg        = &kvs->trunk_cfg.mt_cfg;
-   uint64                 cache_extents = cfg.cache_size / cfg.extent_size;
+   const memtable_config *mt_cfg = &kvs->trunk_cfg.mt_cfg;
+   uint64 cache_extents          = env_cfg->cache_size / env_cfg->extent_size;
    if (cache_extents / mt_cfg->max_memtables < mt_cfg->max_extents_per_memtable)
    {
       if (mt_cfg->max_extents_per_memtable
-          > UINT64_MAX / cfg.extent_size / mt_cfg->max_memtables)
+          > UINT64_MAX / env_cfg->extent_size / mt_cfg->max_memtables)
       {
          platform_error_log("Memtable capacity %lu needs more cache than can "
                             "be configured.\n",
@@ -524,20 +492,17 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
       } else {
          platform_error_log("Cache size %lu is too small: %lu pinned "
                             "memtables need at least %lu bytes.\n",
-                            cfg.cache_size,
+                            env_cfg->cache_size,
                             mt_cfg->max_memtables,
                             mt_cfg->max_memtables
                                * mt_cfg->max_extents_per_memtable
-                               * cfg.extent_size);
+                               * env_cfg->extent_size);
       }
       return STATUS_BAD_PARAM;
    }
 
    kvs->effective_cfg          = cfg;
    kvs->effective_cfg.filename = kvs->io_cfg.filename;
-   if (cfg.cache_logfile != NULL) {
-      kvs->effective_cfg.cache_logfile = kvs->cache_cfg.logfile;
-   }
 
    return STATUS_OK;
 }
@@ -574,20 +539,18 @@ splinterdb_config_read_disk_geometry(const char    *filename,
 /*
  * Internal function for create or open
  */
-MIGHT_HELP int
-splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
+MIGHT_HELP static int
+splinterdb_create_or_open(splinterdb_env          *env,
+                          const splinterdb_config *kvs_cfg,      // IN
                           splinterdb             **kvs_out,      // OUT
                           bool                     open_existing // IN
 )
 {
-   splinterdb     *kvs = NULL;
-   platform_status status;
-
-   bool                 we_created_heap    = FALSE;
-   platform_heap_id     use_this_heap_id   = kvs_cfg->heap_id;
-   uint64               created_shmem_size = 0;
-   disk_geometry        geometry;
-   const disk_geometry *config_geometry = NULL;
+   splinterdb           *kvs = NULL;
+   splinterdb_env_state *env_state;
+   platform_status       status;
+   disk_geometry         geometry;
+   const disk_geometry  *config_geometry = NULL;
 
    status = platform_ensure_thread_registered();
    if (!SUCCESS(status)) {
@@ -599,36 +562,11 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       return platform_status_to_int(status);
    }
 
-   // A forked child could not use a database in private memory.
-   const bool32 is_private =
-      !kvs_cfg->use_shmem && kvs_cfg->heap_id == PROCESS_PRIVATE_HEAP_ID;
-   if (is_private) {
-      platform_forbid_fork();
+   status = splinterdb_env_add_database(env, &env_state);
+   if (!SUCCESS(status)) {
+      return platform_status_to_int(status);
    }
-
-   // Allocate a shared segment if so requested. For now, we hard-code
-   // the required size big enough to run most tests. Eventually this
-   // has to be calculated here based on other run-time params.
-   // (Some tests externally create the platform_heap, so we should
-   // only create one if it does not already exist.)
-   if (kvs_cfg->use_shmem && (use_this_heap_id == NULL)) {
-      size_t shmem_size =
-         (kvs_cfg->shmem_size ? kvs_cfg->shmem_size : 512 * MiB);
-      created_shmem_size = shmem_size;
-      status             = platform_heap_create(
-         platform_get_module_id(), shmem_size, TRUE, &use_this_heap_id);
-      if (!SUCCESS(status)) {
-         platform_error_log(
-            "Shared memory creation failed. "
-            "Failed to %s SplinterDB device '%s' with specified "
-            "configuration: %s\n",
-            (open_existing ? "open existing" : "initialize"),
-            kvs_cfg->filename,
-            platform_status_to_string(status));
-         goto deinit_kvhandle;
-      }
-      we_created_heap = TRUE;
-   }
+   platform_heap_id heap_id = splinterdb_env_get_heap_id(env_state);
 
    if (open_existing) {
       status =
@@ -645,18 +583,16 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
 
    platform_assert(kvs_out != NULL);
 
-   kvs = TYPED_ZALLOC(use_this_heap_id, kvs);
+   kvs = TYPED_ZALLOC(heap_id, kvs);
    if (kvs == NULL) {
       status = STATUS_NO_MEMORY;
       goto deinit_kvhandle;
    }
    batch_rwlock_init(&kvs->stats_lock);
-   // Remember, so at close() we only destroy heap if we created it here.
-   kvs->we_created_heap = we_created_heap;
 
    // All memory allocation after this call should -ONLY- use heap handles
    // from the handle to the running Splinter instance; i.e. 'kvs'.
-   status = splinterdb_init_config(kvs_cfg, config_geometry, kvs);
+   status = splinterdb_init_config(kvs_cfg, config_geometry, env_state, kvs);
    if (!SUCCESS(status)) {
       platform_error_log("Failed to %s SplinterDB device '%s' with specified "
                          "configuration: %s\n",
@@ -666,15 +602,11 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       goto deinit_kvhandle;
    }
 
-   // All future memory allocation should come from shared memory, if so
-   // configured.
-   kvs->heap_id               = use_this_heap_id;
-   kvs->effective_cfg.heap_id = use_this_heap_id;
-   if (created_shmem_size != 0) {
-      kvs->effective_cfg.shmem_size = created_shmem_size;
-   }
+   // All future memory allocation should come from the environment.
+   kvs->heap_id = heap_id;
+   kvs->env     = env;
 
-   if (!is_private) {
+   if (splinterdb_is_shared(kvs)) {
       status = platform_sharers_init(&kvs->sharers);
       if (!SUCCESS(status)) {
          platform_error_log("Failed to share SplinterDB device '%s' with "
@@ -685,11 +617,9 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       }
    }
 
-   kvs->io_handle = io_handle_create(&kvs->io_cfg, kvs->heap_id);
-   if (kvs->io_handle == NULL) {
-      platform_error_log("Failed to create IO handle\n");
-      status = STATUS_NO_MEMORY;
-      goto io_handle_create_failed;
+   status = splinterdb_disk_open(&kvs->disk, &kvs->io_cfg, env_state);
+   if (!SUCCESS(status)) {
+      goto disk_open_failed;
    }
 
    status = task_system_init(&kvs->task_sys, kvs->heap_id, &kvs->task_cfg);
@@ -697,19 +627,19 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       platform_error_log(
          "Failed to initialize SplinterDB task system state: %s\n",
          platform_status_to_string(status));
-      goto deinit_iohandle;
+      goto close_disk;
    }
 
    if (open_existing) {
       status = rc_allocator_mount(&kvs->allocator_handle,
                                   &kvs->allocator_cfg,
-                                  kvs->io_handle,
+                                  kvs->disk->io,
                                   kvs->heap_id,
                                   platform_get_module_id());
    } else {
       status = rc_allocator_init(&kvs->allocator_handle,
                                  &kvs->allocator_cfg,
-                                 kvs->io_handle,
+                                 kvs->disk->io,
                                  kvs->heap_id,
                                  platform_get_module_id());
    }
@@ -720,15 +650,17 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       goto deinit_system;
    }
 
-   status = clockcache_init(&kvs->cache_handle,
-                            &kvs->cache_cfg,
-                            kvs->io_handle,
-                            (allocator *)&kvs->allocator_handle,
-                            "splinterdb",
-                            kvs->heap_id,
-                            platform_get_module_id());
+   const memtable_config *mt_cfg           = &kvs->trunk_cfg.mt_cfg;
+   uint64                 max_pinned_bytes = mt_cfg->max_memtables
+                             * mt_cfg->max_extents_per_memtable
+                             * kvs->io_cfg.extent_size;
+   status = splinterdb_disk_mount(kvs->disk,
+                                  (allocator *)&kvs->allocator_handle,
+                                  max_pinned_bytes,
+                                  kvs->effective_cfg.use_stats);
    if (!SUCCESS(status)) {
-      platform_error_log("Failed to initialize SplinterDB cache: %s\n",
+      platform_error_log("Failed to mount the disk of SplinterDB in the cache: "
+                         "%s\n",
                          platform_status_to_string(status));
       goto deinit_allocator;
    }
@@ -738,8 +670,8 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       status = core_mount(&kvs->spl,
                           &kvs->trunk_cfg,
                           (allocator *)&kvs->allocator_handle,
-                          (cache *)&kvs->cache_handle,
-                          kvs->io_handle,
+                          (cache *)&kvs->disk->handle,
+                          kvs->disk->io,
                           &kvs->task_sys,
                           kvs->trunk_id,
                           kvs->heap_id);
@@ -747,8 +679,8 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       status = core_mkfs(&kvs->spl,
                          &kvs->trunk_cfg,
                          (allocator *)&kvs->allocator_handle,
-                         (cache *)&kvs->cache_handle,
-                         kvs->io_handle,
+                         (cache *)&kvs->disk->handle,
+                         kvs->disk->io,
                          &kvs->task_sys,
                          kvs->trunk_id,
                          kvs->heap_id);
@@ -757,63 +689,50 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       platform_error_log("Failed to %s SplinterDB instance: %s\n",
                          (open_existing ? "mount existing" : "initialize"),
                          platform_status_to_string(status));
-      goto deinit_cache;
+      goto unmount_disk;
    }
 
    *kvs_out = kvs;
    return platform_status_to_int(status);
 
-deinit_cache:
-   clockcache_deinit(&kvs->cache_handle);
+unmount_disk:
+   splinterdb_disk_unmount(kvs->disk);
 deinit_allocator:
    /* Initialization/open failed before a successful clean core shutdown. */
    rc_allocator_deinit(&kvs->allocator_handle);
 deinit_system:
    task_system_deinit(&kvs->task_sys);
-deinit_iohandle:
-   io_handle_destroy(kvs->io_handle);
-io_handle_create_failed:
-   if (!is_private) {
+close_disk:
+   splinterdb_disk_close(kvs->disk);
+disk_open_failed:
+   if (splinterdb_is_shared(kvs)) {
       platform_sharers_deinit(&kvs->sharers);
    }
 deinit_kvhandle:
-   // Depending on the place where a configuration / setup error lead
-   // us to here via a 'goto', heap_id handle, if in use, may be in a
-   // different place. Use one carefully, to avoid ASAN-errors.
-   if (we_created_heap) {
-      // => Caller did not setup a platform-heap on entry.
-      debug_assert(kvs_cfg->heap_id == NULL);
-
-      if (kvs) {
-         platform_free(use_this_heap_id, kvs);
-      }
-      platform_heap_destroy(&use_this_heap_id);
-   } else {
-      if (kvs) {
-         platform_free(use_this_heap_id, kvs);
-      }
+   if (kvs) {
+      platform_free(heap_id, kvs);
    }
-   if (is_private) {
-      platform_allow_fork();
-   }
+   splinterdb_env_remove_database(env);
 
    return platform_status_to_int(status);
 }
 
 MIGHT_HELP int
-splinterdb_create(const splinterdb_config *cfg, // IN
+splinterdb_create(splinterdb_env          *env,
+                  const splinterdb_config *cfg, // IN
                   splinterdb             **kvs  // OUT
 )
 {
-   return splinterdb_create_or_open(cfg, kvs, FALSE);
+   return splinterdb_create_or_open(env, cfg, kvs, FALSE);
 }
 
 MIGHT_HELP int
-splinterdb_open(const splinterdb_config *cfg, // IN
+splinterdb_open(splinterdb_env          *env,
+                const splinterdb_config *cfg, // IN
                 splinterdb             **kvs  // OUT
 )
 {
-   return splinterdb_create_or_open(cfg, kvs, TRUE);
+   return splinterdb_create_or_open(env, cfg, kvs, TRUE);
 }
 
 const splinterdb_config *
@@ -921,19 +840,18 @@ splinterdb_detach(splinterdb *kvs, bool32 may_be_last_user, bool32 force)
       }
    }
 
-   // Stop all that runs in this process, and then unmap what that has used.
+   // Stop all that runs in this process, and then unmap what that has used. To
+   // get free pages for other databases, this process can still have to write
+   // back pages of this one. So it needs the disk as long as it has the
+   // environment.
    task_system_stop_threads(&kvs->task_sys);
-   io_handle_detach(kvs->io_handle);
    core_detach(&kvs->spl);
-   clockcache_detach(&kvs->cache_handle);
 
-   platform_heap_id heap_id         = kvs->heap_id;
-   bool             we_created_heap = kvs->we_created_heap;
+   splinterdb_env *env = kvs->env;
    platform_sharers_leave(&kvs->sharers);
-   // Now another process may free kvs. If there is none, the OS does that.
-   if (we_created_heap) {
-      platform_heap_detach(&heap_id);
-   }
+   // Now another process may free kvs. If there is none, it remains until the
+   // memory of the environment is freed.
+   splinterdb_env_remove_database(env);
    return CONST_STATUS(rc);
 }
 
@@ -962,8 +880,7 @@ splinterdb_close_last(splinterdb *kvs, bool32 force)
    if (!SUCCESS(status) && !force) {
       return status;
    }
-   io_wait_all(kvs->io_handle);
-   clockcache_deinit(&kvs->cache_handle);
+   splinterdb_disk_unmount(kvs->disk);
    /*
     * core_unmount() either published a trustworthy refcount map or deliberately
     * left allocation state invalid for recovery; the allocator now only tears
@@ -971,21 +888,15 @@ splinterdb_close_last(splinterdb *kvs, bool32 force)
     */
    rc_allocator_deinit(&kvs->allocator_handle);
    task_system_deinit(&kvs->task_sys);
-   io_handle_destroy(kvs->io_handle);
+   splinterdb_disk_close(kvs->disk);
    batch_rwlock_deinit(&kvs->stats_lock);
    if (splinterdb_is_shared(kvs)) {
       platform_sharers_deinit(&kvs->sharers);
-   } else {
-      platform_allow_fork();
    }
 
-   // Free resources carefully to avoid ASAN-test failures
-   platform_heap_id heap_id         = kvs->heap_id;
-   bool             we_created_heap = kvs->we_created_heap;
+   splinterdb_env *env = kvs->env;
    platform_free(kvs->heap_id, kvs);
-   if (we_created_heap) {
-      platform_heap_destroy(&heap_id);
-   }
+   splinterdb_env_remove_database(env);
 
    /*
     * The instance is gone either way; a non-OK status here reports what the
@@ -1024,7 +935,6 @@ splinterdb_close_shared(splinterdb *kvs, bool32 force)
  * splinterdb_close --
  *
  *      Close a splinterdb, flushing to disk and releasing resources.
- *      Platform heap memory is also destroyed when closing SplinterDB.
  *
  *      If other processes still use the database, this only detaches the
  *      calling process from it.  The last process does the rest.
@@ -1806,7 +1716,7 @@ splinterdb_get_task_system_handle(const splinterdb *kvs)
 const io_handle *
 splinterdb_get_io_handle(const splinterdb *kvs)
 {
-   return kvs->io_handle;
+   return kvs->disk->io;
 }
 
 const allocator *
@@ -1818,7 +1728,7 @@ splinterdb_get_allocator_handle(const splinterdb *kvs)
 const cache *
 splinterdb_get_cache_handle(const splinterdb *kvs)
 {
-   return (cache *)&kvs->cache_handle;
+   return (cache *)&kvs->disk->handle;
 }
 
 const core_handle *

@@ -22,6 +22,9 @@ looks out-of-date, please open an issue or pull request.
   which provides a basic key / value interface with lexicographical
   sorting of keys.
 
+- Call `splinterdb_env_init()` to initialize an [environment](#environments),
+  which has the cache. Its size is in the `splinterdb_env_config{}` structure.
+
 - Call `splinterdb_create()` to create a new database in a file or block device,
   `splinterdb_open()` to open an existing database, and
   `splinterdb_close()` to flush any pending writes and close the database.
@@ -30,6 +33,9 @@ looks out-of-date, please open an issue or pull request.
    single `splinterdb*` object returned.  It is not safe for more than one
    process to open the same SplinterDB database file or device.  But processes
    can [share an open database](#sharing-a-database-with-forked-processes).
+
+- After you have closed all databases in the environment, call
+  `splinterdb_env_deinit()` to release its memory.
 
 - Most functions return 0 on success and an error code otherwise. To find the
   calls which ignore an error, compile your program with
@@ -148,20 +154,80 @@ references follow ordinary update and durability-barrier semantics. Recovery
 reclaims storage that no recovered data references. Keys retain the existing
 size limit; large-key support is separate.
 
+## Environments
+
+An environment is the memory that databases live in: a cache, and shared memory
+if several processes use them. So every program needs at least one environment.
+
+```c
+splinterdb_env        env;
+splinterdb_env_config env_cfg = {.cache_size = 4UL << 30};
+int                   rc      = splinterdb_env_init(&env, &env_cfg);
+...
+rc = splinterdb_open(&env, &first_cfg, &first);
+rc = splinterdb_open(&env, &second_cfg, &second);
+...
+rc = splinterdb_close(&first, FALSE);
+rc = splinterdb_close(&second, FALSE);
+rc = splinterdb_env_deinit(&env);
+```
+
+The options for the memory are in the `splinterdb_env_config`, and those of a
+single database are in the `splinterdb_config`.
+
+Your program provides the storage of the `splinterdb_env`. It must remain at the
+same address until `splinterdb_env_deinit()`, because the databases point to it.
+
+If several databases are in one environment, they share its cache. Then the
+memory goes to the pages which are used most, whichever database they belong to.
+To keep databases apart, give each an environment of its own.
+
+- Databases can be opened and closed while others in the same environment are in
+  use.
+
+- The memtables of all databases must fit into the cache at once. Each database
+  needs room for 8 times its `memtable_capacity`. If that is not left,
+  `splinterdb_create()` and `splinterdb_open()` return `ENOSPC`. So reduce the
+  `memtable_capacity` if there are many databases in an environment. If the
+  whole cache is too small for the database, they return `EINVAL`.
+
+- Each database has background threads of its own, if you configure any. A
+  process can have at most 64 threads which use SplinterDB, including these. So
+  with many databases, use few or none of them.
+
+- There are no quotas. A database which reads a lot can push out the pages of
+  the others.
+
+- If the disk of one database no longer accepts writes, its changes stay in the
+  cache, and can fill it up. Then the others have to wait, too. To prevent that,
+  close the broken one with `splinterdb_close(&db, TRUE)`, which drops them.
+
 ## Sharing a database with forked processes
 
-Set `use_shmem` in the `splinterdb_config` to put a database in shared memory.
-When a process forks while such a database is open, it is open in the child too,
-which uses it through the same `splinterdb*`. It does not matter which process
-has opened it. Each of them can also open more databases, and can fork again.
+Set `use_shmem` in the `splinterdb_env_config` to put an environment and all of
+its databases in shared memory. When a process forks while such a database is
+open, it is open in the child too, which uses it through the same `splinterdb*`.
+It does not matter which process has opened it. Each of them can fork again.
+
+```c
+splinterdb_env_config env_cfg = {.cache_size = 4UL << 30, .use_shmem = TRUE};
+```
+
+- Open all databases in the environment before the first fork. After that, no
+  process can open another one in it: the functions return `ENOTSUP`. But each
+  process can initialize more environments.
 
 - `splinterdb_close()` closes the database only in the calling process, as long
   as it is open in others. The last one closes it for good.
 
 - Each process should close all databases that are open in it before it ends,
-  including those that it has inherited. A child which has never used SplinterDB
-  does not need to. But no other process can be the last one until this child
-  ends or calls `exec()`.
+  including those that it has inherited, and then call `splinterdb_env_deinit()`
+  for each environment. A child which has never used SplinterDB does not need to.
+  But no other process can be the last one until this child ends or calls
+  `exec()`.
+
+- As long as a process has the environment, it can have to write back changes to
+  all of its databases, even to one that it has closed.
 
 - Processes share only databases. A child must not use the iterators and lookup
   results of its parent, nor release them. It may use a blob until the
@@ -174,12 +240,21 @@ has opened it. Each of them can also open more databases, and can fork again.
 - The background threads run in the process that has opened the database. When
   it closes the database or ends, the others go on without background threads.
 
-- Do not fork while another thread opens or closes a database. Do not call
-  `exit()` in one of the callbacks.
+- Do not fork while another thread opens or closes a database, or initializes or
+  deinitializes an environment. Do not call `exit()` in one of the callbacks.
 
-A database which is not in shared memory cannot be shared. While it is open, only
-fork children that call `exec()`, or that end without using SplinterDB. They
-cannot use any other database either: the functions return `ENOTSUP`.
+- Each process has a `splinterdb_env` of its own, which it gets when it is
+  forked. So do not put it in shared memory. If another thread than the one that
+  forks has it on its stack, the child cannot use it.
+
+- All databases in the environment together need some shared memory in addition to
+  the cache, usually less than 20 MiB each. The default of 512 MiB is enough for
+  dozens of them. To change it, set `shmem_size`.
+
+An environment which is not in shared memory cannot be shared. From
+`splinterdb_env_init()` to `splinterdb_env_deinit()`, only fork children that call
+`exec()`, or that end without using SplinterDB. They cannot use any other
+environment either: the functions return `ENOTSUP`.
 
 ### When a process ends without closing its databases
 
@@ -199,6 +274,10 @@ the other one has left in memory. So the next `splinterdb_open()` has to find ou
 which space is in use, which takes longer. If the last process ends without
 closing the database, the next open also has to replay the log, as after any
 crash.
+
+The databases that the process had open stay in the cache until all others have
+deinitialized the environment or ended. Until then, nobody can open them again:
+`splinterdb_open()` returns `EBUSY`.
 
 ## Example programs
 - [`tests/unit/splinterdb_quick_test.c`](../tests/unit/splinterdb_quick_test.c) covers

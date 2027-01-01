@@ -14,12 +14,21 @@
 #include "platform_io.h"
 #include "wait.h"
 
+/*
+ * Every page size is a multiple of this, so an address on a disk fits into the
+ * lower 52 bits of a key.
+ */
+#define CACHE_LOG_KEY_UNIT 12
+#define CACHE_KEY_UNIT     (1ULL << CACHE_LOG_KEY_UNIT)
+
 /* Shared page identity, immutable while a successful handle owns a reference.
  * Cache implementations keep this object alive until the reference is released.
  * Callers access it through page_handle_data()/page_handle_addr(). */
 typedef struct cache_page {
-   char  *data;
-   uint64 disk_addr;
+   char *data;
+   // The address divided by CACHE_KEY_UNIT. In the upper 12 bits, which are
+   // not part of the address, the cache can keep the disk that the page is on.
+   uint64 key;
 } cache_page;
 
 /* Caller-owned receipt for one cache reference. Copying it transfers ownership;
@@ -53,7 +62,7 @@ page_handle_data(const page_handle *page)
 static inline uint64
 page_handle_addr(const page_handle *page)
 {
-   return page->page->disk_addr;
+   return page->page->key << CACHE_LOG_KEY_UNIT;
 }
 
 typedef struct cache_config cache_config;
@@ -281,7 +290,7 @@ typedef struct cache_ops {
    CALL_MIGHT_WAIT evict_fn                   evict;
    page_addr_pred_fn                          in_use;
    page_addr_fn                               assert_ungot;
-   cache_generic_void_fn                      assert_free;
+   CALL_MIGHT_WAIT cache_generic_void_fn      assert_free;
    CALL_MIGHT_WAIT validate_page_fn           validate_page;
    cache_present_fn                           cache_present;
    cache_print_fn                             print;
@@ -296,7 +305,15 @@ typedef struct cache_ops {
    cache_config_fn                            get_config;
 } cache_ops;
 
-// To sub-class cache, make a cache your first field;
+/*
+ * To its users, a cache holds the pages of one disk, which has one allocator
+ * and one io_handle. The implementation can keep the pages of several such
+ * caches in the same memory. They then compete for it, but otherwise do not
+ * notice each other. In particular, operations on "all pages in the cache" mean
+ * those of one disk.
+ *
+ * To sub-class cache, make a cache your first field.
+ */
 struct cache {
    const cache_ops *ops;
 };
@@ -744,9 +761,10 @@ cache_wait_for_writeback(cache *cc, const cache_writeback_request *req)
  *-----------------------------------------------------------------------------
  * cache_flush
  *
- * Issues writeback for all pages in the cache.
+ * Writes back all dirty pages in the cache, and waits for completion. Errors
+ * are only logged, and leave the pages dirty.
  *
- * Asserts that there are no pins, read locks, claims or write locks.
+ * There must be no pins, read locks, claims or write locks.
  *-----------------------------------------------------------------------------
  */
 MIGHT_WAIT static inline void
@@ -791,7 +809,8 @@ cache_durable_barrier(cache *cc)
  * Waits for outstanding cache I/O and evicts every resident page. Dirty pages
  * are not written: callers that need their contents must write them back first.
  * The cache must otherwise be quiescent -- no read locks, claims, write locks,
- * or concurrent cache users.
+ * or concurrent cache users. But if it shares its memory with other caches,
+ * they can be in use. Their threads can also try to evict pages of this one.
  *
  * If ignore_pinned_pages is false, pinned pages make the call fail with
  * STATUS_BUSY. If true, pinned pages themselves remain resident; this mode is
@@ -861,10 +880,11 @@ cache_assert_ungot(cache *cc, uint64 addr)
  * TODO(aconway): rename
  *
  * Debugging facility.
- * Asserts that no thread has a write lock on the page at addr.
+ * Asserts that no thread has a reference to a page in the cache, or a write
+ * lock on it.
  *-----------------------------------------------------------------------------
  */
-static inline void
+MIGHT_WAIT static inline void
 cache_assert_free(cache *cc)
 {
    return cc->ops->assert_free(cc);
@@ -875,7 +895,8 @@ cache_assert_free(cache *cc)
  * cache_print
  *
  * Debugging facility.
- * Prints a bitmap representation of the cache.
+ * Prints a bitmap representation of the cache. If it shares its memory with
+ * other caches, that includes them.
  *-----------------------------------------------------------------------------
  */
 static inline void

@@ -65,6 +65,7 @@ optimize_thread(void *arg);
 
 CTEST_DATA(splinterdb_optimize)
 {
+   splinterdb_env    env;
    splinterdb       *kvsb;
    splinterdb_config cfg;
    data_config       data_cfg;
@@ -74,10 +75,13 @@ CTEST_SETUP(splinterdb_optimize)
 {
    default_data_config_init(&data->data_cfg);
    create_optimize_cfg(&data->cfg, &data->data_cfg);
-   data->cfg.use_shmem =
-      config_parse_use_shmem(Ctest_argc, (char **)Ctest_argv);
+   splinterdb_env_config env_cfg = {
+      .cache_size = 128 * Mega,
+      .use_shmem  = config_parse_use_shmem(Ctest_argc, (char **)Ctest_argv),
+   };
+   ASSERT_EQUAL(0, splinterdb_env_init(&data->env, &env_cfg));
 
-   int rc = splinterdb_create(&data->cfg, &data->kvsb);
+   int rc = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 }
 
@@ -86,6 +90,7 @@ CTEST_TEARDOWN(splinterdb_optimize)
    if (data->kvsb != NULL) {
       ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    }
+   ASSERT_EQUAL(0, splinterdb_env_deinit(&data->env));
    platform_deregister_thread();
 }
 
@@ -123,7 +128,7 @@ CTEST2(splinterdb_optimize, test_blocking_with_no_background_threads)
    data->cfg.num_memtable_bg_threads = 0;
    data->cfg.num_normal_bg_threads   = 0;
 
-   int rc = splinterdb_create(&data->cfg, &data->kvsb);
+   int rc = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    load_key_batches(data->kvsb, num_keys, 40);
@@ -183,7 +188,7 @@ CTEST2(splinterdb_optimize, test_merge_can_grow_and_shrink_values)
    data->data_cfg.merge_tuples_final = resize_merge_final;
    data->cfg.num_memtable_bg_threads = 0;
    data->cfg.num_normal_bg_threads   = 0;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
 
    slice       keys[]       = {slice_create(1, "a"), slice_create(1, "b")};
    const uint8 lengths[][2] = {{100, 100}, {200, 20}, {1, 2}};
@@ -202,25 +207,23 @@ CTEST2(splinterdb_optimize, test_merge_can_grow_and_shrink_values)
          verify_resized_value(data->kvsb, keys[i], lengths[round][i]);
       }
       ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-      ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+      ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
       for (uint64 i = 0; i < ARRAY_SIZE(keys); i++) {
          verify_resized_value(data->kvsb, keys[i], lengths[round][i]);
       }
    }
 }
 
-CTEST2(splinterdb_optimize, test_open_reads_disk_geometry)
+CTEST2(splinterdb_optimize, test_open_reads_disk_size)
 {
    const uint32 num_keys = 160;
 
    load_key_batches(data->kvsb, num_keys, 40);
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
 
-   data->cfg.disk_size   = 0;
-   data->cfg.page_size   = 0;
-   data->cfg.extent_size = 0;
+   data->cfg.disk_size = 0;
 
-   int rc = splinterdb_open(&data->cfg, &data->kvsb);
+   int rc = splinterdb_open(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 
    verify_point_lookups(data->kvsb, num_keys);
@@ -310,7 +313,7 @@ CTEST2(splinterdb_optimize, test_fire_and_forget_without_background_threads)
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
    data->cfg.num_memtable_bg_threads = 0;
    data->cfg.num_normal_bg_threads   = 0;
-   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &data->cfg, &data->kvsb));
    load_key_batches(data->kvsb, num_keys, 40);
 
    ASSERT_EQUAL(0,
@@ -320,7 +323,7 @@ CTEST2(splinterdb_optimize, test_fire_and_forget_without_background_threads)
                    .notification = SPLINTERDB_NOTIFICATION_FIRE_AND_FORGET));
    /* There is no notification recipient. Close must drain accepted work. */
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
-   ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, splinterdb_open(&data->env, &data->cfg, &data->kvsb));
    verify_point_lookups(data->kvsb, num_keys);
    verify_full_scan(data->kvsb, num_keys);
 }
@@ -396,7 +399,6 @@ create_optimize_cfg(splinterdb_config *out_cfg, data_config *default_data_cfg)
 {
    *out_cfg = (splinterdb_config){
       .filename                = TEST_CONFIG_DEFAULT_IO_FILENAME,
-      .cache_size              = 128 * Mega,
       .disk_size               = 256 * Mega,
       .data_cfg                = default_data_cfg,
       .fanout                  = 4,

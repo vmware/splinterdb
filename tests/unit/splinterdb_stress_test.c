@@ -39,6 +39,7 @@ typedef struct {
 // Global test data
 CTEST_DATA(splinterdb_stress)
 {
+   splinterdb_env    env;
    splinterdb       *kvsb;
    splinterdb_config cfg;
    data_config       default_data_config;
@@ -48,18 +49,20 @@ CTEST_DATA(splinterdb_stress)
 CTEST_SETUP(splinterdb_stress)
 {
    ASSERT_EQUAL(0, platform_register_thread());
-   data->cfg = (splinterdb_config){.filename = TEST_CONFIG_DEFAULT_IO_FILENAME,
-                                   .cache_size = 1000 * Mega,
-                                   .disk_size  = 9000 * Mega,
-                                   .data_cfg   = &data->default_data_config,
+   splinterdb_env_config env_cfg = {
+      .cache_size = 1000 * Mega,
+      .use_shmem  = config_parse_use_shmem(Ctest_argc, (char **)Ctest_argv),
+   };
+   ASSERT_EQUAL(0, splinterdb_env_init(&data->env, &env_cfg));
+
+   data->cfg = (splinterdb_config){.filename  = TEST_CONFIG_DEFAULT_IO_FILENAME,
+                                   .disk_size = 9000 * Mega,
+                                   .data_cfg  = &data->default_data_config,
                                    .num_memtable_bg_threads = 2,
                                    .num_normal_bg_threads   = 2};
    default_data_config_init(data->cfg.data_cfg);
 
-   data->cfg.use_shmem =
-      config_parse_use_shmem(Ctest_argc, (char **)Ctest_argv);
-
-   int rc = splinterdb_create(&data->cfg, &data->kvsb);
+   int rc = splinterdb_create(&data->env, &data->cfg, &data->kvsb);
    ASSERT_EQUAL(0, rc);
 }
 
@@ -67,6 +70,7 @@ CTEST_SETUP(splinterdb_stress)
 CTEST_TEARDOWN(splinterdb_stress)
 {
    ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
+   ASSERT_EQUAL(0, splinterdb_env_deinit(&data->env));
    platform_deregister_thread();
 }
 

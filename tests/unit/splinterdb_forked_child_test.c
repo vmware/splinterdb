@@ -38,6 +38,9 @@
 static void
 create_default_cfg(splinterdb_config *out_cfg, data_config *default_data_cfg);
 
+static int
+init_shared_env(splinterdb_env *env, uint64 cache_size);
+
 static void
 do_many_inserts(splinterdb *kvsb, uint64 num_inserts);
 
@@ -106,8 +109,10 @@ CTEST2(splinterdb_forked_child, stats_survive_child_exit)
    splinterdb_config cfg;
    create_default_cfg(&cfg, &config);
    cfg.use_stats = TRUE;
+   splinterdb_env env;
+   ASSERT_EQUAL(0, init_shared_env(&env, 64 * Mega));
    splinterdb *db;
-   ASSERT_EQUAL(0, splinterdb_create(&cfg, &db));
+   ASSERT_EQUAL(0, splinterdb_create(&env, &cfg, &db));
 
    enum { NUM_CHILDREN = 2, NUM_INSERTS = 1024 };
    for (uint64 i = 0; i < NUM_CHILDREN; i++) {
@@ -123,6 +128,8 @@ CTEST2(splinterdb_forked_child, stats_survive_child_exit)
          }
          int rc = splinterdb_close(&db, FALSE);
          platform_assert(rc == 0 && db == NULL);
+         rc = splinterdb_env_deinit(&env);
+         platform_assert(rc == 0);
          platform_deregister_thread();
          child_exit(0);
       }
@@ -141,6 +148,7 @@ CTEST2(splinterdb_forked_child, stats_survive_child_exit)
    ASSERT_EQUAL_U(NUM_CHILDREN * NUM_INSERTS, inserts);
    ASSERT_EQUAL_U(inserts, samples);
    ASSERT_EQUAL(0, splinterdb_close(&db, FALSE));
+   ASSERT_EQUAL(0, splinterdb_env_deinit(&env));
 }
 
 /*
@@ -167,8 +175,11 @@ CTEST2(splinterdb_forked_child, test_data_structures_handles)
 
    create_default_cfg(&splinterdb_cfg, splinter_data_cfgp);
 
+   splinterdb_env env;
+   ASSERT_EQUAL(0, init_shared_env(&env, 64 * Mega));
+
    splinterdb *spl_handle; // To a running SplinterDB instance
-   int         rc = splinterdb_create(&splinterdb_cfg, &spl_handle);
+   int         rc = splinterdb_create(&env, &splinterdb_cfg, &spl_handle);
    ASSERT_EQUAL(0, rc);
 
    int pid = platform_get_os_pid();
@@ -208,6 +219,7 @@ CTEST2(splinterdb_forked_child, test_data_structures_handles)
       // if the fix in platform_buffer_create_mmap() to use MAP_SHARED
       // was not in-place.
       ASSERT_EQUAL(0, splinterdb_close(&spl_handle, FALSE));
+      ASSERT_EQUAL(0, splinterdb_env_deinit(&env));
    } else {
       // Child should not attempt to run the rest of the tests
       child_exit(0);
@@ -243,8 +255,11 @@ CTEST2(splinterdb_forked_child, test_one_insert_then_close_bug)
 
    create_default_cfg(&splinterdb_cfg, splinter_data_cfgp);
 
+   splinterdb_env env;
+   ASSERT_EQUAL(0, init_shared_env(&env, 64 * Mega));
+
    splinterdb *spl_handle; // To a running SplinterDB instance
-   int         rc = splinterdb_create(&splinterdb_cfg, &spl_handle);
+   int         rc = splinterdb_create(&env, &splinterdb_cfg, &spl_handle);
    ASSERT_EQUAL(0, rc);
 
    int pid = platform_get_os_pid();
@@ -307,6 +322,7 @@ CTEST2(splinterdb_forked_child, test_one_insert_then_close_bug)
       // if the fix in platform_buffer_create_mmap() to use MAP_SHARED
       // was not in-place.
       ASSERT_EQUAL(0, splinterdb_close(&spl_handle, FALSE));
+      ASSERT_EQUAL(0, splinterdb_env_deinit(&env));
    } else {
       platform_deregister_thread();
       // child should not attempt to run the rest of the tests
@@ -362,8 +378,11 @@ CTEST2(splinterdb_forked_child,
 
    create_default_cfg(&splinterdb_cfg, splinter_data_cfgp);
 
+   splinterdb_env env;
+   ASSERT_EQUAL(0, init_shared_env(&env, 64 * Mega));
+
    splinterdb *spl_handle; // To a running SplinterDB instance
-   int         rc = splinterdb_create(&splinterdb_cfg, &spl_handle);
+   int         rc = splinterdb_create(&env, &splinterdb_cfg, &spl_handle);
    ASSERT_EQUAL(0, rc);
 
    int pid = platform_get_os_pid();
@@ -431,6 +450,7 @@ CTEST2(splinterdb_forked_child,
                         platform_get_os_pid(),
                         platform_get_tid());
    ASSERT_EQUAL(0, splinterdb_close(&spl_handle, FALSE));
+   ASSERT_EQUAL(0, splinterdb_env_deinit(&env));
 }
 
 /*
@@ -462,10 +482,11 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
 
    // We want larger cache as multiple child processes will be
    // hammering at it with large #s of inserts.
-   splinterdb_cfg.cache_size = (1 * Giga);
+   splinterdb_env env;
+   ASSERT_EQUAL(0, init_shared_env(&env, 1 * Giga));
 
    splinterdb *spl_handle; // To a running SplinterDB instance
-   int         rc = splinterdb_create(&splinterdb_cfg, &spl_handle);
+   int         rc = splinterdb_create(&env, &splinterdb_cfg, &spl_handle);
    ASSERT_EQUAL(0, rc);
 
    int pid = platform_get_os_pid();
@@ -551,17 +572,20 @@ CTEST2(splinterdb_forked_child, test_multiple_forked_process_doing_IOs)
                            platform_get_tid());
 
       ASSERT_EQUAL(0, splinterdb_close(&spl_handle, FALSE));
+      ASSERT_EQUAL(0, splinterdb_env_deinit(&env));
    }
 }
 
 /*
  * ------------------------------------------------------------------------------
- * A child may open another database, next to the one which it shares with its
- * parent, and then fork to share both with a child of its own.
+ * A child may open another database in an environment of its own, next to the
+ * one which it shares with its parent, and then fork to share both with a child
+ * of its own.
  * ------------------------------------------------------------------------------
  */
 CTEST2(splinterdb_forked_child, test_child_opens_and_shares_another_database)
 {
+   splinterdb_env    env, child_env;
    data_config       default_data_cfg;
    splinterdb_config cfg, child_cfg;
    splinterdb       *kvsb, *child_kvsb;
@@ -570,7 +594,8 @@ CTEST2(splinterdb_forked_child, test_child_opens_and_shares_another_database)
    create_default_cfg(&child_cfg, &default_data_cfg);
    child_cfg.filename = TEST_CONFIG_DEFAULT_IO_FILENAME ".child";
 
-   ASSERT_EQUAL(0, splinterdb_create(&cfg, &kvsb));
+   ASSERT_EQUAL(0, init_shared_env(&env, 64 * Mega));
+   ASSERT_EQUAL(0, splinterdb_create(&env, &cfg, &kvsb));
    insert_number(kvsb, 0);
 
    pid_t child = fork();
@@ -578,7 +603,9 @@ CTEST2(splinterdb_forked_child, test_child_opens_and_shares_another_database)
    if (child == 0) {
       check_numbers(kvsb, 1);
       insert_number(kvsb, 1);
-      int rc = splinterdb_create(&child_cfg, &child_kvsb);
+      int rc = init_shared_env(&child_env, 64 * Mega);
+      platform_assert(rc == 0, "splinterdb_env_init() failed: rc=%d", rc);
+      rc = splinterdb_create(&child_env, &child_cfg, &child_kvsb);
       platform_assert(rc == 0, "splinterdb_create() failed: rc=%d", rc);
       insert_number(child_kvsb, 0);
       insert_number(child_kvsb, 1);
@@ -598,6 +625,8 @@ CTEST2(splinterdb_forked_child, test_child_opens_and_shares_another_database)
       check_numbers(child_kvsb, 3);
       rc = splinterdb_close(&child_kvsb, FALSE);
       platform_assert(rc == 0, "splinterdb_close() failed: rc=%d", rc);
+      rc = splinterdb_env_deinit(&child_env);
+      platform_assert(rc == 0, "splinterdb_env_deinit() failed: rc=%d", rc);
       insert_number(kvsb, 3);
       platform_deregister_thread();
       child_exit(0);
@@ -605,10 +634,13 @@ CTEST2(splinterdb_forked_child, test_child_opens_and_shares_another_database)
    safe_wait();
    check_numbers(kvsb, 4);
    ASSERT_EQUAL(0, splinterdb_close(&kvsb, FALSE));
+   ASSERT_EQUAL(0, splinterdb_env_deinit(&env));
 
-   ASSERT_EQUAL(0, splinterdb_open(&child_cfg, &child_kvsb));
+   ASSERT_EQUAL(0, init_shared_env(&env, 64 * Mega));
+   ASSERT_EQUAL(0, splinterdb_open(&env, &child_cfg, &child_kvsb));
    check_numbers(child_kvsb, 3);
    ASSERT_EQUAL(0, splinterdb_close(&child_kvsb, FALSE));
+   ASSERT_EQUAL(0, splinterdb_env_deinit(&env));
    ASSERT_EQUAL(0, unlink(child_cfg.filename));
 }
 
@@ -617,18 +649,23 @@ CTEST2(splinterdb_forked_child, test_child_opens_and_shares_another_database)
  * Helper functions.
  * ------------------------------------------------------------------------------
  */
-// By default, all test cases in this file need to run with shared memory
-// configured. Cache is sized small as most test cases want to exercise
-// heavy IOs, which will happen more easily with smaller caches.
 static void
 create_default_cfg(splinterdb_config *out_cfg, data_config *default_data_cfg)
 {
-   *out_cfg = (splinterdb_config){.filename   = TEST_CONFIG_DEFAULT_IO_FILENAME,
-                                  .cache_size = 64 * Mega,
+   *out_cfg = (splinterdb_config){.filename = TEST_CONFIG_DEFAULT_IO_FILENAME,
                                   .memtable_capacity = 8 * Mega,
                                   .disk_size         = 10 * Giga,
-                                  .use_shmem         = TRUE,
                                   .data_cfg          = default_data_cfg};
+}
+
+// By default, all test cases in this file need to run with shared memory
+// configured. Cache is sized small as most test cases want to exercise
+// heavy IOs, which will happen more easily with smaller caches.
+static int
+init_shared_env(splinterdb_env *env, uint64 cache_size)
+{
+   splinterdb_env_config cfg = {.cache_size = cache_size, .use_shmem = TRUE};
+   return splinterdb_env_init(env, &cfg);
 }
 
 /*

@@ -559,6 +559,8 @@ $(BINDIR)/$(UNITDIR)/batch_rwlock_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ) $(OBJ
 
 $(BINDIR)/$(UNITDIR)/clockcache_map_test: $(CLOCKCACHE_SYS) $(COMMON_UNIT_TESTOBJ)
 
+$(BINDIR)/$(UNITDIR)/cache_disks_test: $(CLOCKCACHE_SYS) $(COMMON_UNIT_TESTOBJ)
+
 $(BINDIR)/$(UNITDIR)/util_test: $(UTIL_SYS)            \
                                 $(COMMON_UNIT_TESTOBJ)
 
@@ -613,6 +615,9 @@ $(BINDIR)/$(UNITDIR)/splinterdb_stress_test: $(COMMON_TESTOBJ)                  
                                              $(COMMON_UNIT_TESTOBJ)                        \
                                              $(OBJDIR)/$(FUNCTIONAL_TESTSDIR)/test_async.o \
                                              $(LIBDIR)/libsplinterdb.so
+
+$(BINDIR)/$(UNITDIR)/splinterdb_env_test: $(COMMON_UNIT_TESTOBJ) \
+                                           $(LIBDIR)/libsplinterdb.so
 
 $(BINDIR)/$(UNITDIR)/allocation_failure_test: $(COMMON_TESTOBJ)      \
                                               $(COMMON_UNIT_TESTOBJ) \
@@ -708,6 +713,7 @@ unit/btree_test:                   $(BINDIR)/$(UNITDIR)/btree_test
 unit/btree_stress_test:            $(BINDIR)/$(UNITDIR)/btree_stress_test
 unit/writeback_set_test:           $(BINDIR)/$(UNITDIR)/writeback_set_test
 unit/clockcache_map_test:          $(BINDIR)/$(UNITDIR)/clockcache_map_test
+unit/cache_disks_test:             $(BINDIR)/$(UNITDIR)/cache_disks_test
 unit/trunk_async_test:             $(BINDIR)/$(UNITDIR)/trunk_async_test
 unit/trunk_gc_test:                $(BINDIR)/$(UNITDIR)/trunk_gc_test
 unit/merge_test:                   $(BINDIR)/$(UNITDIR)/merge_test
@@ -716,6 +722,7 @@ unit/splinter_test:                $(BINDIR)/$(UNITDIR)/splinter_test
 unit/splinterdb_quick_test:        $(BINDIR)/$(UNITDIR)/splinterdb_quick_test
 unit/splinterdb_blob_test:         $(BINDIR)/$(UNITDIR)/splinterdb_blob_test
 unit/splinterdb_stress_test:       $(BINDIR)/$(UNITDIR)/splinterdb_stress_test
+unit/splinterdb_env_test:        $(BINDIR)/$(UNITDIR)/splinterdb_env_test
 unit/allocation_failure_test:      $(BINDIR)/$(UNITDIR)/allocation_failure_test
 unit/notification_test:           $(BINDIR)/$(UNITDIR)/notification_test
 unit/splinterdb_optimize_test:     $(BINDIR)/$(UNITDIR)/splinterdb_optimize_test

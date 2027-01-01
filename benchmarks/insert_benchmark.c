@@ -709,11 +709,10 @@ main(int argc, char **argv)
 
    data_config data_cfg;
    default_data_config_init(&data_cfg);
-   splinterdb_config cfg = {.filename   = o->filename,
-                            .disk_size  = o->disk_gib * GIB,
-                            .cache_size = o->cache_mib * (1 << 20),
-                            .data_cfg   = &data_cfg,
-                            .io_flags   = O_RDWR | (o->direct ? O_DIRECT : 0),
+   splinterdb_config cfg = {.filename  = o->filename,
+                            .disk_size = o->disk_gib * GIB,
+                            .data_cfg  = &data_cfg,
+                            .io_flags  = O_RDWR | (o->direct ? O_DIRECT : 0),
                             .num_memtable_bg_threads = o->memtable_bg,
                             .num_normal_bg_threads   = o->normal_bg,
                             .memtable_capacity   = o->memtable_mib * (1 << 20),
@@ -758,8 +757,21 @@ main(int argc, char **argv)
       o->target_insert_ops_s,
       o->id_base,
       o->open_existing ? "open" : "create");
-   int rc = o->open_existing ? splinterdb_open(&cfg, &b.db)
-                             : splinterdb_create(&cfg, &b.db);
+   // Versions which do not have environments are measured with this, too.
+#ifdef SPLINTERDB_ENV_BUFSIZE
+   splinterdb_env        env;
+   splinterdb_env_config env_cfg = {.cache_size = o->cache_mib * (1 << 20)};
+   int                   rc      = splinterdb_env_init(&env, &env_cfg);
+   if (rc == 0) {
+      rc = o->open_existing ? splinterdb_open(&env, &cfg, &b.db)
+                            : splinterdb_create(&env, &cfg, &b.db);
+   }
+#else
+   cfg.cache_size      = o->cache_mib * (1 << 20);
+   cfg.cache_use_stats = true; // use_stats includes this now.
+   int rc              = o->open_existing ? splinterdb_open(&cfg, &b.db)
+                                          : splinterdb_create(&cfg, &b.db);
+#endif
    if (rc) {
       fprintf(
          stderr, "%s failed: %d\n", o->open_existing ? "open" : "create", rc);
@@ -982,6 +994,11 @@ main(int argc, char **argv)
    rc = 0;
 #else
    rc = splinterdb_close(&b.db, false);
+#endif
+#ifdef SPLINTERDB_ENV_BUFSIZE
+   if (rc == 0) {
+      rc = splinterdb_env_deinit(&env);
+   }
 #endif
    fprintf(
       stderr, "close_s=%.3f close_rc=%d\n", (now_ns() - close_start) / 1e9, rc);

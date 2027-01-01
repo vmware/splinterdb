@@ -154,12 +154,13 @@ trunk_async_test_pivot_lookup(bool32 fail)
    uint64 pivot_words[TRUNK_ASYNC_TEST_PAGE_SIZE / sizeof(uint64)]  = {0};
 
    cache_page header_identity = {
-      .data      = (char *)header_words,
-      .disk_addr = TRUNK_ASYNC_TEST_HEADER_ADDR,
+      .data = (char *)header_words,
+      .key  = TRUNK_ASYNC_TEST_HEADER_ADDR / CACHE_KEY_UNIT,
    };
    cache_page pivot_identity = {
-      .data      = (char *)pivot_words,
-      .disk_addr = TRUNK_ASYNC_TEST_HEADER_ADDR + TRUNK_ASYNC_TEST_PAGE_SIZE,
+      .data = (char *)pivot_words,
+      .key  = (TRUNK_ASYNC_TEST_HEADER_ADDR + TRUNK_ASYNC_TEST_PAGE_SIZE)
+             / CACHE_KEY_UNIT,
    };
    page_handle            header_page = {.page = &header_identity};
    page_handle            pivot_page  = {.page = &pivot_identity};

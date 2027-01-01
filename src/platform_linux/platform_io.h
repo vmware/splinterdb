@@ -91,6 +91,7 @@ typedef platform_status (*io_async_state_init_fn)(io_async_state   *state,
                                                   void *callback_arg);
 
 typedef void (*io_cleanup_fn)(io_handle *io, uint64 count);
+typedef void (*io_process_completions_fn)(io_handle *io);
 typedef void (*io_wait_all_fn)(io_handle *io);
 typedef platform_status (*io_durable_barrier_fn)(io_handle *io);
 typedef void (*io_register_thread_fn)(io_handle *io);
@@ -105,19 +106,20 @@ typedef void *(*io_get_context_fn)(io_handle *io);
  * An abstract IO interface, holding different IO Ops function pointers.
  */
 typedef struct io_ops {
-   CALL_MIGHT_WAIT io_read_fn              read;
-   CALL_MIGHT_WAIT io_write_fn             write;
-   CALL_MIGHT_SPIN io_range_is_readable_fn range_is_readable;
-   io_async_state_init_fn                  async_state_init;
-   CALL_MIGHT_WAIT io_cleanup_fn           cleanup;
-   CALL_MIGHT_WAIT io_wait_all_fn          wait_all;
-   CALL_MIGHT_WAIT io_durable_barrier_fn   durable_barrier;
-   io_register_thread_fn                   register_thread;
-   io_deregister_thread_fn                 deregister_thread;
-   io_max_latency_elapsed_fn               max_latency_elapsed;
-   io_print_stats_fn                       print_stats;
-   io_reset_stats_fn                       reset_stats;
-   io_get_context_fn                       get_context;
+   CALL_MIGHT_WAIT io_read_fn                read;
+   CALL_MIGHT_WAIT io_write_fn               write;
+   CALL_MIGHT_SPIN io_range_is_readable_fn   range_is_readable;
+   io_async_state_init_fn                    async_state_init;
+   CALL_MIGHT_WAIT io_cleanup_fn             cleanup;
+   CALL_MIGHT_WAIT io_process_completions_fn process_completions;
+   CALL_MIGHT_WAIT io_wait_all_fn            wait_all;
+   CALL_MIGHT_WAIT io_durable_barrier_fn     durable_barrier;
+   io_register_thread_fn                     register_thread;
+   io_deregister_thread_fn                   deregister_thread;
+   io_max_latency_elapsed_fn                 max_latency_elapsed;
+   io_print_stats_fn                         print_stats;
+   io_reset_stats_fn                         reset_stats;
+   io_get_context_fn                         get_context;
 } io_ops;
 
 /*
@@ -279,6 +281,16 @@ io_cleanup(io_handle *io, uint64 count)
    return io->ops->cleanup(io, count);
 }
 
+/*
+ * Process the completions which have already arrived. This does not wait for
+ * others, so it returns even if the device is broken. It does not yield either.
+ */
+MIGHT_WAIT RAW_WAIT static inline void
+io_process_completions(io_handle *io)
+{
+   return io->ops->process_completions(io);
+}
+
 // Wait until we have seen each process's I/O be quiescent.
 //
 // This means that all I/Os that were in-flight at the start of this call are
@@ -401,3 +413,17 @@ io_handle_destroy(io_handle *ioh);
  */
 MIGHT_WAIT void
 io_handle_detach(io_handle *ioh);
+
+/*
+ * Lock the file or device, so that this fails for every other handle which has
+ * it open, in any process. Returns EBUSY if another handle has locked it.
+ *
+ * The lock belongs to the handle, and so to all processes which have that. It
+ * ends when one of them unlocks it, or when the last of them has detached from
+ * the handle, destroyed it, or ended in any way.
+ */
+platform_status
+io_handle_try_lock(io_handle *ioh);
+
+void
+io_handle_unlock(io_handle *ioh);

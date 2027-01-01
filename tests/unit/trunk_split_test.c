@@ -89,6 +89,7 @@ split_test_incorporate(trunk_context *context, uint64 branch)
 
 CTEST_DATA(trunk_split)
 {
+   splinterdb_env      env;
    splinterdb         *db;
    data_config         data_cfg;
    trunk_context      *context;
@@ -99,18 +100,19 @@ CTEST_DATA(trunk_split)
 CTEST_SETUP(trunk_split)
 {
    default_data_config_init(&data->data_cfg);
+   splinterdb_env_config env_cfg = {.cache_size = 256 * 1024 * 1024};
+   for (int arg = 1; arg < Ctest_argc; arg++) {
+      env_cfg.use_shmem |= strcmp(Ctest_argv[arg], "--use-shmem") == 0;
+   }
+   ASSERT_EQUAL(0, splinterdb_env_init(&data->env, &env_cfg));
    splinterdb_config cfg = {
       .filename                = "trunk_split_test.db",
-      .cache_size              = 256 * 1024 * 1024,
       .disk_size               = 128 * 1024 * 1024,
       .data_cfg                = &data->data_cfg,
       .num_memtable_bg_threads = 0,
       .num_normal_bg_threads   = 0,
    };
-   for (int arg = 1; arg < Ctest_argc; arg++) {
-      cfg.use_shmem |= strcmp(Ctest_argv[arg], "--use-shmem") == 0;
-   }
-   ASSERT_EQUAL(0, splinterdb_create(&cfg, &data->db));
+   ASSERT_EQUAL(0, splinterdb_create(&data->env, &cfg, &data->db));
    core_handle *core  = (core_handle *)splinterdb_get_trunk_handle(data->db);
    data->context      = &core->trunk_context;
    data->original_cfg = data->context->cfg;
@@ -122,6 +124,7 @@ CTEST_TEARDOWN(trunk_split)
 {
    data->context->cfg = data->original_cfg;
    ASSERT_EQUAL(0, splinterdb_close(&data->db, FALSE));
+   ASSERT_EQUAL(0, splinterdb_env_deinit(&data->env));
    platform_deregister_thread();
 }
 

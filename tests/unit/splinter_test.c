@@ -24,7 +24,7 @@
 #include "core.h"
 #include "shard_log.h"
 #include "mini_blob.h"
-#include "clockcache.h"
+#include "one_disk_cache.h"
 #include "allocator.h"
 #include "mini_allocator.h"
 #include "rc_allocator.h"
@@ -683,7 +683,7 @@ CTEST_DATA(splinter)
    system_config           *system_cfg;
    test_workload_config    *workload_cfg;
    io_handle               *io;
-   clockcache              *clock_cache;
+   one_disk_cache          *clock_cache;
    task_system              tasks;
    test_message_generator   gen;
    checkpoint_barrier_fault checkpoint_fault;
@@ -768,7 +768,7 @@ CTEST_SETUP(splinter)
    data->clock_cache = TYPED_MALLOC(data->hid, data->clock_cache);
    ASSERT_TRUE((data->clock_cache != NULL));
 
-   rc = clockcache_init(data->clock_cache,
+   rc = one_disk_cache_init(data->clock_cache,
                         &data->system_cfg->cache_cfg,
                         data->io,
                         (allocator *)&data->al,
@@ -776,7 +776,7 @@ CTEST_SETUP(splinter)
                         data->hid,
                         platform_get_module_id());
 
-   ASSERT_TRUE(SUCCESS(rc), "clockcache_init() failed. ");
+   ASSERT_TRUE(SUCCESS(rc), "one_disk_cache_init() failed. ");
 }
 
 // clang-format on
@@ -788,7 +788,7 @@ CTEST_TEARDOWN(splinter)
 {
    checkpoint_barrier_fault_uninstall(&data->checkpoint_fault);
 
-   clockcache_deinit(data->clock_cache);
+   one_disk_cache_deinit(data->clock_cache);
    platform_free(data->hid, data->clock_cache);
 
    allocator *alp = (allocator *)&data->al;

@@ -56,7 +56,8 @@ typedef struct {
    task_system        tasks;
    io_handle         *io;
    rc_allocator       al;
-   clockcache         cc;
+   clockcache         clock;
+   clockcache_disk    cc;
    blob_key_config    codec;
    btree_config       tree_cfg;
    btree_scratch     *scratch;
@@ -149,8 +150,11 @@ setup(bench *b)
    while (capacity < 8 * b->opt.n * b->opt.bytes)
       capacity *= 2;
    allocator_config_init(&b->al_cfg, &b->io_cfg, capacity);
-   clockcache_config_init(
-      &b->cc_cfg, &b->io_cfg, b->opt.cache_mib * MIB, "/dev/null", TRUE);
+   clockcache_config_init(&b->cc_cfg,
+                          b->io_cfg.page_size,
+                          b->io_cfg.extent_size,
+                          b->opt.cache_mib * MIB,
+                          "/dev/null");
    uint64 workers[NUM_TASK_TYPES] = {0};
    CHECK(task_system_config_init(&b->task_cfg, TRUE, workers));
    b->io = io_handle_create(&b->io_cfg, b->hid);
@@ -158,13 +162,10 @@ setup(bench *b)
    CHECK(task_system_init(&b->tasks, b->hid, &b->task_cfg));
    CHECK(rc_allocator_init(
       &b->al, &b->al_cfg, b->io, b->hid, platform_get_module_id()));
-   CHECK(clockcache_init(&b->cc,
-                         &b->cc_cfg,
-                         b->io,
-                         (allocator *)&b->al,
-                         "blob-keys",
-                         b->hid,
-                         platform_get_module_id()));
+   CHECK(clockcache_init(
+      &b->clock, &b->cc_cfg, "blob-keys", b->hid, platform_get_module_id()));
+   CHECK(
+      clockcache_mount(&b->cc, &b->clock, b->io, (allocator *)&b->al, 0, TRUE));
    CHECK(blob_key_config_init(
       &b->codec, (cache *)&b->cc, b->opt.blob, b->opt.prefix));
    btree_config_init(&b->tree_cfg, &b->cc_cfg.super, &b->codec.data_cfg);
@@ -573,7 +574,8 @@ cleanup:
    free(b.corpus);
    free(b.lengths);
    free(b.order);
-   clockcache_deinit(&b.cc);
+   clockcache_unmount(&b.cc);
+   clockcache_deinit(&b.clock);
    rc_allocator_deinit(&b.al);
    task_system_deinit(&b.tasks);
    io_handle_destroy(b.io);

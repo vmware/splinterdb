@@ -11,8 +11,7 @@
 #include "allocator.h"
 #include "rc_allocator.h"
 #include "cache.h"
-#include "clockcache.h"
-#include "clockcache_map.h"
+#include "one_disk_cache.h"
 #include "mini_allocator.h"
 #include "task.h"
 #include "random.h"
@@ -156,14 +155,16 @@ cache_test_verify_disk_page(cache *cc,
                             uint64 page_size,
                             uint8  expected)
 {
-   clockcache     *clock = (clockcache *)cc;
    buffer_handle   buffer;
    platform_status rc = platform_buffer_init(&buffer, page_size);
    if (!SUCCESS(rc)) {
       return rc;
    }
 
-   rc = io_read(clock->io, platform_buffer_getaddr(&buffer), page_size, addr);
+   rc = io_read(cache_get_io_handle(cc),
+                platform_buffer_getaddr(&buffer),
+                page_size,
+                addr);
    if (SUCCESS(rc)) {
       const uint8 *bytes = platform_buffer_getaddr(&buffer);
       for (uint64 i = 0; i < page_size; i++) {
@@ -551,7 +552,7 @@ test_mini_recover_allocations(allocator_config  *allocator_cfg,
 {
    platform_status rc = STATUS_OK;
    rc_allocator    original, recovery;
-   clockcache      original_cc, recovery_cc;
+   one_disk_cache  original_cc, recovery_cc;
    bool32          original_al_live = FALSE, original_cc_live = FALSE;
    bool32          recovery_al_live = FALSE, recovery_cc_live = FALSE;
    mini_allocator  mini;
@@ -568,13 +569,13 @@ test_mini_recover_allocations(allocator_config  *allocator_cfg,
    }
    original_al_live = TRUE;
 
-   rc = clockcache_init(&original_cc,
-                        cache_cfg,
-                        io,
-                        (allocator *)&original,
-                        "test",
-                        hid,
-                        platform_get_module_id());
+   rc = one_disk_cache_init(&original_cc,
+                            cache_cfg,
+                            io,
+                            (allocator *)&original,
+                            "test",
+                            hid,
+                            platform_get_module_id());
    if (!SUCCESS(rc)) {
       goto cleanup;
    }
@@ -602,7 +603,7 @@ test_mini_recover_allocations(allocator_config  *allocator_cfg,
 
    /* Durably persist before "crashing": recovery must see real disk state. */
    cache_flush(original_ccp);
-   clockcache_deinit(&original_cc);
+   one_disk_cache_deinit(&original_cc);
    original_cc_live = FALSE;
    rc               = allocator_persist((allocator *)&original, NULL);
    if (!SUCCESS(rc)) {
@@ -630,13 +631,13 @@ test_mini_recover_allocations(allocator_config  *allocator_cfg,
       goto cleanup;
    }
 
-   rc = clockcache_init(&recovery_cc,
-                        cache_cfg,
-                        io,
-                        (allocator *)&recovery,
-                        "test",
-                        hid,
-                        platform_get_module_id());
+   rc = one_disk_cache_init(&recovery_cc,
+                            cache_cfg,
+                            io,
+                            (allocator *)&recovery,
+                            "test",
+                            hid,
+                            platform_get_module_id());
    if (!SUCCESS(rc)) {
       goto cleanup;
    }
@@ -684,13 +685,13 @@ cleanup:
       mini_release(&mini);
    }
    if (recovery_cc_live) {
-      clockcache_deinit(&recovery_cc);
+      one_disk_cache_deinit(&recovery_cc);
    }
    if (recovery_al_live) {
       rc_allocator_deinit(&recovery);
    }
    if (original_cc_live) {
-      clockcache_deinit(&original_cc);
+      one_disk_cache_deinit(&original_cc);
    }
    if (original_al_live) {
       rc_allocator_deinit(&original);
@@ -2129,28 +2130,29 @@ prefetch_waiter_callback(void *arg)
 }
 
 static void
-test_cache_prefetch_early_wakeup(clockcache *clock)
+test_cache_prefetch_early_wakeup(clockcache_disk *disk)
 {
-   cache     *cc = (cache *)clock;
-   allocator *al = cache_get_allocator(cc);
-   uint64     addr;
-   uint64     page_size = cache_page_size(cc);
+   clockcache *clock = disk->cc;
+   cache      *cc    = (cache *)disk;
+   allocator  *al    = cache_get_allocator(cc);
+   uint64      addr;
+   uint64      page_size = cache_page_size(cc);
    platform_assert_status_ok(allocator_alloc(al, &addr, PAGE_TYPE_MISC));
    buffer_handle buffer;
    platform_assert_status_ok(platform_buffer_init(&buffer, page_size));
    memset(platform_buffer_getaddr(&buffer), 'B', page_size);
    platform_assert_status_ok(
-      io_write(clock->io, platform_buffer_getaddr(&buffer), page_size, addr));
+      io_write(disk->io, platform_buffer_getaddr(&buffer), page_size, addr));
 
-   io_wait_all(clock->io);
+   io_wait_all(disk->io);
    ZERO_CONTENTS(&delayed_prefetch);
-   delayed_prefetch.saved_ops = clock->io->ops;
-   io_ops held_ops            = *clock->io->ops;
+   delayed_prefetch.saved_ops = disk->io->ops;
+   io_ops held_ops            = *disk->io->ops;
    held_ops.async_state_init  = delayed_prefetch_init;
-   clock->io->ops             = &held_ops;
+   disk->io->ops              = &held_ops;
    cache_prefetch_page(cc, addr, PAGE_TYPE_MISC);
    platform_assert(delayed_prefetch.pending != NULL);
-   uint32 entry_number = clockcache_map_lookup(&clock->map, addr);
+   uint32 entry_number = test_find_entry(disk, addr);
    platform_assert(entry_number < clock->cfg->page_capacity);
    clockcache_entry *entry = &clock->entry[entry_number];
    // Simulate stale bytes left by the prior occupant of this cache entry.
@@ -2189,11 +2191,11 @@ test_cache_prefetch_early_wakeup(clockcache *clock)
       delayed_prefetch.pending, &iov_count);
    platform_assert(iov_count == 1 && iov[0].iov_len == page_size);
    platform_assert_status_ok(
-      io_read(clock->io, iov[0].iov_base, page_size, addr));
+      io_read(disk->io, iov[0].iov_base, page_size, addr));
    delayed_prefetch.completed = TRUE;
    delayed_prefetch.callback(delayed_prefetch.callback_arg);
    delayed_prefetch.pending = NULL;
-   clock->io->ops           = delayed_prefetch.saved_ops;
+   disk->io->ops            = delayed_prefetch.saved_ops;
 
    for (uint32 i = 0; i < ARRAY_SIZE(waiters); i++) {
       platform_assert(waiters[i].callbacks == 3);
@@ -2356,21 +2358,22 @@ cache_batch_test_wait(cache_batch_test *test, bool32 *condition)
 }
 
 static void
-test_cache_idle_batches(clockcache *main_cc, platform_heap_id hid)
+test_cache_idle_batches(clockcache_disk *main_disk, platform_heap_id hid)
 {
    // Use a separate, small cache so this test does not depend on the stress
    // test's size, clock position, or worker scheduling.
-   clockcache_config cfg = *main_cc->cfg;
-   cfg.page_capacity     = MAX(256, main_cc->cfg->pages_per_extent);
-   cfg.capacity = cfg.page_capacity * cache_page_size((cache *)main_cc);
-   clockcache cc;
-   platform_assert_status_ok(clockcache_init(&cc,
-                                             &cfg,
-                                             main_cc->io,
-                                             main_cc->al,
-                                             "idle batches",
-                                             hid,
-                                             platform_get_module_id()));
+   clockcache_config cfg = *main_disk->cc->cfg;
+   cfg.page_capacity     = MAX(256, cfg.pages_per_extent);
+   cfg.capacity          = cfg.page_capacity * cfg.page_size;
+   allocator     *al     = main_disk->al;
+   one_disk_cache cc;
+   platform_assert_status_ok(one_disk_cache_init(&cc,
+                                                 &cfg,
+                                                 main_disk->io,
+                                                 al,
+                                                 "idle batches",
+                                                 hid,
+                                                 platform_get_module_id()));
    uint64      *addrs = TYPED_ARRAY_MALLOC(hid, addrs, cfg.page_capacity);
    page_handle *pages = TYPED_ARRAY_MALLOC(hid, pages, cfg.page_capacity);
    platform_assert(addrs != NULL && pages != NULL);
@@ -2380,12 +2383,12 @@ test_cache_idle_batches(clockcache *main_cc, platform_heap_id hid)
                             .page_capacity = cfg.page_capacity};
    platform_assert_status_ok(platform_condvar_init(&test.cv, FALSE));
    platform_assert_status_ok(
-      allocator_alloc(cc.al, &test.idle_addr, PAGE_TYPE_MISC));
+      allocator_alloc(al, &test.idle_addr, PAGE_TYPE_MISC));
    uint64 page_size        = cache_page_size(test.cc);
    uint64 pages_per_extent = cache_config_pages_per_extent(&cfg.super);
    for (uint32 i = 0; i < test.page_capacity; i += pages_per_extent) {
       uint64 base;
-      platform_assert_status_ok(allocator_alloc(cc.al, &base, PAGE_TYPE_MISC));
+      platform_assert_status_ok(allocator_alloc(al, &base, PAGE_TYPE_MISC));
       for (uint32 j = 0; j < pages_per_extent; j++) {
          addrs[i + j] = base + j * page_size;
       }
@@ -2419,26 +2422,26 @@ test_cache_idle_batches(clockcache *main_cc, platform_heap_id hid)
       }
    }
    for (uint32 i = 0; i < test.page_capacity; i += pages_per_extent) {
-      platform_assert(allocator_dec_ref(cc.al, addrs[i], PAGE_TYPE_MISC)
+      platform_assert(allocator_dec_ref(al, addrs[i], PAGE_TYPE_MISC)
                       == AL_NO_REFS);
-      platform_assert(allocator_dec_ref(cc.al, addrs[i], PAGE_TYPE_MISC)
+      platform_assert(allocator_dec_ref(al, addrs[i], PAGE_TYPE_MISC)
                       == AL_FREE);
    }
-   platform_assert(allocator_dec_ref(cc.al, test.idle_addr, PAGE_TYPE_MISC)
+   platform_assert(allocator_dec_ref(al, test.idle_addr, PAGE_TYPE_MISC)
                    == AL_NO_REFS);
-   platform_assert(allocator_dec_ref(cc.al, test.idle_addr, PAGE_TYPE_MISC)
+   platform_assert(allocator_dec_ref(al, test.idle_addr, PAGE_TYPE_MISC)
                    == AL_FREE);
    platform_condvar_destroy(&test.cv);
    platform_free(hid, pages);
    platform_free(hid, addrs);
-   clockcache_deinit(&cc);
+   one_disk_cache_deinit(&cc);
    platform_default_log(
       "cache_test: idle and exited batch owners test passed\n");
 }
 
 #if SPLINTER_DEBUG
 typedef struct {
-   clockcache      *clock;
+   cache           *cc;
    platform_heap_id hid;
    uint64           addr;
    uint32           slot;
@@ -2494,8 +2497,7 @@ static void
 cache_admission_loader(void *arg)
 {
    cache_admission_race *test = arg;
-   cache                *cc   = (cache *)test->clock;
-   cache_prefetch_page(cc, test->addr, PAGE_TYPE_MISC);
+   cache_prefetch_page(test->cc, test->addr, PAGE_TYPE_MISC);
    platform_condvar_lock(&test->cv);
    test->finished = TRUE;
    platform_condvar_signal(&test->cv);
@@ -2509,7 +2511,7 @@ cache_admission_save_candidate(clockcache *clock,
                                void       *arg)
 {
    cache_admission_race *test = arg;
-   cache                *cc   = (cache *)clock;
+   cache                *cc   = test->cc;
    platform_assert(addr == test->addr && slot == test->slot);
    clock->before_candidate_ref = NULL;
    cache_batch_test_discard(cc, addr);
@@ -2544,30 +2546,32 @@ cache_admission_after_ref_attempt(clockcache *clock,
    // The parked admission lost publication to Y and released X. An old
    // implementation had already accepted a foreign reference to this now
    // free slot, or could have enqueued an async waiter on it.
-   platform_assert(
-      __atomic_load_n(&clock->entry[slot].page.disk_addr, __ATOMIC_RELAXED)
-      == UINT64_MAX);
+   platform_assert(clockcache_entry_key(&clock->entry[slot])
+                   == CC_UNMAPPED_KEY);
    platform_assert(!acquired,
                    "unpublished admission accepted a stale candidate read "
                    "reference before losing duplicate publication");
 }
 
 static void
-test_cache_prefetch_unpublished_admission(clockcache      *main_cc,
+test_cache_prefetch_unpublished_admission(clockcache_disk *main_disk,
                                           platform_heap_id hid)
 {
-   clockcache_config cfg = *main_cc->cfg;
+   clockcache_config cfg = *main_disk->cc->cfg;
    cfg.page_capacity     = 64;
-   cfg.capacity = cfg.page_capacity * cache_page_size((cache *)main_cc);
-   clockcache clock;
-   platform_assert_status_ok(clockcache_init(&clock,
-                                             &cfg,
-                                             main_cc->io,
-                                             main_cc->al,
-                                             "unpublished admission",
-                                             hid,
-                                             platform_get_module_id()));
-   cache       *cc               = (cache *)&clock;
+   cfg.capacity          = cfg.page_capacity * cfg.page_size;
+   io_handle     *io     = main_disk->io;
+   allocator     *al     = main_disk->al;
+   one_disk_cache small;
+   platform_assert_status_ok(one_disk_cache_init(&small,
+                                                 &cfg,
+                                                 io,
+                                                 al,
+                                                 "unpublished admission",
+                                                 hid,
+                                                 platform_get_module_id()));
+   clockcache  *clock            = &small.clock;
+   cache       *cc               = (cache *)&small;
    const uint64 page_size        = cache_page_size(cc);
    const uint64 pages_per_extent = cache_extent_size(cc) / page_size;
    uint64       extents[66];
@@ -2575,22 +2579,21 @@ test_cache_prefetch_unpublished_admission(clockcache      *main_cc,
    platform_assert(num_extents <= ARRAY_SIZE(extents));
    for (uint64 i = 0; i < num_extents; i++) {
       platform_assert_status_ok(
-         allocator_alloc(clock.al, &extents[i], PAGE_TYPE_MISC));
+         allocator_alloc(al, &extents[i], PAGE_TYPE_MISC));
    }
    buffer_handle buffer;
    platform_assert_status_ok(platform_buffer_init(&buffer, page_size));
    void *bytes = platform_buffer_getaddr(&buffer);
    {
       memset(bytes, 'A', page_size);
-      platform_assert_status_ok(
-         io_write(clock.io, bytes, page_size, extents[0]));
+      platform_assert_status_ok(io_write(io, bytes, page_size, extents[0]));
       page_handle victim =
          test_cache_get_page(cc, extents[0], TRUE, PAGE_TYPE_MISC);
       cache_admission_race test = {
-         .clock = &clock,
-         .hid   = hid,
-         .addr  = extents[0],
-         .slot  = (clockcache_entry *)victim.page - clock.entry,
+         .cc   = cc,
+         .hid  = hid,
+         .addr = extents[0],
+         .slot = (clockcache_entry *)victim.page - clock->entry,
       };
       platform_assert_status_ok(platform_condvar_init(&test.cv, FALSE));
       cache_unget(cc, &victim);
@@ -2599,27 +2602,27 @@ test_cache_prefetch_unpublished_admission(clockcache      *main_cc,
       for (uint64 i = 0; i < ARRAY_SIZE(guards); i++) {
          uint64 addr = extents[1 + i / pages_per_extent]
                        + (i % pages_per_extent) * page_size;
-         platform_assert_status_ok(io_write(clock.io, bytes, page_size, addr));
+         platform_assert_status_ok(io_write(io, bytes, page_size, addr));
          guards[i] = test_cache_get_page(cc, addr, TRUE, PAGE_TYPE_MISC);
       }
-      test.guard_to_release                 = &guards[0];
-      clock.before_candidate_ref            = cache_admission_save_candidate;
-      clock.before_candidate_ref_arg        = &test;
-      clock.before_prefetch_publish         = cache_admission_before_publish;
-      clock.before_prefetch_publish_arg     = &test;
-      clock.after_candidate_ref_attempt     = cache_admission_after_ref_attempt;
-      clock.after_candidate_ref_attempt_arg = &test;
+      test.guard_to_release              = &guards[0];
+      clock->before_candidate_ref        = cache_admission_save_candidate;
+      clock->before_candidate_ref_arg    = &test;
+      clock->before_prefetch_publish     = cache_admission_before_publish;
+      clock->before_prefetch_publish_arg = &test;
+      clock->after_candidate_ref_attempt = cache_admission_after_ref_attempt;
+      clock->after_candidate_ref_attempt_arg = &test;
       page_handle     result;
       platform_status rc =
          cache_get(cc, test.addr, FALSE, PAGE_TYPE_MISC, &result);
       platform_assert(STATUS_IS_EQ(rc, STATUS_BUSY)
                       && page_handle_is_null(&result) && test.attempted);
       platform_assert_status_ok(platform_thread_join(&test.loader));
-      clock.before_prefetch_publish     = NULL;
-      clock.after_candidate_ref_attempt = NULL;
+      clock->before_prefetch_publish     = NULL;
+      clock->after_candidate_ref_attempt = NULL;
       platform_assert(
          cache_get_read_ref(
-            cc, &(page_handle){.page = &clock.entry[test.slot].page})
+            cc, &(page_handle){.page = &clock->entry[test.slot].page})
          == 0);
       platform_assert(page_handle_addr(&test.winner) == test.addr);
       for (uint64 i = 0; i < page_size; i++) {
@@ -2635,13 +2638,13 @@ test_cache_prefetch_unpublished_admission(clockcache      *main_cc,
       platform_condvar_destroy(&test.cv);
    }
    for (uint64 i = 0; i < num_extents; i++) {
-      platform_assert(allocator_dec_ref(clock.al, extents[i], PAGE_TYPE_MISC)
+      platform_assert(allocator_dec_ref(al, extents[i], PAGE_TYPE_MISC)
                       == AL_NO_REFS);
-      platform_assert(allocator_dec_ref(clock.al, extents[i], PAGE_TYPE_MISC)
+      platform_assert(allocator_dec_ref(al, extents[i], PAGE_TYPE_MISC)
                       == AL_FREE);
    }
    platform_assert_status_ok(platform_buffer_deinit(&buffer));
-   clockcache_deinit(&clock);
+   one_disk_cache_deinit(&small);
    platform_default_log(
       "cache_test: unpublished prefetch admission race passed\n");
 }
@@ -2770,27 +2773,28 @@ cache_test(int argc, char *argv[])
       &al, &system_cfg.allocator_cfg, io, hid, platform_get_module_id()));
    test_rc_allocator_bounded_scan(&al);
 
-   clockcache *cc = TYPED_MALLOC(hid, cc);
-   rc             = clockcache_init(cc,
-                        &system_cfg.cache_cfg,
-                        io,
-                        (allocator *)&al,
-                        "test",
-                        hid,
-                        platform_get_module_id());
+   one_disk_cache *cc = TYPED_MALLOC(hid, cc);
+   rc                 = one_disk_cache_init(cc,
+                            &system_cfg.cache_cfg,
+                            io,
+                            (allocator *)&al,
+                            "test",
+                            hid,
+                            platform_get_module_id());
    platform_assert_status_ok(rc);
+   cc->disk.use_stats = system_cfg.splinter_cfg.use_stats;
 
    cache *ccp = (cache *)cc;
 
    if (prefetch_admission) {
 #if SPLINTER_DEBUG
-      test_cache_prefetch_unpublished_admission(cc, hid);
+      test_cache_prefetch_unpublished_admission(&cc->disk, hid);
 #else
       platform_error_log("--prefetch-admission requires SPLINTER_DEBUG\n");
       rc = STATUS_BAD_PARAM;
 #endif
    } else if (batch) {
-      test_cache_idle_batches(cc, hid);
+      test_cache_idle_batches(&cc->disk, hid);
    } else if (benchmark) {
       rc = test_cache_flush(ccp,
                             &system_cfg.cache_cfg,
@@ -2853,14 +2857,14 @@ cache_test(int argc, char *argv[])
       // The next test needs a prefetch, but the cache may skip one if it cannot
       // allocate memory for it.
       platform_memory_fault_disable();
-      test_cache_prefetch_early_wakeup(cc);
-      test_cache_idle_batches(cc, hid);
+      test_cache_prefetch_early_wakeup(&cc->disk);
+      test_cache_idle_batches(&cc->disk, hid);
    } else {
       rc = test_cache_basic(ccp, &system_cfg.cache_cfg, hid);
    }
    platform_assert_status_ok(rc);
 
-   clockcache_deinit(cc);
+   one_disk_cache_deinit(cc);
    platform_free(hid, cc);
    rc_allocator_deinit(&al);
    test_deinit_task_system(&ts);

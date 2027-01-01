@@ -390,18 +390,11 @@ scan_benchmark_make_config(const master_config *master_cfg,
 {
    *cfg = (splinterdb_config){
       .filename                 = master_cfg->io_filename,
-      .cache_size               = master_cfg->cache_capacity,
       .disk_size                = master_cfg->allocator_capacity,
       .data_cfg                 = data_cfg,
-      .use_shmem                = master_cfg->use_shmem,
-      .shmem_size               = master_cfg->shmem_size,
-      .page_size                = master_cfg->page_size,
-      .extent_size              = master_cfg->extent_size,
       .io_flags                 = master_cfg->io_flags,
       .io_perms                 = master_cfg->io_perms,
       .io_async_queue_depth     = master_cfg->io_async_queue_depth,
-      .cache_use_stats          = master_cfg->use_stats,
-      .cache_logfile            = master_cfg->cache_logfile,
       .num_memtable_bg_threads  = master_cfg->num_memtable_bg_threads,
       .num_normal_bg_threads    = master_cfg->num_normal_bg_threads,
       .btree_rough_count_height = master_cfg->btree_rough_count_height,
@@ -434,7 +427,8 @@ scan_benchmark_close(splinterdb **kvs, int rc)
 }
 
 static int
-scan_benchmark_load_database(const splinterdb_config *cfg,
+scan_benchmark_load_database(splinterdb_env          *env,
+                             const splinterdb_config *cfg,
                              uint64                   num_records,
                              uint64                   value_size,
                              bool32                   random_load_order,
@@ -442,7 +436,7 @@ scan_benchmark_load_database(const splinterdb_config *cfg,
                              uint64                   seed)
 {
    splinterdb *kvs = NULL;
-   int         rc  = splinterdb_create(cfg, &kvs);
+   int         rc  = splinterdb_create(env, cfg, &kvs);
    if (rc != 0) {
       return rc;
    }
@@ -511,10 +505,10 @@ scan_benchmark_load_database(const splinterdb_config *cfg,
  * cold, so this exercises the btree-iterator prefetch path under compaction.
  */
 static int
-scan_benchmark_run_optimize(const splinterdb_config *cfg)
+scan_benchmark_run_optimize(splinterdb_env *env, const splinterdb_config *cfg)
 {
    splinterdb *kvs = NULL;
-   int         rc  = splinterdb_open(cfg, &kvs);
+   int         rc  = splinterdb_open(env, cfg, &kvs);
    if (rc != 0) {
       return rc;
    }
@@ -537,13 +531,14 @@ scan_benchmark_run_optimize(const splinterdb_config *cfg)
 }
 
 static int
-scan_benchmark_run_scan(const splinterdb_config *cfg,
+scan_benchmark_run_scan(splinterdb_env          *env,
+                        const splinterdb_config *cfg,
                         bool                     print_lookup_stats,
                         uint64                   expected_records,
                         bool32                   backwards_scan)
 {
    splinterdb *kvs = NULL;
-   int         rc  = splinterdb_open(cfg, &kvs);
+   int         rc  = splinterdb_open(env, cfg, &kvs);
    if (rc != 0) {
       return rc;
    }
@@ -622,7 +617,8 @@ scan_benchmark_run_scan(const splinterdb_config *cfg,
 }
 
 static int
-scan_benchmark_run_repeated_scans(const splinterdb_config *cfg,
+scan_benchmark_run_repeated_scans(splinterdb_env          *env,
+                                  const splinterdb_config *cfg,
                                   bool                     print_lookup_stats,
                                   uint64                   expected_records,
                                   uint64                   scan_length,
@@ -633,7 +629,7 @@ scan_benchmark_run_repeated_scans(const splinterdb_config *cfg,
                                   uint64                   seed)
 {
    splinterdb *kvs = NULL;
-   int         rc  = splinterdb_open(cfg, &kvs);
+   int         rc  = splinterdb_open(env, cfg, &kvs);
    if (rc != 0) {
       return rc;
    }
@@ -796,6 +792,7 @@ scan_benchmark(int argc, char *argv[])
    master_config          master_cfg;
    test_workload_config   workload_cfg;
    data_config            default_data_cfg;
+   splinterdb_env         env;
    splinterdb_config      cfg;
    int                    rc = 0;
 
@@ -866,33 +863,48 @@ scan_benchmark(int argc, char *argv[])
       options.backwards_scan,
       master_cfg.seed);
 
+   splinterdb_env_config env_cfg = {
+      .cache_size  = master_cfg.cache_capacity,
+      .page_size   = master_cfg.page_size,
+      .extent_size = master_cfg.extent_size,
+      .use_shmem   = master_cfg.use_shmem,
+      .shmem_size  = master_cfg.use_shmem ? master_cfg.shmem_size : 0,
+   };
+   rc = splinterdb_env_init(&env, &env_cfg);
+   if (rc != 0) {
+      goto out;
+   }
+
    if (options.mode == SCAN_BENCHMARK_LOAD_AND_SCAN
        || options.mode == SCAN_BENCHMARK_INIT_ONLY)
    {
       scan_benchmark_make_config(&master_cfg, &default_data_cfg, &cfg, FALSE);
-      rc = scan_benchmark_load_database(&cfg,
+      rc = scan_benchmark_load_database(&env,
+                                        &cfg,
                                         master_cfg.num_inserts,
                                         workload_cfg.message_size,
                                         options.random_load_order,
                                         options.splinter_random_keys,
                                         master_cfg.seed);
       if (rc != 0 || options.mode == SCAN_BENCHMARK_INIT_ONLY) {
-         goto out;
+         goto deinit_env;
       }
    }
 
    scan_benchmark_make_config(&master_cfg, &default_data_cfg, &cfg, TRUE);
    if (options.mode == SCAN_BENCHMARK_OPTIMIZE_ONLY) {
-      rc = scan_benchmark_run_optimize(&cfg);
+      rc = scan_benchmark_run_optimize(&env, &cfg);
    } else if (options.scan_count == 1 && options.scan_length == 0
               && !options.random_scan_starts)
    {
-      rc = scan_benchmark_run_scan(&cfg,
+      rc = scan_benchmark_run_scan(&env,
+                                   &cfg,
                                    master_cfg.use_stats,
                                    master_cfg.num_inserts,
                                    options.backwards_scan);
    } else {
-      rc = scan_benchmark_run_repeated_scans(&cfg,
+      rc = scan_benchmark_run_repeated_scans(&env,
+                                             &cfg,
                                              master_cfg.use_stats,
                                              master_cfg.num_inserts,
                                              options.scan_length,
@@ -902,6 +914,15 @@ scan_benchmark(int argc, char *argv[])
                                              options.backwards_scan,
                                              master_cfg.seed);
    }
+
+deinit_env:;
+   int deinit_rc = splinterdb_env_deinit(&env);
+   if (deinit_rc != 0) {
+      platform_error_log("scan_benchmark: could not deinitialize the "
+                         "environment: %d\n",
+                         deinit_rc);
+   }
+   rc = rc != 0 ? rc : deinit_rc;
 
 out:
    if (config_argv != NULL) {
