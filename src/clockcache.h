@@ -48,7 +48,6 @@ typedef struct clockcache_config {
    uint64 extent_mask;
    uint32 page_capacity;
    uint64 batch_capacity;
-   uint64 cacheline_capacity;
    uint64 pages_per_extent;
 } clockcache_config;
 
@@ -215,7 +214,8 @@ struct clockcache {
 
    // Distributed locks (the write bit is in the status uint32 of the entry)
    buffer_handle    rc_bh;
-   volatile uint32 *refcount;
+   volatile uint32 *refcount;  // CC_RC_WIDTH stripes of rc_stride counters
+   uint64           rc_stride; // page_capacity, rounded up
    buffer_handle    pincount_bh;
    volatile uint32 *pincount; // Convenience pointer for pincount_bh
 
@@ -250,6 +250,30 @@ struct clockcache {
 
 _Static_assert(CC_RC_WIDTH <= UINT64_MAX / UINT32_MAX,
                "All reader stripes must fit in a 64-bit sum");
+
+/*
+ * The index of an entry's counters in pincount, and in each stripe of refcount.
+ *
+ * It is the entry number with its low CC_RC_BLOCK_BITS bits rotated, which
+ * keeps threads that use different pages off each other's cache lines.
+ * Consecutive entries are two lines apart, because some CPUs fetch lines in
+ * pairs. Entries which share a line are at least 128 entries apart.
+ */
+#define CC_RC_BLOCK_BITS 12
+#define CC_RC_BLOCK_SIZE (1U << CC_RC_BLOCK_BITS)
+#define CC_RC_SHIFT      5
+
+_Static_assert((sizeof(uint32) << CC_RC_SHIFT) == 2 * PLATFORM_CACHELINE_SIZE,
+               "Consecutive entries must be two cache lines apart");
+
+static inline uint32
+clockcache_get_ref_internal(const clockcache *cc, uint32 entry_number)
+{
+   debug_assert(entry_number < cc->cfg->page_capacity);
+   uint32 in_block = entry_number % CC_RC_BLOCK_SIZE;
+   return entry_number - in_block + (in_block << CC_RC_SHIFT) % CC_RC_BLOCK_SIZE
+          + (in_block >> (CC_RC_BLOCK_BITS - CC_RC_SHIFT));
+}
 
 /*
  *-----------------------------------------------------------------------------

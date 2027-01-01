@@ -462,17 +462,10 @@ clockcache_extent_size(const clockcache *cc)
  *      different cache line from both the ref count for entry 1 tid 0 and
  *      entry 0 tid 1. This reduces false sharing.
  *
- *      get_ref_internal converts an entry_number and tid to the index in
- *      cc->refcount where the ref count is stored.
+ *      clockcache_get_ref_internal converts an entry_number to the index of
+ *      its counters.
  *-----------------------------------------------------------------------------
  */
-
-static inline uint32
-clockcache_get_ref_internal(clockcache *cc, uint32 entry_number)
-{
-   return entry_number % cc->cfg->cacheline_capacity * PLATFORM_CACHELINE_SIZE
-          + entry_number / cc->cfg->cacheline_capacity;
-}
 
 static inline uint32
 clockcache_get_ref_by_number(clockcache *cc,
@@ -480,10 +473,9 @@ clockcache_get_ref_by_number(clockcache *cc,
                              uint64      counter_no)
 {
    counter_no %= CC_RC_WIDTH;
-   debug_assert(rc_number < cc->cfg->page_capacity);
-   return __atomic_load_n(
-      &cc->refcount[counter_no * cc->cfg->page_capacity + rc_number],
-      __ATOMIC_SEQ_CST);
+   debug_assert(rc_number < cc->rc_stride);
+   return __atomic_load_n(&cc->refcount[counter_no * cc->rc_stride + rc_number],
+                          __ATOMIC_SEQ_CST);
 }
 
 static inline uint32
@@ -512,12 +504,12 @@ clockcache_inc_ref_by_number(clockcache *cc,
                              threadid    counter_no)
 {
    counter_no %= CC_RC_WIDTH;
-   debug_assert(rc_number < cc->cfg->page_capacity);
+   debug_assert(rc_number < cc->rc_stride);
 
-   uint32 count = __atomic_add_fetch(
-      &cc->refcount[counter_no * cc->cfg->page_capacity + rc_number],
-      1,
-      __ATOMIC_SEQ_CST);
+   uint32 count =
+      __atomic_add_fetch(&cc->refcount[counter_no * cc->rc_stride + rc_number],
+                         1,
+                         __ATOMIC_SEQ_CST);
    platform_assert(count <= MAX_READ_REFCOUNT,
                    "Read refcount overflow for entry %u, stripe %lu\n",
                    entry_number,
@@ -540,14 +532,10 @@ clockcache_dec_ref_by_number(clockcache *cc,
    threadid input_counter_no = counter_no;
 
    counter_no %= CC_RC_WIDTH;
-   debug_assert((rc_number < cc->cfg->page_capacity),
-                "Entry number, %lu, is out of allocator "
-                "page capacity range, %u.\n",
-                rc_number,
-                cc->cfg->page_capacity);
+   debug_assert(rc_number < cc->rc_stride);
 
    uint32 refcount = __sync_fetch_and_sub(
-      &cc->refcount[counter_no * cc->cfg->page_capacity + rc_number], 1);
+      &cc->refcount[counter_no * cc->rc_stride + rc_number], 1);
    platform_assert((refcount != 0),
                    "Invalid refcount, %u, before decrement."
                    " input counter_no=%lu, rc_number=%lu, counter_no=%lu\n",
@@ -567,7 +555,7 @@ clockcache_dec_ref(clockcache *cc, uint32 entry_number, threadid counter_no)
 static inline uint32
 clockcache_get_pin_by_number(clockcache *cc, uint64 rc_number)
 {
-   debug_assert(rc_number < cc->cfg->page_capacity);
+   debug_assert(rc_number < cc->rc_stride);
    return __atomic_load_n(&cc->pincount[rc_number], __ATOMIC_SEQ_CST);
 }
 
@@ -582,7 +570,7 @@ static inline void
 clockcache_inc_pin(clockcache *cc, uint32 entry_number)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
-   debug_assert(rc_number < cc->cfg->page_capacity);
+   debug_assert(rc_number < cc->rc_stride);
    uint32 count =
       __atomic_add_fetch(&cc->pincount[rc_number], 1, __ATOMIC_SEQ_CST);
    platform_assert(
@@ -593,7 +581,7 @@ static inline void
 clockcache_dec_pin(clockcache *cc, uint32 entry_number)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
-   debug_assert(rc_number < cc->cfg->page_capacity);
+   debug_assert(rc_number < cc->rc_stride);
    uint32 refcount = __sync_fetch_and_sub(&cc->pincount[rc_number], 1);
    platform_assert(refcount != 0);
 }
@@ -602,7 +590,7 @@ static inline void
 clockcache_reset_pin(clockcache *cc, uint32 entry_number)
 {
    uint64 rc_number = clockcache_get_ref_internal(cc, entry_number);
-   debug_assert(rc_number < cc->cfg->page_capacity);
+   debug_assert(rc_number < cc->rc_stride);
    if (__atomic_load_n(&cc->pincount[rc_number], __ATOMIC_SEQ_CST) != 0) {
       __sync_lock_test_and_set(&cc->pincount[rc_number], 0);
    }
@@ -4378,12 +4366,9 @@ clockcache_init(clockcache        *cc,   // OUT
    uint64 debug_capacity =
       clockcache_multiply_by_page_size(cc, cc->cfg->page_capacity);
    cc->cfg->batch_capacity = cc->cfg->page_capacity / CC_ENTRIES_PER_BATCH;
-   cc->cfg->cacheline_capacity =
-      cc->cfg->page_capacity / PLATFORM_CACHELINE_SIZE;
    cc->cfg->pages_per_extent =
       clockcache_divide_by_page_size(cc, clockcache_extent_size(cc));
 
-   platform_assert(cc->cfg->page_capacity % PLATFORM_CACHELINE_SIZE == 0);
    platform_assert(cc->cfg->capacity == debug_capacity);
    platform_assert(cc->cfg->page_capacity % CC_ENTRIES_PER_BATCH == 0);
 
@@ -4465,8 +4450,8 @@ clockcache_init(clockcache        *cc,   // OUT
    }
 
    /* Each reader stripe has a counter for every cache entry. */
-   size_t refcount_size =
-      sizeof(cc->refcount[0]) * CC_RC_WIDTH * cc->cfg->page_capacity;
+   cc->rc_stride = ROUNDUP((uint64)cc->cfg->page_capacity, CC_RC_BLOCK_SIZE);
+   size_t refcount_size = sizeof(cc->refcount[0]) * CC_RC_WIDTH * cc->rc_stride;
 
    rc = platform_buffer_init(&cc->rc_bh, refcount_size);
    if (!SUCCESS(rc)) {
@@ -4480,11 +4465,11 @@ clockcache_init(clockcache        *cc,   // OUT
 
    /* Separate ref counts for pins */
    rc = platform_buffer_init(&cc->pincount_bh,
-                             cc->cfg->page_capacity * sizeof(cc->pincount[0]));
+                             cc->rc_stride * sizeof(cc->pincount[0]));
    if (!SUCCESS(rc)) {
       platform_error_log("clockcache_init: failed to allocate pincounts "
                          "(%lu bytes): %s\n",
-                         cc->cfg->page_capacity * sizeof(cc->pincount[0]),
+                         cc->rc_stride * sizeof(cc->pincount[0]),
                          platform_status_to_string(rc));
       goto alloc_error;
    }
