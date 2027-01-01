@@ -10,6 +10,7 @@
 #pragma once
 
 #include "platform_buffer.h"
+#include "platform_spinlock.h"
 #include "platform_threads.h"
 #include "allocator.h"
 #include "cache.h"
@@ -92,6 +93,7 @@ struct clockcache_entry {
    // Accessed with __atomic builtins and ordered by status transitions.
    volatile uint64  dirty_generation;
    page_type        type;
+   uint32           map_next; // See clockcache_map_overflow
    async_wait_queue waiters;
 #ifdef RECORD_ACQUISITION_STACKS
    int            next_history_record;
@@ -114,12 +116,46 @@ _Static_assert(sizeof(clockcache_batch) == PLATFORM_CACHELINE_SIZE,
                "clockcache_batch must occupy one cache line");
 
 /*
+ * The map from disk addresses to entries. See clockcache_map.h.
+ */
+
+#define CC_MAP_LOG_EXTENT_PAGES 5
+#define CC_MAP_LISTS_PER_LOCK   2
+
+/*
+ * The pages whose homes are in one cache line of the map's table, but which
+ * did not fit into the table. They are in linked lists, which run through
+ * clockcache_entry.map_next.
+ */
+typedef struct clockcache_map_overflow {
+   platform_spinlock lock; // Also serializes insertions of the same page
+   uint32            removals;
+   uint32            first[CC_MAP_LISTS_PER_LOCK];
+} clockcache_map_overflow;
+
+typedef struct clockcache_map {
+   // A lookup of a page in its home slot reads only these.
+   uint32           *slot;
+   clockcache_entry *entry;
+   uint64            slot_mask; // num_slots - 1
+   uint32            tag_mask;
+   uint32            num_entries;
+   uint32            log_page_size;
+
+   uint32                   log_window_size;
+   uint32                   hash_shift;
+   uint64                   num_slots;
+   clockcache_map_overflow *overflow;
+   buffer_handle            slot_bh;
+   buffer_handle            overflow_bh;
+} clockcache_map;
+
+/*
  *----------------------------------------------------------------------
  * clockcache -- A multi-threaded cache using a clock algorithm for eviction
  *
- *      Pages are indexed by a direct mapping, cc->lookup, which is an array.
- *      For a given address, cc->lookup[addr / page_size] returns an
- *      entry_number which can be used to access the metadata and data of the
+ *      cc->map maps the disk address of each page in the cache to an
+ *      entry_number, which can be used to access the metadata and data of the
  *      page.
  *
  *      Each page in the cache has an entry cc->entry[entry_number] with:
@@ -152,8 +188,7 @@ struct clockcache {
    allocator         *al;
    io_handle         *io;
 
-   buffer_handle        lookup_bh;
-   uint32              *lookup; // Convenience pointer for lookup_bh
+   clockcache_map       map;
    buffer_handle        entry_bh;
    clockcache_entry    *entry;   // Convenience pointer for entry_bh
    buffer_handle        data_bh; // actual memory for pages

@@ -670,6 +670,31 @@ CTEST2(splinterdb_quick, test_logged_large_value_replaces_old_value)
    platform_free(data->cfg.heap_id, value_data);
 }
 
+/* The size of the cache does not limit the size of the disk. */
+CTEST2(splinterdb_quick, test_disk_much_larger_than_cache)
+{
+   const int num_keys = 10000;
+   ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
+   data->cfg.cache_size        = 64 * Mega;
+   data->cfg.memtable_capacity = 8 * Mega;
+   data->cfg.disk_size         = 256 * Giga;
+   ASSERT_EQUAL(0, splinterdb_create(&data->cfg, &data->kvsb));
+   ASSERT_EQUAL(0, insert_some_keys(num_keys, data->kvsb));
+
+   ASSERT_EQUAL(0, splinterdb_close(&data->kvsb, FALSE));
+   ASSERT_EQUAL(0, splinterdb_open(&data->cfg, &data->kvsb));
+   splinterdb_iterator *it = NULL;
+   ASSERT_EQUAL(0, splinterdb_iterator_init(data->kvsb, &it));
+   int i = 0;
+   for (; splinterdb_iterator_valid(it); splinterdb_iterator_next(it)) {
+      ASSERT_EQUAL(0, check_current_tuple(it, i));
+      i++;
+   }
+   ASSERT_EQUAL(0, splinterdb_iterator_status(it));
+   ASSERT_EQUAL(num_keys, i);
+   splinterdb_iterator_deinit(it);
+}
+
 /*
  *
  * Basic test case that exercises and validates the basic flow of the

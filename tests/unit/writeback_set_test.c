@@ -24,6 +24,7 @@
 #include "platform_sleep.h"
 #include "rc_allocator.h"
 #include "clockcache.h"
+#include "clockcache_map.h"
 // For the init_*_config_from_master_config() helpers.
 #include "btree_test_common.h"
 #include "writeback_set.h"
@@ -935,7 +936,7 @@ CTEST2(writeback_set, test_failed_load_releases_synchronous_waiter)
    ASSERT_EQUAL(ASYNC_STATUS_RUNNING, cache_get_async(&state));
    /* The async owner holds this entry stable. Wait until the synchronous
     * reader owns its reference before publishing the failed completion. */
-   uint32           entry   = data->cc.lookup[addr / cache_page_size(cc)];
+   uint32           entry   = clockcache_map_lookup(&data->cc.map, addr);
    page_handle      loading = {.page = &data->cc.entry[entry].page};
    sync_read_waiter waiter  = {.cc = cc, .addr = addr};
    platform_thread  thread;
@@ -1210,7 +1211,7 @@ CTEST2(writeback_set, test_extent_with_write_locked_page)
 {
    cache      *cc    = (cache *)&data->cc;
    uint64      addr  = alloc_and_dirty_extent(&data->cc, &data->al);
-   uint32      entry = data->cc.lookup[addr / cache_page_size(cc)];
+   uint32      entry = clockcache_map_lookup(&data->cc.map, addr);
    page_handle page  = test_cache_get_page(cc, addr, TRUE, PAGE_TYPE_MISC);
    cache_writeback_request page_req, extent_req;
 

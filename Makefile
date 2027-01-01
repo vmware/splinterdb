@@ -514,6 +514,7 @@ PLATFORM_IO_SYS = $(OBJDIR)/$(SRCDIR)/$(PLATFORM_DIR)/platform_io.o \
 UTIL_SYS = $(OBJDIR)/$(SRCDIR)/util.o $(PLATFORM_SYS)
 
 CLOCKCACHE_SYS = $(OBJDIR)/$(SRCDIR)/clockcache.o	    \
+                 $(OBJDIR)/$(SRCDIR)/clockcache_map.o \
                  $(OBJDIR)/$(SRCDIR)/allocator.o      \
                  $(OBJDIR)/$(SRCDIR)/rc_allocator.o   \
                  $(OBJDIR)/$(SRCDIR)/rc_allocator_disk.o \
@@ -555,6 +556,8 @@ $(BINDIR)/$(UNITDIR)/rc_allocator_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ) $(PLA
 
 $(BINDIR)/$(UNITDIR)/platform_threads_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ)
 $(BINDIR)/$(UNITDIR)/batch_rwlock_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ) $(OBJDIR)/$(SRCDIR)/batch_rwlock.o
+
+$(BINDIR)/$(UNITDIR)/clockcache_map_test: $(CLOCKCACHE_SYS) $(COMMON_UNIT_TESTOBJ)
 
 $(BINDIR)/$(UNITDIR)/util_test: $(UTIL_SYS)            \
                                 $(COMMON_UNIT_TESTOBJ)
@@ -704,6 +707,7 @@ unit/wait_test:                    $(BINDIR)/$(UNITDIR)/wait_test
 unit/btree_test:                   $(BINDIR)/$(UNITDIR)/btree_test
 unit/btree_stress_test:            $(BINDIR)/$(UNITDIR)/btree_stress_test
 unit/writeback_set_test:           $(BINDIR)/$(UNITDIR)/writeback_set_test
+unit/clockcache_map_test:          $(BINDIR)/$(UNITDIR)/clockcache_map_test
 unit/trunk_async_test:             $(BINDIR)/$(UNITDIR)/trunk_async_test
 unit/trunk_gc_test:                $(BINDIR)/$(UNITDIR)/trunk_gc_test
 unit/merge_test:                   $(BINDIR)/$(UNITDIR)/merge_test

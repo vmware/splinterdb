@@ -12,6 +12,7 @@
 #include "rc_allocator.h"
 #include "cache.h"
 #include "clockcache.h"
+#include "clockcache_map.h"
 #include "mini_allocator.h"
 #include "task.h"
 #include "random.h"
@@ -2149,7 +2150,7 @@ test_cache_prefetch_early_wakeup(clockcache *clock)
    clock->io->ops             = &held_ops;
    cache_prefetch_page(cc, addr, PAGE_TYPE_MISC);
    platform_assert(delayed_prefetch.pending != NULL);
-   uint32 entry_number = clock->lookup[addr / page_size];
+   uint32 entry_number = clockcache_map_lookup(&clock->map, addr);
    platform_assert(entry_number < clock->cfg->page_capacity);
    clockcache_entry *entry = &clock->entry[entry_number];
    // Simulate stale bytes left by the prior occupant of this cache entry.
@@ -2516,7 +2517,7 @@ cache_admission_save_candidate(clockcache *clock,
       &test->loader, FALSE, cache_admission_loader, test, test->hid));
    cache_admission_wait(test, &test->unpublished);
 
-   // X now names A but has not published its mapping. Free one guard so a
+   // X is now reserved for A but not mapped to it. Free one guard so a
    // second loader must publish A in Y while X remains parked.
    cache_unget(cc, test->guard_to_release);
    test->winner = test_cache_get_page(cc, addr, TRUE, PAGE_TYPE_MISC);
