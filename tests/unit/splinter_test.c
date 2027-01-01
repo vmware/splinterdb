@@ -6978,8 +6978,11 @@ CTEST2(splinter, test_automatic_log_barrier_submission_failure_retries)
 
 /* A deferred automatic cut keeps the size hint. With no workers, the
  * first insert then helps the oldest queued barrier, making room for the
- * next insert to retry the cut. */
-CTEST2(splinter, test_automatic_log_barrier_defers_under_pressure)
+ * next insert to retry the cut. If all the previous waits failed, the
+ * automatic submission must first arrange its own prefix retry. */
+static void
+test_automatic_barrier_pressure(struct ctest_splinter_data *data,
+                                bool32                      fail_waits)
 {
    data->system_cfg->splinter_cfg.use_log                   = TRUE;
    data->system_cfg->splinter_cfg.checkpoint_log_size_bytes = UINT64_MAX;
@@ -6998,9 +7001,23 @@ CTEST2(splinter, test_automatic_log_barrier_defers_under_pressure)
    key        k   = key_create(FALSE, 1, "k");
    message    msg =
       message_create_internal(MESSAGE_TYPE_INSERT, NULL, slice_create(1, "v"));
+   if (fail_waits) {
+      checkpoint_barrier_fault_install(&data->checkpoint_fault, data->io);
+      checkpoint_barrier_fault_arm(&data->checkpoint_fault, 0);
+      data->checkpoint_fault.fail_barriers = SHARD_LOG_PACE_START;
+   }
    for (uint64 i = 0; i < SHARD_LOG_PACE_START; i++) {
       ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, i));
-      ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, NULL)));
+      if (fail_waits) {
+         // Consume each pin with a failed sync, leaving no task to help.
+         ASSERT_TRUE(STATUS_IS_EQ(STATUS_IO_ERROR, log_make_durable(spl.log)));
+      } else {
+         ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, NULL)));
+      }
+   }
+   if (fail_waits) {
+      checkpoint_barrier_fault_uninstall(&data->checkpoint_fault);
+      ASSERT_EQUAL(1, log->handle_refs);
    }
    ASSERT_EQUAL(0, log->durable_ticket);
    ASSERT_TRUE(SUCCESS(core_insert(&spl, k, msg, NULL)));
@@ -7014,6 +7031,7 @@ CTEST2(splinter, test_automatic_log_barrier_defers_under_pressure)
       ASSERT_EQUAL(SHARD_LOG_PACE_START,
                    core_durable_barrier_test_cut_frontier(log));
       ASSERT_TRUE(log_group_size_reached(spl.log));
+      ASSERT_EQUAL(SHARD_LOG_PACE_START, log->durable_ticket);
       ASSERT_TRUE(SUCCESS(core_insert(&spl, k, msg, NULL)));
    }
    ASSERT_FALSE(spl.automatic_barrier_submitting);
@@ -7022,6 +7040,16 @@ CTEST2(splinter, test_automatic_log_barrier_defers_under_pressure)
    ASSERT_EQUAL(SHARD_LOG_PACE_START + 1, log->durable_ticket);
    ASSERT_EQUAL(1, log->handle_refs);
    core_destroy(&spl);
+}
+
+CTEST2(splinter, test_automatic_log_barrier_defers_under_pressure)
+{
+   test_automatic_barrier_pressure(data, FALSE);
+}
+
+CTEST2(splinter, test_automatic_log_barrier_retries_after_paced_failures)
+{
+   test_automatic_barrier_pressure(data, TRUE);
 }
 
 /* Hold the first automatic barrier in the device while two insert threads

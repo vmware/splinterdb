@@ -1830,6 +1830,26 @@ shard_log_pin_if_full(log_handle *logh)
    return id - 1;
 }
 
+static log_durable_ticket
+shard_log_pin_for_retry(log_handle *logh)
+{
+   shard_log *log = (shard_log *)logh;
+   // A failed sync can leave the backlog above the pacing threshold
+   // with no queued task to drain it. Only retry when the owner appears
+   // to be alone. A racing new waiter can safely share this ticket.
+   if (__atomic_load_n(&log->handle_refs, __ATOMIC_ACQUIRE) != 1) {
+      return 0;
+   }
+   uint64 id = __atomic_load_n(&log->accepting.id, __ATOMIC_ACQUIRE);
+   if ((id & SHARD_LOG_INSTALL_TERMINAL_BIT)
+       || id - 1 <= shard_log_durable_ticket_load(log))
+   {
+      return 0;
+   }
+   shard_log_handle_ref_acquire(log);
+   return id - 1;
+}
+
 /*
  * Finish the cut or share another installer's ticket. The caller dropped its
  * temporary pin, so look up the group again only after winning the claim.
@@ -2366,6 +2386,7 @@ static log_ops shard_log_ops = {
    .write_reserve          = shard_log_write_reserve,
    .write_finish           = shard_log_write_finish,
    .pin_if_full            = shard_log_pin_if_full,
+   .pin_for_retry          = shard_log_pin_for_retry,
    .make_durable_begin     = shard_log_make_durable_begin,
    .make_durable_wait      = shard_log_make_durable_wait,
    .seal                   = shard_log_seal,

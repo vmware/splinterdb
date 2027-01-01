@@ -146,8 +146,8 @@ typedef platform_status (*log_seal_fn)(log_handle *log);
 /*
  * Release the stream owner's reference. Before calling this, the owner must
  * exclude concurrent preparations, reservations, log_make_durable_begin(),
- * log_pin_if_full() and log_seal() calls, including waiting for any already
- * executing calls to return. No prepared write may remain. Tickets issued
+ * log_pin_if_full(), log_pin_for_retry() and log_seal() calls and wait for
+ * existing calls to return. No prepared write may remain. Tickets issued
  * before deinit may still be consumed by either wait. The handle is otherwise
  * invalid as soon as deinit is called. Deinit writes nothing, so it cannot
  * fail.
@@ -177,6 +177,7 @@ typedef struct log_ops {
    log_write_reserve_fn                 write_reserve;
    log_write_finish_fn                  write_finish;
    log_durable_ticket (*pin_if_full)(log_handle *log);
+   log_durable_ticket (*pin_for_retry)(log_handle *log);
    CALL_MIGHT_WAIT log_make_durable_begin_fn make_durable_begin;
    CALL_MIGHT_WAIT log_make_durable_wait_fn  make_durable_wait;
    CALL_MIGHT_WAIT log_seal_fn               seal;
@@ -288,6 +289,15 @@ static inline log_durable_ticket
 log_pin_if_full(log_handle *log)
 {
    return log->ops->pin_if_full(log);
+}
+
+/* When an automatic cut is deferred and the last waiter failed, retry
+ * the closed prefix without cutting the open group. Same lifetime and
+ * ticket ownership as log_pin_if_full(). */
+static inline log_durable_ticket
+log_pin_for_retry(log_handle *log)
+{
+   return log->ops->pin_for_retry(log);
 }
 
 /*

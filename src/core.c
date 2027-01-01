@@ -4439,13 +4439,18 @@ core_durable_barrier_begin(core_durable_barrier_state *state, log_cut_mode mode)
    // A successful cut pins the log until the matching wait, even if the
    // log rotates before an asynchronous barrier is queued.
    rc = log_make_durable_begin_mode(spl->log, &state->log_ticket, mode);
+   if (state->automatic && STATUS_IS_EQ(rc, STATUS_BUSY)) {
+      // Leave the size hint on the open group. If all waiters failed,
+      // queue a retry of the closed prefix so pacing cannot strand it.
+      state->log_ticket = log_pin_for_retry(spl->log);
+      rc                = STATUS_OK;
+      if (state->log_ticket == 0) {
+         goto end_insert_epoch;
+      }
+   }
    if (SUCCESS(rc)) {
       state->live               = spl->log;
       state->publication_target = publication_target;
-   } else if (state->automatic && STATUS_IS_EQ(rc, STATUS_BUSY)) {
-      // The current group still has its size hint. A later insert can
-      // retry once a waiter has freed space in the ring.
-      rc = STATUS_OK;
    }
 
 end_insert_epoch:
