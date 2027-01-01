@@ -140,24 +140,60 @@ CTEST_TEARDOWN(task_system)
    platform_deregister_thread();
 }
 
-/*
- * ------------------------------------------------------------------------
- * Basic test case: This is a degenerate test case which essentially
- * invokes the create() / destroy() interfaces of the task sub-system.
- * Every other test case will also execute this pair. This test case
- * solely serves the purpose of a minimalistic exerciser of those methods.
- * ------------------------------------------------------------------------
- */
+static void
+assert_no_worker_handles(const task_system *ts)
+{
+   for (task_type type = TASK_TYPE_FIRST; type != NUM_TASK_TYPES; type++) {
+      ASSERT_EQUAL_U(0, ts->group[type].bg.num_threads);
+      ASSERT_NULL(ts->group[type].bg.threads);
+   }
+}
+
 CTEST2(task_system, test_basic_create_destroy)
 {
    threadid main_thread_idx = platform_get_tid();
    ASSERT_EQUAL(main_thread_idx, 0);
+   assert_no_worker_handles(&data->tasks);
 }
 
 static void
 stats_test_task(task *t)
 {
    (void)t;
+}
+
+CTEST2(task_system, help_wait_selects_one_group)
+{
+   task_system *ts = &data->tasks;
+   task         normal, memtable;
+   help_waiter  flush =
+      HELP_WAITER_WITH_BACKOFF(ts, 100, 3200, .task_type = TASK_TYPE_MEMTABLE);
+
+   // No memtable work yet. Leave the normal task queued and back off.
+   task_enqueue(ts, TASK_TYPE_NORMAL, &normal, stats_test_task, FALSE);
+   help_wait(&flush);
+   ASSERT_EQUAL_U(200, flush.state.backoff_ns);
+   ASSERT_TRUE(ts->group[TASK_TYPE_NORMAL].tq.head == &normal);
+
+   // A successful step resets the delay. The default waiter can drain the rest.
+   task_enqueue(ts, TASK_TYPE_MEMTABLE, &memtable, stats_test_task, FALSE);
+   help_wait(&flush);
+   ASSERT_EQUAL_U(100, flush.state.backoff_ns);
+   ASSERT_NULL(ts->group[TASK_TYPE_MEMTABLE].tq.head);
+   ASSERT_TRUE(ts->group[TASK_TYPE_NORMAL].tq.head == &normal);
+   help_waiter any = HELP_WAITER(ts);
+   help_wait(&any);
+   ASSERT_TRUE(task_system_is_quiescent(ts));
+
+   // Selecting the normal queue must bypass the usual memtable priority.
+   task_enqueue(ts, TASK_TYPE_MEMTABLE, &memtable, stats_test_task, FALSE);
+   task_enqueue(ts, TASK_TYPE_NORMAL, &normal, stats_test_task, FALSE);
+   help_waiter compact = HELP_WAITER(ts, .task_type = TASK_TYPE_NORMAL);
+   help_wait(&compact);
+   ASSERT_NULL(ts->group[TASK_TYPE_NORMAL].tq.head);
+   ASSERT_TRUE(ts->group[TASK_TYPE_MEMTABLE].tq.head == &memtable);
+   help_wait(&any);
+   ASSERT_TRUE(task_system_is_quiescent(ts));
 }
 
 CTEST2(task_system, execution_stats_count_each_task_once)
@@ -398,7 +434,50 @@ CTEST2(task_system, test_task_system_creation_with_bg_threads)
    task_system_deinit(&data->tasks);
    platform_status rc = create_task_system_with_bg_threads(data, 2, 4);
    ASSERT_TRUE(SUCCESS(rc));
+   ASSERT_EQUAL_U(2, data->tasks.group[TASK_TYPE_MEMTABLE].bg.num_threads);
+   ASSERT_EQUAL_U(4, data->tasks.group[TASK_TYPE_NORMAL].bg.num_threads);
+   ASSERT_NOT_NULL(data->tasks.group[TASK_TYPE_MEMTABLE].bg.threads);
+   ASSERT_NOT_NULL(data->tasks.group[TASK_TYPE_NORMAL].bg.threads);
+
+   // An opener can stop its workers before another process deinitializes.
+   task_system_stop_threads(&data->tasks);
+   assert_no_worker_handles(&data->tasks);
+   ASSERT_EQUAL_U(1, platform_num_threads());
 }
+
+#if PLATFORM_MEMORY_FAULT_INJECTION
+CTEST2(task_system, worker_handle_allocation_failure)
+{
+   task_system        other;
+   task_system_config cfg                         = {0};
+   cfg.num_background_threads[TASK_TYPE_MEMTABLE] = 1;
+   cfg.num_background_threads[TASK_TYPE_NORMAL]   = 1;
+
+   platform_memory_fault_config saved;
+   platform_memory_fault_config_get(&saved);
+   // Fail each group's allocation, including after the first worker starts.
+   for (uint64 i = 1; i <= 2; i++) {
+      platform_memory_fault_config fault = {
+         .mode         = PLATFORM_MEMORY_FAULT_RANGE,
+         .range_start  = i,
+         .range_count  = 1,
+         .max_failures = 1,
+      };
+      platform_memory_fault_config_set(&fault);
+      platform_memory_fault_enable();
+      platform_status rc = task_system_init(&other, data->hid, &cfg);
+      platform_memory_fault_disable();
+      platform_memory_fault_config_set(&saved);
+
+      ASSERT_TRUE(STATUS_IS_EQ(rc, STATUS_NO_MEMORY));
+      assert_no_worker_handles(&other);
+      ASSERT_EQUAL_U(1, platform_num_threads());
+   }
+
+   ASSERT_TRUE(SUCCESS(task_system_init(&other, data->hid, &cfg)));
+   task_system_deinit(&other);
+}
+#endif
 
 /*
  * ------------------------------------------------------------------------
@@ -418,6 +497,16 @@ CTEST2(task_system, test_use_all_but_one_threads_for_bg_threads)
    // Consume all-but-one available threads with background threads.
    rc = create_task_system_with_bg_threads(data, 1, (MAX_THREADS - 3));
    ASSERT_TRUE(SUCCESS(rc));
+
+   // A second system can start one worker, but must join it and release
+   // its handles when the next worker cannot obtain a thread ID.
+   task_system        other;
+   task_system_config cfg                       = {0};
+   cfg.num_background_threads[TASK_TYPE_NORMAL] = 2;
+   rc = task_system_init(&other, data->hid, &cfg);
+   ASSERT_TRUE(STATUS_IS_EQ(rc, STATUS_BUSY));
+   assert_no_worker_handles(&other);
+   ASSERT_EQUAL_U(MAX_THREADS - 1, platform_num_threads());
 
    threadid main_thread_idx = platform_get_tid();
    ASSERT_EQUAL(0, main_thread_idx, "main_thread_idx=%lu", main_thread_idx);

@@ -45,16 +45,17 @@ log even if a checkpoint later retires that stream. A barrier whose cut races a
 checkpoint also waits for the checkpoint's required superblock publication.
 
 Without a WAL, launch captures the current memtable generation and queues a
-checkpoint covering it. Checkpoint tasks can perform other queued work; they do
-not wait for their own task to become quiescent. A barrier reached recursively
-by that task pump requeues itself, bounding nested wait stack usage. Close
+checkpoint covering it. While waiting for a checkpoint or its publication,
+a queued barrier can run memtable flushes. That lets a single thread make
+progress even with no workers. It leaves the normal queue to other workers
+and foreground callers so it cannot recursively run another barrier. Close
 drains accepted barrier tasks before releasing database state.
 
 Nonblocking launch allocates memory and takes internal locks without performing
 device I/O. If allocation or the log cut fails, the call returns an error and
 leaves the notification idle. Once the cut succeeds, the caller releases the
 insert lock and queues the preallocated task. Enqueueing cannot fail. The task
-consumes the ticket exactly once, even if it has to requeue itself first.
+consumes the ticket exactly once.
 A failed completion is reported through the notification and does not
 establish a durability guarantee.
 

@@ -2,9 +2,9 @@
 
 SplinterDB runs on preemptive threads, and also on schedulers which run each
 thread until it yields. On the latter, a thread which waits without yielding
-stops the thread it waits for, and hangs. To prevent this, all waiting goes
-through [wait.h](../src/wait.h), and this page explains how to choose a wait and
-how the choice is checked.
+stops the thread it waits for, and hangs. To prevent this, the platform provides
+[checked waits](../src/platform_linux/wait.h). The [task system](../src/task.h)
+adds a wait that can run queued work.
 
 ## Choosing a wait
 
@@ -36,6 +36,13 @@ If the right level is not allowed, release everything and start over.
 `yield_wait_bounded()` helps when the waiter holds something that the thread it
 waits for may need: it says when to give up.
 
+A helper can normally run a task from either queue. A caller that only needs
+one queue can restrict its waiter with an optional initializer, for example
+`HELP_WAITER(ts, .task_type = TASK_TYPE_MEMTABLE)`. The same option works
+with `HELP_WAITER_WITH_BACKOFF`. The waiter backs off if the selected queue
+is empty. Check that the selected tasks can make progress with zero workers
+before adding a restriction.
+
 First look for a function owned by the module which owns the condition, such as
 `cache_get_claimed()`, `cache_wait_for_writeback()`, or
 `task_perform_until_quiescent()`. If there is none, consider adding one.
@@ -64,7 +71,7 @@ Clang builds use `-Wthread-safety` to check the second table when they compile,
 no matter how many calls away the wait is.
 
 Every function in the library which might wait has a mark from
-[might_wait.h](../src/might_wait.h), on its first declaration. The first table
+[might_wait.h](../src/platform_linux/might_wait.h), on its first declaration. The first table
 says which one. If a function waits at several levels, use the mark of the
 highest. The following do not compile:
 
