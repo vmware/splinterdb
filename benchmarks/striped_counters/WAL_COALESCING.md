@@ -3,7 +3,8 @@
 On January 1, 2027 we compared `a2c6a0b9f` with `f86418681` on snafu.
 Both versions used the [same ring and insert pacer](WAL_RING.md)
 with 1,024 slots, 32 stripes and a budget of 512 groups. We later
-[removed the pacer](../../docs/thread-state.md#backpressure). This comparison
+[removed the pacer](../../docs/thread-state.md#backpressure) and
+[measured insert stalls under overload](WAL_OVERLOAD.md). This comparison
 isolates coalescing with pacing enabled in both versions. The change lets
 a [queued barrier](../../docs/async-durable-barriers.md) sync a contiguous
 prefix of closed groups on the same WAL. The worker can wait for extra

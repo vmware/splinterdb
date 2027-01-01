@@ -145,6 +145,10 @@ the error before changing the key. A full ring defers an automatic cut.
 An explicit nonblocking cut that needs a successor returns EAGAIN without
 accepting work. Multiple requests can still share the same cut.
 
+In a [stress test with continuous barrier submissions](../benchmarks/striped_counters/WAL_OVERLOAD.md),
+removing insert pacing improved throughput but concentrated most of the
+writer's wait time in the few inserts that encountered a full ring.
+
 The ring bounds the number of groups per stream. Their byte sizes can
 vary, and staging buffers, queued notifications and retired streams still
 consume memory independently.
