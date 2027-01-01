@@ -108,8 +108,8 @@ CTEST_SETUP(btree)
        || !init_io_config_from_master_config(&data->io_cfg, &data->master_cfg)
        || !init_rc_allocator_config_from_master_config(
           &data->allocator_cfg, &data->master_cfg, &data->io_cfg)
-       || !init_clockcache_config_from_master_config(
-          &data->cache_cfg, &data->master_cfg, &data->io_cfg)
+       || !init_clockcache_config_from_master_config(&data->cache_cfg,
+                                                     &data->master_cfg)
        || !init_btree_config_from_master_config(&data->dbtree_cfg,
                                                 &data->master_cfg,
                                                 &data->cache_cfg.super,

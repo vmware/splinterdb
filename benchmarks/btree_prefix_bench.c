@@ -92,7 +92,8 @@ typedef struct {
    platform_heap_id  hid;
    io_handle        *io;
    rc_allocator      al;
-   clockcache        cc;
+   clockcache        clock;
+   clockcache_disk   cc;
    btree_scratch    *scratch;
    tuple            *tuples;
    key              *misses;
@@ -1046,8 +1047,12 @@ setup(benchmark *b)
                   256,
                   b->opt.db);
    allocator_config_init(&b->allocator_cfg, &b->io_cfg, b->opt.disk_mib * MIB);
-   clockcache_config_init(
-      &b->cache_cfg, &b->io_cfg, b->opt.cache_mib * MIB, NULL, false);
+   clockcache_config_init(&b->cache_cfg,
+                          PAGE_BYTES,
+                          EXTENT_BYTES,
+                          b->opt.cache_mib * MIB,
+                          NULL,
+                          false);
    btree_config_init(&b->btree_cfg, &b->cache_cfg.super, &b->data_cfg);
    b->io = io_handle_create(&b->io_cfg, b->hid);
    if (b->io == NULL)
@@ -1061,21 +1066,21 @@ setup(benchmark *b)
    check(rc_allocator_init(
             &b->al, &b->allocator_cfg, b->io, b->hid, platform_get_module_id()),
          "allocator init");
-   check(clockcache_init(&b->cc,
+   check(clockcache_init(&b->clock,
                          &b->cache_cfg,
-                         b->io,
-                         (allocator *)&b->al,
                          "btree-prefix-bench",
                          b->hid,
                          platform_get_module_id()),
          "cache init");
+   check(clockcache_mount(&b->cc, &b->clock, b->io, (allocator *)&b->al, 0),
+         "cache mount");
    /* Preserve contents while faulting each anonymous cache data page in. */
-   prefault_buffer(&b->cc.data_bh);
-   prefault_buffer(&b->cc.map.slot_bh);
-   prefault_buffer(&b->cc.entry_bh);
-   prefault_buffer(&b->cc.rc_bh);
-   prefault_buffer(&b->cc.pincount_bh);
-   prefault_buffer(&b->cc.batch_bh);
+   prefault_buffer(&b->clock.data_bh);
+   prefault_buffer(&b->clock.map.slot_bh);
+   prefault_buffer(&b->clock.entry_bh);
+   prefault_buffer(&b->clock.rc_bh);
+   prefault_buffer(&b->clock.pincount_bh);
+   prefault_buffer(&b->clock.batch_bh);
    b->scratch = TYPED_MANUAL_ZALLOC(
       b->hid, b->scratch, btree_scratch_size(&b->btree_cfg));
    if (b->scratch == NULL)
@@ -1097,7 +1102,7 @@ teardown(benchmark *b)
 {
    platform_free(b->hid, b->scratch);
    io_wait_all(b->io);
-   clockcache_deinit(&b->cc);
+   clockcache_deinit(&b->clock);
    rc_allocator_deinit(&b->al);
    b->io->ops = underlying_io_ops;
    io_handle_destroy(b->io);

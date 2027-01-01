@@ -148,6 +148,46 @@ references follow ordinary update and durability-barrier semantics. Recovery
 reclaims storage that no recovered data references. Keys retain the existing
 size limit; large-key support is separate.
 
+## Sharing a cache
+
+By default, each database has a cache of its own. Several databases can also
+share one. Then the memory goes to the pages which are used most, whichever
+database they belong to.
+
+```c
+splinterdb_cache_config cache_cfg = {.cache_size = 4UL << 30};
+splinterdb_cache       *cache;
+int                     rc = splinterdb_cache_create(&cache_cfg, &cache);
+...
+first_cfg.cache  = cache; // instead of first_cfg.cache_size
+second_cfg.cache = cache;
+rc = splinterdb_open(&first_cfg, &first);
+...
+rc = splinterdb_open(&second_cfg, &second);
+...
+rc = splinterdb_close(&first, FALSE);
+rc = splinterdb_close(&second, FALSE);
+rc = splinterdb_cache_destroy(&cache);
+```
+
+- Databases can be opened and closed while others in the same cache are in use.
+
+- The memtables of all databases must fit into the cache at once. Each database
+  needs room for 8 times its `memtable_capacity`. If that is not left,
+  `splinterdb_create()` and `splinterdb_open()` return `ENOSPC`. So reduce the
+  `memtable_capacity` if many databases share a cache.
+
+- Each database has background threads of its own, if you configure any. A
+  process can have at most 64 threads which use SplinterDB, including these. So
+  with many databases, use few or none of them.
+
+- There are no quotas. A database which reads a lot can push out the pages of
+  the others.
+
+- If the disk of one database no longer accepts writes, its changes stay in the
+  cache, and can fill it up. Then the others have to wait, too. To prevent that,
+  close the broken one with `splinterdb_close(&db, TRUE)`, which drops them.
+
 ## Sharing a database with forked processes
 
 Set `use_shmem` in the `splinterdb_config` to put a database in shared memory.
@@ -181,6 +221,19 @@ A database which is not in shared memory cannot be shared. While it is open, onl
 fork children that call `exec()`, or that end without using SplinterDB. They
 cannot use any other database either: the functions return `ENOTSUP`.
 
+If databases in shared memory [share a cache](#sharing-a-cache), that must be in
+shared memory, too. Set `use_shmem` in the `splinterdb_cache_config`. Then
+processes share the cache as well, and all of the above holds for it. There are
+two more rules.
+
+- Open all databases in the cache before the first fork. After that, no process
+  can open another one in it: the functions return `ENOTSUP`. But each process
+  can create more caches.
+
+- Each process should destroy the cache after it has closed the databases in it.
+  As long as a process has the cache, it can have to write back changes to all
+  of its databases, even to one that it has closed.
+
 ### When a process ends without closing its databases
 
 No matter how it ends, the other processes never get wrong data. But they may
@@ -199,6 +252,10 @@ the other one has left in memory. So the next `splinterdb_open()` has to find ou
 which space is in use, which takes longer. If the last process ends without
 closing the database, the next open also has to replay the log, as after any
 crash.
+
+If databases share a cache, those that the process had open stay in it until all
+other processes have destroyed the cache or ended. Until then, nobody can open
+these databases again: `splinterdb_open()` returns `EBUSY`.
 
 ## Example programs
 - [`tests/unit/splinterdb_quick_test.c`](../tests/unit/splinterdb_quick_test.c) covers

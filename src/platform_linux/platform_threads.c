@@ -50,6 +50,7 @@ typedef struct process_state {
    uint64 num_fork_forbidden;
    // An ancestor of this process forked while that was forbidden.
    bool32 forked_while_forbidden;
+   uint64 num_forks;
 } process_state;
 
 static process_state this_process;
@@ -187,6 +188,7 @@ process_before_fork(void)
       __atomic_store_n(&id_alloc->is_shared, TRUE, __ATOMIC_RELAXED);
    }
    platform_spin_lock(&this_process.lock);
+   __atomic_fetch_add(&this_process.num_forks, 1, __ATOMIC_SEQ_CST);
 }
 
 LEAVES_SPIN_SECTION static void
@@ -209,11 +211,13 @@ process_after_fork_child(void)
 
    bool32 forbidden = this_process.forked_while_forbidden
                       || this_process.num_fork_forbidden != 0;
-   process_counter *counters = this_process.counters;
+   process_counter *counters  = this_process.counters;
+   uint64           num_forks = this_process.num_forks;
    platform_spin_unlock(&this_process.lock);
    process_state_init();
    this_process.forked_while_forbidden = forbidden;
    this_process.counters               = counters;
+   this_process.num_forks              = num_forks;
 }
 
 MIGHT_WAIT static void
@@ -632,6 +636,15 @@ platform_allow_fork(void)
    platform_assert(0 < this_process.num_fork_forbidden);
    this_process.num_fork_forbidden--;
    platform_spin_unlock(&this_process.lock);
+}
+
+uint64
+platform_get_num_forks(void)
+{
+   // Before this, forks are not counted.
+   platform_status rc = process_init_if_needed();
+   platform_assert_status_ok(rc);
+   return __atomic_load_n(&this_process.num_forks, __ATOMIC_SEQ_CST);
 }
 
 /******************************************************************************

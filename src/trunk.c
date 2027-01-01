@@ -6794,6 +6794,7 @@ cleanup_new_indexes:
  * flushing
  ***********************************/
 
+// Counts for all databases in the process.
 static uint64 abandoned_leaf_compactions = 0;
 
 static const trunk_flush_policy TRUNK_FLUSH_POLICY_DEFAULT = {
@@ -6923,7 +6924,7 @@ restore_balance_leaf(trunk_context                *context,
    if (abandon_compactions) {
       trunk_pivot_state_map_abandon_pivot(
          context, trunk_node_pivot_min_key(leaf), trunk_node_height(leaf));
-      abandoned_leaf_compactions++;
+      __sync_fetch_and_add(&abandoned_leaf_compactions, 1);
    }
 
    rc = serialize_nodes_and_save_contingent_compactions(
@@ -8719,7 +8720,13 @@ trunk_context_deinit(trunk_context *context)
       trunk_ondisk_node_ref_destroy(context->root, context, context->hid);
    }
    perform_pending_gcs(context);
-   platform_assert(context->pending_gcs == NULL);
+   yield_waiter waiter = YIELD_WAITER;
+   while (context->pending_gcs != NULL) {
+      // Another database in the cache holds the page while it tries to evict
+      // it.
+      yield_wait(&waiter);
+      perform_pending_gcs(context);
+   }
    trunk_pivot_state_map_deinit(&context->pivot_states);
    batch_rwlock_deinit(&context->root_lock);
    if (context->stats) {

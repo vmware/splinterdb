@@ -18,7 +18,7 @@
 #include "allocator.h"
 #include "rc_allocator.h"
 #include "cache.h"
-#include "clockcache.h"
+#include "one_disk_cache.h"
 #include "mini_allocator.h"
 #include "random.h"
 #include "task.h"
@@ -3102,14 +3102,14 @@ btree_test(int argc, char *argv[])
    platform_assert_status_ok(rc_allocator_init(
       &al, &system_cfg.allocator_cfg, io, hid, platform_get_module_id()));
 
-   clockcache *cc = TYPED_MALLOC(hid, cc);
-   rc             = clockcache_init(cc,
-                        &system_cfg.cache_cfg,
-                        io,
-                        (allocator *)&al,
-                        "test",
-                        hid,
-                        platform_get_module_id());
+   one_disk_cache *cc = TYPED_MALLOC(hid, cc);
+   rc                 = one_disk_cache_init(cc,
+                            &system_cfg.cache_cfg,
+                            io,
+                            (allocator *)&al,
+                            "test",
+                            hid,
+                            platform_get_module_id());
    platform_assert_status_ok(rc);
    cache *ccp = (cache *)cc;
 
@@ -3161,7 +3161,7 @@ btree_test(int argc, char *argv[])
 
    platform_assert_status_ok(task_perform_until_quiescent(&ts));
    io_wait_all(io);
-   clockcache_deinit(cc);
+   one_disk_cache_deinit(cc);
    platform_free(hid, cc);
    rc_allocator_deinit(&al);
    test_deinit_task_system(&ts);

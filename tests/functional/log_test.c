@@ -14,7 +14,7 @@
 #include "allocator.h"
 #include "rc_allocator.h"
 #include "cache.h"
-#include "clockcache.h"
+#include "one_disk_cache.h"
 #include "core.h"
 #include "data_internal.h"
 #include "test.h"
@@ -24,7 +24,7 @@
 #define LOG_TEST_LEAVES_PER_MEMTABLE 97
 
 int
-test_log_crash(clockcache             *cc,
+test_log_crash(one_disk_cache         *cc,
                clockcache_config      *cache_cfg,
                io_handle              *io,
                allocator              *al,
@@ -98,8 +98,8 @@ test_log_crash(clockcache             *cc,
    platform_assert_status_ok(rc);
 
    if (crash) {
-      clockcache_deinit(cc);
-      rc = clockcache_init(
+      one_disk_cache_deinit(cc);
+      rc = one_disk_cache_init(
          cc, cache_cfg, io, al, "crashed", hid, platform_get_module_id());
       platform_assert_status_ok(rc);
    }
@@ -302,7 +302,7 @@ test_log_wait_for_flag(volatile bool32 *flag)
  * else reaches it.
  */
 static int
-test_log_multiple_groups(clockcache             *cc,
+test_log_multiple_groups(one_disk_cache         *cc,
                          clockcache_config      *cache_cfg,
                          io_handle              *io,
                          allocator              *al,
@@ -350,8 +350,8 @@ test_log_multiple_groups(clockcache             *cc,
    platform_assert_status_ok(rc);
 
    // Re-read from a cold cache so only persisted pages are consulted.
-   clockcache_deinit(cc);
-   rc = clockcache_init(
+   one_disk_cache_deinit(cc);
+   rc = one_disk_cache_init(
       cc, cache_cfg, io, al, "multi-group", hid, platform_get_module_id());
    platform_assert_status_ok(rc);
 
@@ -378,7 +378,7 @@ test_log_multiple_groups(clockcache             *cc,
  * well as the partial-page close path.
  */
 static int
-test_log_pipelined_groups(clockcache             *cc,
+test_log_pipelined_groups(one_disk_cache         *cc,
                           clockcache_config      *cache_cfg,
                           io_handle              *io,
                           allocator              *al,
@@ -443,8 +443,8 @@ test_log_pipelined_groups(clockcache             *cc,
    rc = cache_durable_barrier((cache *)cc);
    platform_assert_status_ok(rc);
 
-   clockcache_deinit(cc);
-   rc = clockcache_init(
+   one_disk_cache_deinit(cc);
+   rc = one_disk_cache_init(
       cc, cache_cfg, io, al, "pipelined-groups", hid, platform_get_module_id());
    platform_assert_status_ok(rc);
 
@@ -554,7 +554,7 @@ test_log_concurrent_begin_round(log_handle      *log,
  * looking like a stale claim left behind by the previous installer.
  */
 static int
-test_log_concurrent_begin_handoff(clockcache             *cc,
+test_log_concurrent_begin_handoff(one_disk_cache         *cc,
                                   clockcache_config      *cache_cfg,
                                   io_handle              *io,
                                   allocator              *al,
@@ -603,14 +603,14 @@ test_log_concurrent_begin_handoff(clockcache             *cc,
    rc = cache_durable_barrier((cache *)cc);
    platform_assert_status_ok(rc);
 
-   clockcache_deinit(cc);
-   rc = clockcache_init(cc,
-                        cache_cfg,
-                        io,
-                        al,
-                        "concurrent-begin-handoff",
-                        hid,
-                        platform_get_module_id());
+   one_disk_cache_deinit(cc);
+   rc = one_disk_cache_init(cc,
+                            cache_cfg,
+                            io,
+                            al,
+                            "concurrent-begin-handoff",
+                            hid,
+                            platform_get_module_id());
    platform_assert_status_ok(rc);
    test_log_verify_segment(
       (cache *)cc, cfg, &segment, gen, hid, key_size, 0, 2);
@@ -691,7 +691,7 @@ test_log_assert_begin_actor(const test_log_begin_actor *actor)
 }
 
 static void
-test_log_finish_claim_race(clockcache             *cc,
+test_log_finish_claim_race(one_disk_cache         *cc,
                            clockcache_config      *cache_cfg,
                            io_handle              *io,
                            allocator              *al,
@@ -712,8 +712,8 @@ test_log_finish_claim_race(clockcache             *cc,
    platform_assert_status_ok(cache_writeback_dirty((cache *)cc));
    platform_assert_status_ok(cache_durable_barrier((cache *)cc));
 
-   clockcache_deinit(cc);
-   platform_assert_status_ok(clockcache_init(
+   one_disk_cache_deinit(cc);
+   platform_assert_status_ok(one_disk_cache_init(
       cc, cache_cfg, io, al, cache_name, hid, platform_get_module_id()));
    test_log_verify_segment(
       (cache *)cc, cfg, segment, gen, hid, key_size, first_entry, num_entries);
@@ -727,7 +727,7 @@ test_log_finish_claim_race(clockcache             *cc,
  * finishes that cut.
  */
 static int
-test_log_begin_loses_install_claim(clockcache             *cc,
+test_log_begin_loses_install_claim(one_disk_cache         *cc,
                                    clockcache_config      *cache_cfg,
                                    io_handle              *io,
                                    allocator              *al,
@@ -908,7 +908,7 @@ test_log_late_reservation_writer_run(void *arg)
  * not make graduation recheck and reject an already-drained group.
  */
 static int
-test_log_late_conservative_reservation(clockcache             *cc,
+test_log_late_conservative_reservation(one_disk_cache         *cc,
                                        clockcache_config      *cache_cfg,
                                        io_handle              *io,
                                        allocator              *al,
@@ -1054,7 +1054,7 @@ test_log_wait_for_handoff_or_done(const test_log_publication_hook *hook,
  * wait for the first cutter's id handoff before changing or publishing it.
  */
 static int
-test_log_nested_cutter_publication_handoff(clockcache             *cc,
+test_log_nested_cutter_publication_handoff(one_disk_cache         *cc,
                                            clockcache_config      *cache_cfg,
                                            io_handle              *io,
                                            allocator              *al,
@@ -1147,7 +1147,7 @@ test_log_nested_cutter_publication_handoff(clockcache             *cc,
  * predecessor's id handoff before closing it and publishing NULL.
  */
 static int
-test_log_begin_claim_precedes_seal(clockcache             *cc,
+test_log_begin_claim_precedes_seal(one_disk_cache         *cc,
                                    clockcache_config      *cache_cfg,
                                    io_handle              *io,
                                    allocator              *al,
@@ -1237,7 +1237,7 @@ test_log_begin_claim_precedes_seal(clockcache             *cc,
  * blocked on that reservation.  Consuming the reservation then releases both.
  */
 static int
-test_log_seal_claim_precedes_begin(clockcache             *cc,
+test_log_seal_claim_precedes_begin(one_disk_cache         *cc,
                                    clockcache_config      *cache_cfg,
                                    io_handle              *io,
                                    allocator              *al,
@@ -1339,7 +1339,7 @@ test_log_seal_claim_precedes_begin(clockcache             *cc,
  * records can cross a durability boundary normally.
  */
 static int
-test_log_prepare_failure_does_not_poison(clockcache             *cc,
+test_log_prepare_failure_does_not_poison(one_disk_cache         *cc,
                                          clockcache_config      *cache_cfg,
                                          io_handle              *io,
                                          allocator              *al,
@@ -1407,8 +1407,8 @@ test_log_prepare_failure_does_not_poison(clockcache             *cc,
    rc = cache_durable_barrier(cacheh);
    platform_assert_status_ok(rc);
 
-   clockcache_deinit(cc);
-   rc = clockcache_init(
+   one_disk_cache_deinit(cc);
+   rc = one_disk_cache_init(
       cc, cache_cfg, io, al, "prepare-failure", hid, platform_get_module_id());
    platform_assert_status_ok(rc);
 
@@ -1425,7 +1425,7 @@ test_log_prepare_failure_does_not_poison(clockcache             *cc,
  * if this is thread 0, whose buffer is needed for the group's final page.
  */
 static int
-test_log_closes_group_after_failed_write(clockcache        *cc,
+test_log_closes_group_after_failed_write(one_disk_cache    *cc,
                                          clockcache_config *cache_cfg,
                                          io_handle         *io,
                                          allocator         *al,
@@ -1468,8 +1468,8 @@ test_log_closes_group_after_failed_write(clockcache        *cc,
    log_deinit(log);
 
    // Read the log from disk. It must have exactly the successful writes.
-   clockcache_deinit(cc);
-   platform_assert_status_ok(clockcache_init(
+   one_disk_cache_deinit(cc);
+   platform_assert_status_ok(one_disk_cache_init(
       cc, cache_cfg, io, al, "failed-write", hid, platform_get_module_id()));
    log_iterator *itor;
    platform_assert_status_ok(
@@ -1604,7 +1604,7 @@ test_log_concurrent_ticket_lifetime(cache                  *cc,
  * both identities; it does not model logical durable-tail publication.
  */
 static int
-test_log_two_segments(clockcache             *cc,
+test_log_two_segments(one_disk_cache         *cc,
                       clockcache_config      *cache_cfg,
                       io_handle              *io,
                       allocator              *al,
@@ -1633,8 +1633,8 @@ test_log_two_segments(clockcache             *cc,
    rc = cache_durable_barrier((cache *)cc);
    platform_assert_status_ok(rc);
 
-   clockcache_deinit(cc);
-   rc = clockcache_init(
+   one_disk_cache_deinit(cc);
+   rc = one_disk_cache_init(
       cc, cache_cfg, io, al, "sealed-old", hid, platform_get_module_id());
    platform_assert_status_ok(rc);
    test_log_verify_segment(
@@ -1657,8 +1657,8 @@ test_log_two_segments(clockcache             *cc,
    rc = cache_durable_barrier((cache *)cc);
    platform_assert_status_ok(rc);
 
-   clockcache_deinit(cc);
-   rc = clockcache_init(
+   one_disk_cache_deinit(cc);
+   rc = one_disk_cache_init(
       cc, cache_cfg, io, al, "sealed-new", hid, platform_get_module_id());
    platform_assert_status_ok(rc);
    test_log_verify_segment(
@@ -1814,7 +1814,7 @@ test_log_rejects_oversized_blob_descriptor(cache            *cc,
  * to walk beyond the page. The malformed group is discarded as a whole.
  */
 static int
-test_log_malformed_record_bounds(clockcache        *cc,
+test_log_malformed_record_bounds(one_disk_cache    *cc,
                                  clockcache_config *cache_cfg,
                                  io_handle         *io,
                                  allocator         *al,
@@ -1860,14 +1860,14 @@ test_log_malformed_record_bounds(clockcache        *cc,
    platform_assert_status_ok(cache_durable_barrier(cacheh));
 
    /* Reopen the cache so replay cannot rely on the pre-corruption page. */
-   clockcache_deinit(cc);
-   rc = clockcache_init(cc,
-                        cache_cfg,
-                        io,
-                        al,
-                        "malformed-record-bounds",
-                        hid,
-                        platform_get_module_id());
+   one_disk_cache_deinit(cc);
+   rc = one_disk_cache_init(cc,
+                            cache_cfg,
+                            io,
+                            al,
+                            "malformed-record-bounds",
+                            hid,
+                            platform_get_module_id());
    platform_assert_status_ok(rc);
 
    log_iterator *itor;
@@ -1887,7 +1887,7 @@ test_log_malformed_record_bounds(clockcache        *cc,
  * group.
  */
 static int
-test_log_group_page_cycle(clockcache        *cc,
+test_log_group_page_cycle(one_disk_cache    *cc,
                           clockcache_config *cache_cfg,
                           io_handle         *io,
                           allocator         *al,
@@ -1932,8 +1932,8 @@ test_log_group_page_cycle(clockcache        *cc,
    platform_assert_status_ok(cache_writeback_dirty(cacheh));
    platform_assert_status_ok(cache_durable_barrier(cacheh));
 
-   clockcache_deinit(cc);
-   platform_status rc = clockcache_init(
+   one_disk_cache_deinit(cc);
+   platform_status rc = one_disk_cache_init(
       cc, cache_cfg, io, al, "group-page-cycle", hid, platform_get_module_id());
    platform_assert_status_ok(rc);
 
@@ -1954,7 +1954,7 @@ test_log_group_page_cycle(clockcache        *cc,
  * retain it.
  */
 static int
-test_log_blob_checksum_prefix(clockcache        *cc,
+test_log_blob_checksum_prefix(one_disk_cache    *cc,
                               clockcache_config *cache_cfg,
                               io_handle         *io,
                               allocator         *al,
@@ -2040,14 +2040,14 @@ test_log_blob_checksum_prefix(clockcache        *cc,
    platform_assert_status_ok(rc);
 
    /* Force replay to consult only the corrupted durable image. */
-   clockcache_deinit(cc);
-   rc = clockcache_init(cc,
-                        cache_cfg,
-                        io,
-                        al,
-                        "blob-checksum-prefix",
-                        hid,
-                        platform_get_module_id());
+   one_disk_cache_deinit(cc);
+   rc = one_disk_cache_init(cc,
+                            cache_cfg,
+                            io,
+                            al,
+                            "blob-checksum-prefix",
+                            hid,
+                            platform_get_module_id());
    platform_assert_status_ok(rc);
 
    platform_assert_status_ok(
@@ -2095,26 +2095,26 @@ test_log_expect_empty_recovery(clockcache_config *cache_cfg,
                                platform_heap_id   hid,
                                log_head           head)
 {
-   io_config reopen_cfg = *cache_cfg->io_cfg;
+   io_config reopen_cfg = *allocator_get_config(al)->io_cfg;
    reopen_cfg.flags &= ~(O_TRUNC | O_CREAT);
    io_handle *reopen_io = io_handle_create(&reopen_cfg, hid);
    platform_assert(reopen_io != NULL);
-   clockcache *reopen_cc = TYPED_MALLOC(hid, reopen_cc);
+   one_disk_cache *reopen_cc = TYPED_MALLOC(hid, reopen_cc);
    platform_assert(reopen_cc != NULL);
-   platform_assert_status_ok(clockcache_init(reopen_cc,
-                                             cache_cfg,
-                                             reopen_io,
-                                             al,
-                                             "log-eof-reopen",
-                                             hid,
-                                             platform_get_module_id()));
+   platform_assert_status_ok(one_disk_cache_init(reopen_cc,
+                                                 cache_cfg,
+                                                 reopen_io,
+                                                 al,
+                                                 "log-eof-reopen",
+                                                 hid,
+                                                 platform_get_module_id()));
    log_iterator *itor;
    platform_assert_status_ok(
       shard_log_iterator_create((cache *)reopen_cc, cfg, hid, head, 0, &itor));
    platform_assert(!log_iterator_can_next(itor));
    platform_assert(!log_iterator_stream_complete(itor));
    log_iterator_deinit(itor);
-   clockcache_deinit(reopen_cc);
+   one_disk_cache_deinit(reopen_cc);
    platform_free(hid, reopen_cc);
    io_handle_destroy(reopen_io);
 }
@@ -2126,7 +2126,7 @@ test_log_expect_empty_recovery(clockcache_config *cache_cfg,
  * whose last page write was torn at EOF.
  */
 static int
-test_log_recovery_at_eof(clockcache        *cc,
+test_log_recovery_at_eof(one_disk_cache    *cc,
                          clockcache_config *cache_cfg,
                          io_handle         *io,
                          allocator         *al,
@@ -2199,14 +2199,14 @@ test_log_recovery_at_eof(clockcache        *cc,
    rc = cache_durable_barrier((cache *)cc);
    platform_assert_status_ok(rc);
    uint64 page_size = cache_page_size((cache *)cc);
-   clockcache_deinit(cc);
+   one_disk_cache_deinit(cc);
 
    uint64 partial_eof = partial.addr + 2 * page_size + page_size / 2;
    sys_rc             = truncate(filename, partial_eof);
    platform_assert(
       sys_rc == 0, "truncate(%s) failed with errno %d", filename, errno);
 
-   rc = clockcache_init(
+   rc = one_disk_cache_init(
       cc, cache_cfg, io, al, "partial-log-eof", hid, platform_get_module_id());
    platform_assert_status_ok(rc);
 
@@ -2222,7 +2222,7 @@ test_log_recovery_at_eof(clockcache        *cc,
  * recovery exercises the whole-group gap rather than a simple torn tail.
  */
 static int
-test_log_missing_group_preserves_prefix(clockcache             *cc,
+test_log_missing_group_preserves_prefix(one_disk_cache         *cc,
                                         clockcache_config      *cache_cfg,
                                         io_handle              *io,
                                         allocator              *al,
@@ -2266,14 +2266,14 @@ test_log_missing_group_preserves_prefix(clockcache             *cc,
    platform_assert_status_ok(cache_durable_barrier(cacheh));
 
    /* Consult only the durable image, including the zeroed group-2 page. */
-   clockcache_deinit(cc);
-   platform_assert_status_ok(clockcache_init(cc,
-                                             cache_cfg,
-                                             io,
-                                             al,
-                                             "missing-log-group",
-                                             hid,
-                                             platform_get_module_id()));
+   one_disk_cache_deinit(cc);
+   platform_assert_status_ok(one_disk_cache_init(cc,
+                                                 cache_cfg,
+                                                 io,
+                                                 al,
+                                                 "missing-log-group",
+                                                 hid,
+                                                 platform_get_module_id()));
 
    log_iterator *itor;
    platform_assert_status_ok(
@@ -2301,7 +2301,7 @@ test_log_missing_group_preserves_prefix(clockcache             *cc,
  * PAGE_TYPE_LOG, and the live blob must remain replayable from a cold cache.
  */
 static void
-test_log_recovery_reused_successor(clockcache        *cc,
+test_log_recovery_reused_successor(one_disk_cache    *cc,
                                    clockcache_config *cache_cfg,
                                    io_handle         *io,
                                    rc_allocator      *al,
@@ -2345,18 +2345,18 @@ test_log_recovery_reused_successor(clockcache        *cc,
    cache_unget(cacheh, page);
 
    /* Retain the original allocator for normal metadata-based test cleanup. */
-   clockcache_deinit(cc);
+   one_disk_cache_deinit(cc);
    rc_allocator recovery;
    platform_assert_status_ok(rc_allocator_mount(
       &recovery, al->cfg, io, hid, platform_get_module_id()));
    platform_assert_status_ok(allocator_recovery_begin((allocator *)&recovery));
-   platform_assert_status_ok(clockcache_init(cc,
-                                             cache_cfg,
-                                             io,
-                                             (allocator *)&recovery,
-                                             "reused-log-successor",
-                                             hid,
-                                             platform_get_module_id()));
+   platform_assert_status_ok(one_disk_cache_init(cc,
+                                                 cache_cfg,
+                                                 io,
+                                                 (allocator *)&recovery,
+                                                 "reused-log-successor",
+                                                 hid,
+                                                 platform_get_module_id()));
    platform_assert_status_ok(
       shard_log_recover_allocations(cacheh, cfg, old_head));
    platform_assert(allocator_get_refcount((allocator *)&recovery, successor)
@@ -2385,15 +2385,15 @@ test_log_recovery_reused_successor(clockcache        *cc,
    platform_assert(!log_iterator_can_next(itor));
    log_iterator_deinit(itor);
 
-   clockcache_deinit(cc);
+   one_disk_cache_deinit(cc);
    rc_allocator_deinit(&recovery);
-   platform_assert_status_ok(clockcache_init(cc,
-                                             cache_cfg,
-                                             io,
-                                             (allocator *)al,
-                                             "after-reused-log-successor",
-                                             hid,
-                                             platform_get_module_id()));
+   platform_assert_status_ok(one_disk_cache_init(cc,
+                                                 cache_cfg,
+                                                 io,
+                                                 (allocator *)al,
+                                                 "after-reused-log-successor",
+                                                 hid,
+                                                 platform_get_module_id()));
    shard_log_dec_ref(cacheh, &old_head);
    shard_log_dec_ref(cacheh, &live_head);
    merge_accumulator_deinit(&msg);
@@ -2418,7 +2418,7 @@ blob_test_range_is_readable(cache  *cc,
 }
 
 static void
-test_log_indirect_blob_recovery(clockcache        *cc,
+test_log_indirect_blob_recovery(one_disk_cache    *cc,
                                 clockcache_config *cache_cfg,
                                 io_handle         *io,
                                 rc_allocator      *al,
@@ -2490,19 +2490,19 @@ test_log_indirect_blob_recovery(clockcache        *cc,
    merge_accumulator_deinit(&value);
 
    for (uint64 mode = 0; mode < 4; mode++) {
-      clockcache_deinit(cc);
+      one_disk_cache_deinit(cc);
       rc_allocator recovery;
       platform_assert_status_ok(rc_allocator_mount(
          &recovery, al->cfg, io, hid, platform_get_module_id()));
       platform_assert_status_ok(
          allocator_recovery_begin((allocator *)&recovery));
-      platform_assert_status_ok(clockcache_init(cc,
-                                                cache_cfg,
-                                                io,
-                                                (allocator *)&recovery,
-                                                "indirect-blob-recovery",
-                                                hid,
-                                                platform_get_module_id()));
+      platform_assert_status_ok(one_disk_cache_init(cc,
+                                                    cache_cfg,
+                                                    io,
+                                                    (allocator *)&recovery,
+                                                    "indirect-blob-recovery",
+                                                    hid,
+                                                    platform_get_module_id()));
       const cache_ops *saved     = cacheh->ops;
       cache_ops        fault_ops = *saved;
       if (mode != 0) {
@@ -2544,15 +2544,16 @@ test_log_indirect_blob_recovery(clockcache        *cc,
       allocator_recovery_finish((allocator *)&recovery);
       platform_assert(allocator_get_refcount((allocator *)&recovery, root)
                       == AL_FREE);
-      clockcache_deinit(cc);
+      one_disk_cache_deinit(cc);
       rc_allocator_deinit(&recovery);
-      platform_assert_status_ok(clockcache_init(cc,
-                                                cache_cfg,
-                                                io,
-                                                (allocator *)al,
-                                                "after-indirect-blob-recovery",
-                                                hid,
-                                                platform_get_module_id()));
+      platform_assert_status_ok(
+         one_disk_cache_init(cc,
+                             cache_cfg,
+                             io,
+                             (allocator *)al,
+                             "after-indirect-blob-recovery",
+                             hid,
+                             platform_get_module_id()));
    }
    shard_log_dec_ref(cacheh, &head);
 }
@@ -2653,7 +2654,7 @@ test_log_pipeline_waiter(void *arg)
 
 /* Concurrent writers and split-phase waiters exercise reservation drains. */
 static int
-test_log_concurrent_durability(clockcache             *cc,
+test_log_concurrent_durability(one_disk_cache         *cc,
                                clockcache_config      *cache_cfg,
                                io_handle              *io,
                                allocator              *al,
@@ -2718,14 +2719,14 @@ test_log_concurrent_durability(clockcache             *cc,
    rc = cache_durable_barrier((cache *)cc);
    platform_assert_status_ok(rc);
 
-   clockcache_deinit(cc);
-   rc = clockcache_init(cc,
-                        cache_cfg,
-                        io,
-                        al,
-                        "concurrent-log-durability",
-                        hid,
-                        platform_get_module_id());
+   one_disk_cache_deinit(cc);
+   rc = one_disk_cache_init(cc,
+                            cache_cfg,
+                            io,
+                            al,
+                            "concurrent-log-durability",
+                            hid,
+                            platform_get_module_id());
    platform_assert_status_ok(rc);
    test_log_verify_segment((cache *)cc,
                            cfg,
@@ -2984,15 +2985,15 @@ log_test(int argc, char *argv[])
       &al, &system_cfg.allocator_cfg, io, hid, platform_get_module_id());
    platform_assert_status_ok(status);
 
-   clockcache *cc = TYPED_MALLOC(hid, cc);
+   one_disk_cache *cc = TYPED_MALLOC(hid, cc);
    platform_assert(cc != NULL);
-   status = clockcache_init(cc,
-                            &system_cfg.cache_cfg,
-                            io,
-                            (allocator *)&al,
-                            "test",
-                            hid,
-                            platform_get_module_id());
+   status = one_disk_cache_init(cc,
+                                &system_cfg.cache_cfg,
+                                io,
+                                (allocator *)&al,
+                                "test",
+                                hid,
+                                platform_get_module_id());
    platform_assert_status_ok(status);
 
    test_log_group_size_hint((cache *)cc, &system_cfg.log_cfg, hid);
@@ -3238,7 +3239,7 @@ log_test(int argc, char *argv[])
    }
 
    io_wait_all(io);
-   clockcache_deinit(cc);
+   one_disk_cache_deinit(cc);
    platform_free(hid, cc);
    rc_allocator_deinit(&al);
    test_deinit_task_system(&ts);

@@ -292,7 +292,8 @@ test_config_init(system_config *system_cfg, // OUT
                          master_cfg->allocator_capacity);
 
    clockcache_config_init(&system_cfg->cache_cfg,
-                          &system_cfg->io_cfg,
+                          master_cfg->page_size,
+                          master_cfg->extent_size,
                           master_cfg->cache_capacity,
                           master_cfg->cache_logfile,
                           master_cfg->use_stats);

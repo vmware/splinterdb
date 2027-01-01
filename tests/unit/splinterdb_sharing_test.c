@@ -155,6 +155,7 @@ typedef struct database {
    data_config       data_cfg;
    splinterdb_config cfg;
    splinterdb       *kvs;
+   uint64            id; // part of all values
 } database;
 
 static void
@@ -172,6 +173,16 @@ init_database(database *db, uint64 num_bg_threads)
       .num_normal_bg_threads   = num_bg_threads,
       .data_cfg                = &db->data_cfg,
    };
+   db->id = 0;
+}
+
+/* Another one, which can be open at the same time */
+static void
+init_second_database(database *db, uint64 num_bg_threads)
+{
+   init_database(db, num_bg_threads);
+   db->cfg.filename = TEST_CONFIG_DEFAULT_IO_FILENAME ".second";
+   db->id           = 1;
 }
 
 static void
@@ -182,11 +193,40 @@ create_database(database *db)
 }
 
 static void
+open_database(database *db)
+{
+   int rc = splinterdb_open(&db->cfg, &db->kvs);
+   platform_assert(rc == 0, "splinterdb_open() failed: rc=%d", rc);
+}
+
+static void
 close_database(database *db)
 {
    int rc = splinterdb_close(&db->kvs, FALSE);
    platform_assert(rc == 0, "splinterdb_close() failed: rc=%d", rc);
    platform_assert(db->kvs == NULL);
+}
+
+/* A cache for several databases */
+static splinterdb_cache *
+create_cache(bool32 use_shmem)
+{
+   splinterdb_cache_config cfg = {
+      .cache_size = 64 * Mega,
+      .use_shmem  = use_shmem,
+   };
+   splinterdb_cache *cache;
+   int               rc = splinterdb_cache_create(&cfg, &cache);
+   platform_assert(rc == 0, "splinterdb_cache_create() failed: rc=%d", rc);
+   return cache;
+}
+
+static void
+destroy_cache(splinterdb_cache **cache)
+{
+   int rc = splinterdb_cache_destroy(cache);
+   platform_assert(rc == 0, "splinterdb_cache_destroy() failed: rc=%d", rc);
+   platform_assert(*cache == NULL);
 }
 
 /* 2000 of these fill a memtable. */
@@ -195,12 +235,13 @@ typedef struct number_value {
 } number_value;
 
 static number_value
-make_value(uint64 number)
+make_value(const database *db, uint64 number)
 {
    number_value value;
    for (uint64 i = 0; i < ARRAY_SIZE(value.number); i++) {
       value.number[i] = number;
    }
+   value.number[0] = db->id;
    return value;
 }
 
@@ -209,7 +250,7 @@ static void
 insert_numbers(database *db, uint64 first, uint64 end)
 {
    for (uint64 number = first; number < end; number++) {
-      number_value value = make_value(number);
+      number_value value = make_value(db, number);
       int          rc    = splinterdb_insert(db->kvs,
                                  slice_create(sizeof(number), &number),
                                  message_create(sizeof(value), &value),
@@ -219,9 +260,9 @@ insert_numbers(database *db, uint64 first, uint64 end)
 }
 
 static void
-check_value(uint64 number, slice actual)
+check_value(const database *db, uint64 number, slice actual)
 {
-   number_value expected = make_value(number);
+   number_value expected = make_value(db, number);
    platform_assert(slice_length(actual) == sizeof(expected)
                       && memcmp(slice_data(actual), &expected, sizeof(expected))
                             == 0,
@@ -239,7 +280,7 @@ lookup_number(database *db, splinterdb_lookup_result *result, uint64 number)
    slice value;
    rc = splinterdb_lookup_result_value(result, &value);
    platform_assert(rc == 0, "No value for %lu: rc=%d", number, rc);
-   check_value(number, value);
+   check_value(db, number, value);
 }
 
 /* Checks that exactly the numbers below end are in the database. */
@@ -300,8 +341,7 @@ check_closed_database(database *db, uint64 end, bool32 all_have_closed)
       destroy_log(db->cfg.filename, &image.tree);
    }
 
-   int rc = splinterdb_open(&db->cfg, &db->kvs);
-   platform_assert(rc == 0, "splinterdb_open() failed: rc=%d", rc);
+   open_database(db);
    check_numbers(db, end);
    close_database(db);
 }
@@ -556,8 +596,7 @@ close_one_of_two_databases(void)
 {
    database first, second;
    init_database(&first, 1);
-   init_database(&second, 1);
-   second.cfg.filename = TEST_CONFIG_DEFAULT_IO_FILENAME ".second";
+   init_second_database(&second, 1);
    create_database(&first);
    create_database(&second);
    event closed_first = create_event(), closed_second = create_event();
@@ -598,8 +637,7 @@ close_in_grandchild_last(void)
 {
    database first, second;
    init_database(&first, 1);
-   init_database(&second, 1);
-   second.cfg.filename = TEST_CONFIG_DEFAULT_IO_FILENAME ".second";
+   init_second_database(&second, 1);
    create_database(&first);
    event closed = create_event();
 
@@ -883,7 +921,7 @@ scan_numbers_of_workers(database     *db,
       splinterdb_iterator_get_current(it, &key, &value);
       platform_assert(slice_length(key) == sizeof(number));
       memcpy(&number, slice_data(key), sizeof(number));
-      check_value(number, value);
+      check_value(db, number, value);
       uint64 worker_no = number >> 32;
       uint64 i         = number & UINT32_MAX;
       platform_assert(worker_no < NUM_WORKERS
@@ -975,6 +1013,9 @@ kill_worker_at_any_moment(void)
    init_database(&db, rand_r(&seed) % 3);
    pid_t opener = start_process();
    if (opener == 0) {
+      if (kill_seed % 2 == 1) {
+         db.cfg.cache = create_cache(TRUE);
+      }
       create_database(&db);
       for (uint64 i = 1; i < NUM_WORKERS; i++) {
          pid_t pid = start_process();
@@ -1049,8 +1090,7 @@ kill_worker_at_any_moment(void)
       at_least[victim - workers] = num_inserted;
    }
    for (uint64 i = 0; i < 2; i++) {
-      rc = splinterdb_open(&db.cfg, &db.kvs);
-      platform_assert(rc == 0, "splinterdb_open() failed: rc=%d", rc);
+      open_database(&db);
       scan_numbers_of_workers(&db, workers, at_least);
       close_database(&db);
    }
@@ -1110,7 +1150,7 @@ keep_blob_in_child(bool32 force)
    pid_t child = start_process();
    if (child == 0) {
       uint64       number = 0;
-      number_value value  = make_value(number);
+      number_value value  = make_value(&db, number);
       message      blob;
       int          rc = splinterdb_blob_create(
          db.kvs, slice_create(sizeof(value), &value), &blob);
@@ -1164,7 +1204,7 @@ check_not_supported(database *db)
    platform_assert(platform_register_thread() == -1);
 
    uint64       number = 0;
-   number_value value  = make_value(number);
+   number_value value  = make_value(db, number);
    int          rc     = splinterdb_insert(db->kvs,
                               slice_create(sizeof(number), &number),
                               message_create(sizeof(value), &value),
@@ -1314,4 +1354,291 @@ count_sharers(void)
 CTEST(splinterdb_sharing, test_platform_sharers)
 {
    run_in_child(count_sharers);
+}
+
+/****************************************
+ * Databases in one cache
+ ****************************************/
+
+/* Tries to open the database in the cache, or in one of its own. */
+static void
+check_cannot_open(database *db, splinterdb_cache *cache, int expected)
+{
+   splinterdb_config cfg = db->cfg;
+   cfg.cache             = cache;
+   splinterdb *kvs       = NULL;
+   int         rc        = splinterdb_open(&cfg, &kvs);
+   platform_assert(rc == expected && kvs == NULL, "rc=%d", rc);
+   rc = splinterdb_create(&cfg, &kvs);
+   platform_assert(rc == expected && kvs == NULL, "rc=%d", rc);
+}
+
+/* Like check_closed_database(), which does not see what is in the cache. */
+static void
+check_database_on_disk(database *db, uint64 end, bool32 all_have_closed)
+{
+   db->cfg.cache = NULL;
+   check_closed_database(db, end, all_have_closed);
+}
+
+/*
+ * The databases are larger than the cache. So while a process works with one of
+ * them, it has to write back pages of the other one, even if it has already
+ * closed that.
+ */
+static void
+close_databases_in_cache(void)
+{
+   splinterdb_cache *cache = create_cache(TRUE);
+   database          first, second;
+   init_database(&first, 1);
+   init_second_database(&second, 0);
+   first.cfg.cache  = cache;
+   second.cfg.cache = cache;
+   create_database(&first);
+   create_database(&second);
+   insert_numbers(&first, 0, 1000);
+   insert_numbers(&second, 0, 1000);
+   event closed_first = create_event(), closed_second = create_event();
+
+   pid_t child = start_process();
+   if (child == 0) {
+      insert_numbers(&first, 1000, 2000);
+      close_database(&first);
+      notify(closed_first);
+      wait_for_event(closed_second);
+      insert_numbers(&second, 2000, 40000);
+      check_numbers(&second, 40000);
+      close_database(&second);
+      destroy_cache(&cache);
+      exit(0);
+   }
+   insert_numbers(&second, 1000, 2000);
+   close_database(&second);
+   notify(closed_second);
+   wait_for_event(closed_first);
+   insert_numbers(&first, 2000, 40000);
+   check_numbers(&first, 40000);
+   close_database(&first);
+   destroy_cache(&cache);
+   wait_for_success(child);
+   check_database_on_disk(&first, 40000, TRUE);
+   check_database_on_disk(&second, 40000, TRUE);
+   unlink(second.cfg.filename);
+}
+
+CTEST(splinterdb_sharing, test_close_databases_in_cache)
+{
+   run_in_child(close_databases_in_cache);
+}
+
+/* No process can add a database to a cache after a fork. */
+static void
+open_database_after_fork(void)
+{
+   splinterdb_cache *cache = create_cache(TRUE);
+   database          first, second;
+   init_database(&first, 1);
+   init_second_database(&second, 1);
+   first.cfg.cache  = cache;
+   second.cfg.cache = cache;
+   create_database(&second);
+   insert_numbers(&second, 0, 1000);
+   close_database(&second);
+   create_database(&first);
+   event checked = create_event();
+
+   pid_t child = start_process();
+   if (child == 0) {
+      wait_for_event(checked);
+      check_cannot_open(&second, cache, ENOTSUP);
+      insert_numbers(&first, 0, 1000);
+      close_database(&first);
+      destroy_cache(&cache);
+      // The child can create caches, too.
+      cache            = create_cache(TRUE);
+      second.cfg.cache = cache;
+      open_database(&second);
+      insert_numbers(&second, 1000, 2000);
+      close_database(&second);
+      destroy_cache(&cache);
+      exit(0);
+   }
+   check_cannot_open(&second, cache, ENOTSUP);
+   notify(checked); // Now the child can open it.
+   wait_for_success(child);
+   check_cannot_open(&second, cache, ENOTSUP);
+   insert_numbers(&first, 1000, 2000);
+   check_numbers(&first, 2000);
+   close_database(&first);
+   check_cannot_open(&first, cache, ENOTSUP);
+   destroy_cache(&cache);
+
+   cache            = create_cache(TRUE);
+   first.cfg.cache  = cache;
+   second.cfg.cache = cache;
+   open_database(&first);
+   open_database(&second);
+   check_numbers(&first, 2000);
+   check_numbers(&second, 2000);
+   close_database(&first);
+   close_database(&second);
+   destroy_cache(&cache);
+   unlink(second.cfg.filename);
+}
+
+CTEST(splinterdb_sharing, test_open_database_after_fork)
+{
+   run_in_child(open_database_after_fork);
+}
+
+/*
+ * When a process ends without closing a database, its pages stay in the cache,
+ * and others write them back at some time. So nobody can open the database
+ * before they have destroyed the cache.
+ */
+static void
+kill_child_with_cache(void)
+{
+   splinterdb_cache *cache = create_cache(TRUE);
+   database          first, second;
+   init_database(&first, 1);
+   init_second_database(&second, 1);
+   first.cfg.cache  = cache;
+   second.cfg.cache = cache;
+   create_database(&first);
+   create_database(&second);
+   event is_idle = create_event();
+
+   pid_t child = start_process();
+   if (child == 0) {
+      insert_numbers(&first, 0, 5000);
+      insert_numbers(&second, 0, 5000);
+      become_idle(&first);
+      become_idle(&second);
+      notify(is_idle);
+      pause();
+      _exit(1);
+   }
+   wait_for_event(is_idle);
+   kill(child, SIGKILL);
+   wait_for_kill(child);
+
+   insert_numbers(&first, 5000, 8000);
+   close_database(&first);
+   check_cannot_open(&first, NULL, EBUSY);
+   insert_numbers(&second, 5000, 40000);
+   check_numbers(&second, 40000);
+   close_database(&second);
+   check_cannot_open(&first, NULL, EBUSY);
+   check_cannot_open(&second, NULL, EBUSY);
+   destroy_cache(&cache);
+   check_database_on_disk(&first, 8000, FALSE);
+   check_database_on_disk(&second, 40000, FALSE);
+   unlink(second.cfg.filename);
+}
+
+CTEST(splinterdb_sharing, test_child_with_cache_is_killed)
+{
+   run_in_child(kill_child_with_cache);
+}
+
+/* A program which a process executes does not keep its databases busy. */
+static void
+execute_program(void)
+{
+   // When a process ends, its children become ours.
+   int rc = prctl(PR_SET_CHILD_SUBREAPER, 1);
+   platform_assert(rc == 0, "prctl() failed: %s", strerror(errno));
+   event  executed = create_event();
+   pid_t *program  = map_shared(sizeof(*program));
+   rc              = fcntl(executed.fds[1], F_SETFD, FD_CLOEXEC);
+   platform_assert(rc == 0, "fcntl() failed: %s", strerror(errno));
+
+   database db;
+   init_database(&db, 1);
+   pid_t opener = start_process();
+   if (opener == 0) {
+      db.cfg.cache = create_cache(TRUE);
+      create_database(&db);
+      insert_numbers(&db, 0, 3000);
+      become_idle(&db);
+      pid_t pid = start_process();
+      if (pid == 0) {
+         execl("/bin/sleep", "sleep", "100", NULL);
+         platform_assert(FALSE, "execl() failed: %s", strerror(errno));
+      }
+      *program = pid;
+      raise(SIGKILL);
+   }
+   wait_for_kill(opener);
+   close(executed.fds[1]);
+   char c;
+   platform_assert(read(executed.fds[0], &c, 1) == 0);
+   open_database(&db);
+   check_numbers(&db, 3000);
+   close_database(&db);
+   kill(*program, SIGKILL);
+   wait_for_kill(*program);
+}
+
+CTEST(splinterdb_sharing, test_program_does_not_keep_database)
+{
+   run_in_child(execute_program);
+}
+
+static void
+fork_with_private_cache(void)
+{
+   splinterdb_cache *cache = create_cache(FALSE);
+   database          db;
+   init_database(&db, 1);
+   db.cfg.use_shmem = FALSE;
+   db.cfg.cache     = cache;
+   create_database(&db);
+   insert_numbers(&db, 0, 1000);
+
+   // A child cannot use any of it, even if no database is open.
+   for (bool32 is_open = TRUE;; is_open = FALSE) {
+      pid_t child = start_process();
+      if (child == 0) {
+         if (is_open) {
+            check_not_supported(&db);
+         }
+         splinterdb_cache *same = cache, *other;
+         int               rc   = splinterdb_cache_destroy(&same);
+         platform_assert(rc == ENOTSUP && same == cache, "rc=%d", rc);
+         splinterdb_cache_config cfg = {.cache_size = 64 * Mega};
+         rc                          = splinterdb_cache_create(&cfg, &other);
+         platform_assert(rc == ENOTSUP, "rc=%d", rc);
+         exit(0);
+      }
+      wait_for_success(child);
+      if (!is_open) {
+         break;
+      }
+      insert_numbers(&db, 1000, 2000);
+      check_numbers(&db, 2000);
+      close_database(&db);
+   }
+   open_database(&db);
+   check_numbers(&db, 2000);
+   close_database(&db);
+   destroy_cache(&cache);
+
+   pid_t child = start_process();
+   if (child == 0) {
+      db.cfg.cache = create_cache(FALSE);
+      open_database(&db);
+      check_numbers(&db, 2000);
+      close_database(&db);
+      destroy_cache(&db.cfg.cache);
+      exit(0);
+   }
+   wait_for_success(child);
+}
+
+CTEST(splinterdb_sharing, test_fork_with_private_cache)
+{
+   run_in_child(fork_with_private_cache);
 }

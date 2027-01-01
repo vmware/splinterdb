@@ -26,6 +26,10 @@ extern "C" {
 const char *
 splinterdb_get_version();
 
+// Opaque handle to a cache which several databases share. See
+// splinterdb_cache_create().
+typedef struct splinterdb_cache splinterdb_cache;
+
 /*
  * ****************************************************************************
  * Configuration options for SplinterDB:
@@ -46,6 +50,7 @@ typedef struct splinterdb_config {
    // space budget of every memtable, which grows with memtable_capacity.
    // splinterdb_create() and splinterdb_open() reject a smaller cache and log
    // the minimum size. Concurrent operations need additional space.
+   // Ignored if the database shares a cache: see cache below.
    uint64 cache_size;
 
    // Required for splinterdb_create().  For splinterdb_open(), zero means read
@@ -81,6 +86,9 @@ typedef struct splinterdb_config {
    // cache
    _Bool       cache_use_stats;
    const char *cache_logfile;
+   // Share this cache with other databases, instead of creating one for this
+   // database only. Then cache_size and cache_logfile are those of the cache.
+   splinterdb_cache *cache;
 
    // task system
    // Background threads configuration:
@@ -220,6 +228,53 @@ typedef struct splinterdb_cost_stats {
 } splinterdb_cost_stats;
 
 ///////////////////////////////////////
+// Shared caches
+///////////////////////////////////////
+
+// Several databases can share a cache, so that the memory goes to the pages
+// which are used most, whichever database they belong to. Create the cache
+// first, and set splinterdb_config.cache when you create or open the databases.
+// They can be opened and closed while others are in use.
+//
+// The cache must be able to hold the memtables of all its databases at once. So
+// splinterdb_create() and splinterdb_open() return ENOSPC if there is not
+// enough room for those of another database. To use many databases, reduce
+// their memtable_capacity.
+
+typedef struct splinterdb_cache_config {
+   // Bytes of cache. Required.
+   uint64 cache_size;
+
+   // These must be the same as those of the databases. Zero selects the
+   // default.
+   uint64 page_size;
+   uint64 extent_size;
+
+   // Count the hits, misses and so on of each database.
+   _Bool       use_stats;
+   const char *cache_logfile;
+
+   // Put the cache in shared memory. Databases in shared memory need that. See
+   // "Processes" below.
+   _Bool use_shmem;
+} splinterdb_cache_config;
+
+// Create a cache.
+//
+// It is ok for the caller to stack-allocate cfg, since the library keeps a copy
+// of it.
+SPLINTERDB_MUST_CHECK int
+splinterdb_cache_create(const splinterdb_cache_config *cfg,
+                        splinterdb_cache             **cache);
+
+// Destroy a cache.
+//
+// Returns EBUSY if the calling process still has databases open in it. Then the
+// cache remains, and *cache is unchanged. On success, *cache is set to NULL.
+SPLINTERDB_MUST_CHECK int
+splinterdb_cache_destroy(splinterdb_cache **cache);
+
+///////////////////////////////////////
 // Lifecycle
 ///////////////////////////////////////
 
@@ -238,6 +293,15 @@ typedef struct splinterdb_cost_stats {
 // A process that gets forked while a database is open which is not in shared
 // memory cannot use SplinterDB. All functions that return an error return
 // ENOTSUP there. The same holds for the processes forked from it.
+//
+// All of this applies to shared caches, too: see splinterdb_cache_create().
+// Each process that has one in shared memory should destroy it, after it has
+// closed the databases in it. Open all databases that share such a cache before
+// the first fork. After that, splinterdb_create() and splinterdb_open() return
+// ENOTSUP for this cache, because the other processes would not have the file
+// of the database. If a process ends without closing a database in the cache,
+// they return EBUSY for this database until all others have destroyed the cache
+// or ended, because these may still write to its file.
 
 // Opaque handle to an opened instance of SplinterDB
 typedef struct splinterdb splinterdb;

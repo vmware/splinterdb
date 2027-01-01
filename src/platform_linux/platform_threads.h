@@ -81,6 +81,14 @@ MIGHT_SPIN void
 platform_allow_fork(void);
 
 /*
+ * How often this process has forked, including how often its parent had when it
+ * forked this process, and so on. Something in shared memory which was created
+ * when this was the same is not shared with any other process.
+ */
+uint64
+platform_get_num_forks(void);
+
+/*
  * Identifies the calling process among all that share memory with it. Unlike
  * the ID that the OS gives it, no other process ever gets this one. It must
  * have registered a thread.

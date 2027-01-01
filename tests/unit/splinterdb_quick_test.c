@@ -852,12 +852,12 @@ CTEST2(splinterdb_quick, test_stats_reset_clears_cache_io)
    cache_io_stats(cc, &reads, &writes);
    ASSERT_EQUAL_U(0, reads);
    ASSERT_EQUAL_U(0, writes);
-   const clockcache *clock = (const clockcache *)cc;
+   const clockcache_disk *disk = (const clockcache_disk *)cc;
    for (uint64 i = 0; i < STATS_STRIPES; i++) {
-      ASSERT_EQUAL_U(0, clock->stats[i].writes_issued);
-      ASSERT_EQUAL_U(0, clock->stats[i].syncs_issued);
+      ASSERT_EQUAL_U(0, disk->stats[i].writes_issued);
+      ASSERT_EQUAL_U(0, disk->stats[i].syncs_issued);
       for (page_type type = 0; type < NUM_PAGE_TYPES; type++) {
-         ASSERT_EQUAL_U(0, clock->stats[i].prefetches_issued[type]);
+         ASSERT_EQUAL_U(0, disk->stats[i].prefetches_issued[type]);
       }
    }
 }

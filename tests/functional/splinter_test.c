@@ -12,7 +12,7 @@
 #include "allocator.h"
 #include "rc_allocator.h"
 #include "cache.h"
-#include "clockcache.h"
+#include "one_disk_cache.h"
 #include "splinterdb/data.h"
 #include "task.h"
 #include "test_functionality.h"
@@ -2375,15 +2375,15 @@ splinter_test(int argc, char *argv[])
    platform_assert_status_ok(rc_allocator_init(
       &al, &system_cfg->allocator_cfg, io, hid, platform_get_module_id()));
 
-   clockcache *cc = TYPED_ZALLOC(hid, cc);
+   one_disk_cache *cc = TYPED_ZALLOC(hid, cc);
    platform_assert(cc != NULL);
-   rc = clockcache_init(cc,
-                        &system_cfg->cache_cfg,
-                        io,
-                        (allocator *)&al,
-                        "test",
-                        hid,
-                        platform_get_module_id());
+   rc = one_disk_cache_init(cc,
+                            &system_cfg->cache_cfg,
+                            io,
+                            (allocator *)&al,
+                            "test",
+                            hid,
+                            platform_get_module_id());
    platform_assert_status_ok(rc);
 
    allocator *alp = (allocator *)&al;
@@ -2509,7 +2509,7 @@ splinter_test(int argc, char *argv[])
          platform_assert(0);
    }
 
-   clockcache_deinit(cc);
+   one_disk_cache_deinit(cc);
    platform_free(hid, cc);
    allocator_assert_noleaks(alp);
    rc_allocator_deinit(&al);

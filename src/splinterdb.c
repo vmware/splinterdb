@@ -23,6 +23,7 @@
 #include "lookup_result.h"
 #include "notification.h"
 #include "shard_log.h"
+#include "splinterdb_cache.h"
 #include "splinterdb_tests_private.h"
 #include "task.h"
 #include "platform_typed_alloc.h"
@@ -53,11 +54,12 @@ typedef struct splinterdb {
    splinterdb_config  effective_cfg;
    task_system        task_sys;
    io_config          io_cfg;
-   io_handle         *io_handle;
+   splinterdb_disk   *disk;
    allocator_config   allocator_cfg;
    rc_allocator       allocator_handle;
    clockcache_config  cache_cfg;
-   clockcache         cache_handle;
+   clockcache         own_cache; // unless it shares one
+   splinterdb_cache  *shared_cache;
    shard_log_config   log_cfg;
    task_system_config task_cfg;
    allocator_root_id  trunk_id;
@@ -327,7 +329,8 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
    }
    kvs->data_cfg = kvs_cfg->data_cfg;
 
-   if (kvs_cfg->filename == NULL || kvs_cfg->cache_size == 0
+   if (kvs_cfg->filename == NULL
+       || (kvs_cfg->cache_size == 0 && kvs_cfg->cache == NULL)
        || (geometry == NULL && kvs_cfg->disk_size == 0))
    {
       platform_error_log("Expect filename and cache_size to be set; disk_size "
@@ -338,6 +341,12 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
    // mutable local config block, where we can set defaults
    splinterdb_config cfg = {0};
    memcpy(&cfg, kvs_cfg, sizeof(cfg));
+   if (cfg.cache != NULL) {
+      const clockcache_config *shared_cfg =
+         splinterdb_cache_get_config(cfg.cache);
+      cfg.cache_size    = shared_cfg->capacity;
+      cfg.cache_logfile = shared_cfg->logfile;
+   }
    splinterdb_config_set_defaults(&cfg);
    if (geometry != NULL) {
       cfg.disk_size =
@@ -362,16 +371,9 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
       return rc;
    }
 
-   uint64 cache_pages = cfg.cache_size / cfg.page_size;
-   if (cfg.cache_size % cfg.page_size != 0 || cache_pages > UINT32_MAX
-       || cache_pages % PLATFORM_CACHELINE_SIZE != 0)
-   {
-      platform_error_log(
-         "Cache size must be an exact multiple of the page size and contain "
-         "a multiple of %u pages, with at most %u pages.\n",
-         PLATFORM_CACHELINE_SIZE,
-         UINT32_MAX);
-      return STATUS_BAD_PARAM;
+   rc = clockcache_check_capacity(cfg.cache_size, cfg.page_size);
+   if (!SUCCESS(rc)) {
+      return rc;
    }
 
    uint64 max_fanout = trunk_max_fanout(cfg.page_size);
@@ -430,7 +432,8 @@ splinterdb_init_config(const splinterdb_config *kvs_cfg, // IN
    }
 
    clockcache_config_init(&kvs->cache_cfg,
-                          &kvs->io_cfg,
+                          cfg.page_size,
+                          cfg.extent_size,
                           cfg.cache_size,
                           cfg.cache_logfile,
                           cfg.use_stats);
@@ -572,6 +575,50 @@ splinterdb_config_read_disk_geometry(const char    *filename,
 
 
 /*
+ * Mount the disk in the cache. If the database does not share one, create it.
+ */
+MIGHT_WAIT static platform_status
+splinterdb_mount_disk(splinterdb *kvs)
+{
+   allocator             *al     = (allocator *)&kvs->allocator_handle;
+   const memtable_config *mt_cfg = &kvs->trunk_cfg.mt_cfg;
+   uint64                 max_pinned_bytes = mt_cfg->max_memtables
+                             * mt_cfg->max_extents_per_memtable
+                             * kvs->io_cfg.extent_size;
+   if (kvs->shared_cache != NULL) {
+      return splinterdb_cache_mount(
+         kvs->shared_cache, kvs->disk, al, max_pinned_bytes);
+   }
+
+   platform_status rc = clockcache_init(&kvs->own_cache,
+                                        &kvs->cache_cfg,
+                                        "splinterdb",
+                                        kvs->heap_id,
+                                        platform_get_module_id());
+   if (!SUCCESS(rc)) {
+      return rc;
+   }
+   rc = clockcache_mount(
+      &kvs->disk->handle, &kvs->own_cache, kvs->disk->io, al, max_pinned_bytes);
+   if (!SUCCESS(rc)) {
+      clockcache_deinit(&kvs->own_cache);
+   }
+   return rc;
+}
+
+/* Undo splinterdb_mount_disk(). The pages of the disk are dropped. */
+MIGHT_WAIT static void
+splinterdb_unmount_disk(splinterdb *kvs)
+{
+   if (kvs->shared_cache != NULL) {
+      splinterdb_cache_unmount(kvs->disk);
+   } else {
+      // This takes less time than to unmount the disk first.
+      clockcache_deinit(&kvs->own_cache);
+   }
+}
+
+/*
  * Internal function for create or open
  */
 MIGHT_HELP int
@@ -585,6 +632,7 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
 
    bool                 we_created_heap    = FALSE;
    platform_heap_id     use_this_heap_id   = kvs_cfg->heap_id;
+   splinterdb_cache    *shared_cache       = kvs_cfg->cache;
    uint64               created_shmem_size = 0;
    disk_geometry        geometry;
    const disk_geometry *config_geometry = NULL;
@@ -602,6 +650,14 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
    // A forked child could not use a database in private memory.
    const bool32 is_private =
       !kvs_cfg->use_shmem && kvs_cfg->heap_id == PROCESS_PRIVATE_HEAP_ID;
+   if (shared_cache != NULL) {
+      if (!is_private && !splinterdb_cache_is_shareable(shared_cache)) {
+         platform_error_log("A database in shared memory cannot use a cache "
+                            "which is not in shared memory.\n");
+         return platform_status_to_int(STATUS_BAD_PARAM);
+      }
+      splinterdb_cache_add_database(shared_cache);
+   }
    if (is_private) {
       platform_forbid_fork();
    }
@@ -669,6 +725,7 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
    // All future memory allocation should come from shared memory, if so
    // configured.
    kvs->heap_id               = use_this_heap_id;
+   kvs->shared_cache          = shared_cache;
    kvs->effective_cfg.heap_id = use_this_heap_id;
    if (created_shmem_size != 0) {
       kvs->effective_cfg.shmem_size = created_shmem_size;
@@ -685,11 +742,10 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       }
    }
 
-   kvs->io_handle = io_handle_create(&kvs->io_cfg, kvs->heap_id);
-   if (kvs->io_handle == NULL) {
-      platform_error_log("Failed to create IO handle\n");
-      status = STATUS_NO_MEMORY;
-      goto io_handle_create_failed;
+   status = splinterdb_disk_open(
+      &kvs->disk, &kvs->io_cfg, kvs->shared_cache, kvs->heap_id);
+   if (!SUCCESS(status)) {
+      goto disk_open_failed;
    }
 
    status = task_system_init(&kvs->task_sys, kvs->heap_id, &kvs->task_cfg);
@@ -697,19 +753,19 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       platform_error_log(
          "Failed to initialize SplinterDB task system state: %s\n",
          platform_status_to_string(status));
-      goto deinit_iohandle;
+      goto close_disk;
    }
 
    if (open_existing) {
       status = rc_allocator_mount(&kvs->allocator_handle,
                                   &kvs->allocator_cfg,
-                                  kvs->io_handle,
+                                  kvs->disk->io,
                                   kvs->heap_id,
                                   platform_get_module_id());
    } else {
       status = rc_allocator_init(&kvs->allocator_handle,
                                  &kvs->allocator_cfg,
-                                 kvs->io_handle,
+                                 kvs->disk->io,
                                  kvs->heap_id,
                                  platform_get_module_id());
    }
@@ -720,13 +776,7 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       goto deinit_system;
    }
 
-   status = clockcache_init(&kvs->cache_handle,
-                            &kvs->cache_cfg,
-                            kvs->io_handle,
-                            (allocator *)&kvs->allocator_handle,
-                            "splinterdb",
-                            kvs->heap_id,
-                            platform_get_module_id());
+   status = splinterdb_mount_disk(kvs);
    if (!SUCCESS(status)) {
       platform_error_log("Failed to initialize SplinterDB cache: %s\n",
                          platform_status_to_string(status));
@@ -738,8 +788,8 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       status = core_mount(&kvs->spl,
                           &kvs->trunk_cfg,
                           (allocator *)&kvs->allocator_handle,
-                          (cache *)&kvs->cache_handle,
-                          kvs->io_handle,
+                          (cache *)&kvs->disk->handle,
+                          kvs->disk->io,
                           &kvs->task_sys,
                           kvs->trunk_id,
                           kvs->heap_id);
@@ -747,8 +797,8 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       status = core_mkfs(&kvs->spl,
                          &kvs->trunk_cfg,
                          (allocator *)&kvs->allocator_handle,
-                         (cache *)&kvs->cache_handle,
-                         kvs->io_handle,
+                         (cache *)&kvs->disk->handle,
+                         kvs->disk->io,
                          &kvs->task_sys,
                          kvs->trunk_id,
                          kvs->heap_id);
@@ -757,22 +807,22 @@ splinterdb_create_or_open(const splinterdb_config *kvs_cfg,      // IN
       platform_error_log("Failed to %s SplinterDB instance: %s\n",
                          (open_existing ? "mount existing" : "initialize"),
                          platform_status_to_string(status));
-      goto deinit_cache;
+      goto unmount_disk;
    }
 
    *kvs_out = kvs;
    return platform_status_to_int(status);
 
-deinit_cache:
-   clockcache_deinit(&kvs->cache_handle);
+unmount_disk:
+   splinterdb_unmount_disk(kvs);
 deinit_allocator:
    /* Initialization/open failed before a successful clean core shutdown. */
    rc_allocator_deinit(&kvs->allocator_handle);
 deinit_system:
    task_system_deinit(&kvs->task_sys);
-deinit_iohandle:
-   io_handle_destroy(kvs->io_handle);
-io_handle_create_failed:
+close_disk:
+   splinterdb_disk_close(kvs->disk);
+disk_open_failed:
    if (!is_private) {
       platform_sharers_deinit(&kvs->sharers);
    }
@@ -795,6 +845,9 @@ deinit_kvhandle:
    }
    if (is_private) {
       platform_allow_fork();
+   }
+   if (shared_cache != NULL) {
+      splinterdb_cache_remove_database(shared_cache);
    }
 
    return platform_status_to_int(status);
@@ -923,9 +976,16 @@ splinterdb_detach(splinterdb *kvs, bool32 may_be_last_user, bool32 force)
 
    // Stop all that runs in this process, and then unmap what that has used.
    task_system_stop_threads(&kvs->task_sys);
-   io_handle_detach(kvs->io_handle);
+   if (kvs->shared_cache == NULL) {
+      io_handle_detach(kvs->disk->io);
+      clockcache_detach(&kvs->own_cache);
+   } else {
+      // To get free pages for other databases, this process can still have to
+      // write back pages of this one. So it needs the disk as long as it has
+      // the cache.
+      splinterdb_cache_remove_database(kvs->shared_cache);
+   }
    core_detach(&kvs->spl);
-   clockcache_detach(&kvs->cache_handle);
 
    platform_heap_id heap_id         = kvs->heap_id;
    bool             we_created_heap = kvs->we_created_heap;
@@ -962,8 +1022,7 @@ splinterdb_close_last(splinterdb *kvs, bool32 force)
    if (!SUCCESS(status) && !force) {
       return status;
    }
-   io_wait_all(kvs->io_handle);
-   clockcache_deinit(&kvs->cache_handle);
+   splinterdb_unmount_disk(kvs);
    /*
     * core_unmount() either published a trustworthy refcount map or deliberately
     * left allocation state invalid for recovery; the allocator now only tears
@@ -971,7 +1030,10 @@ splinterdb_close_last(splinterdb *kvs, bool32 force)
     */
    rc_allocator_deinit(&kvs->allocator_handle);
    task_system_deinit(&kvs->task_sys);
-   io_handle_destroy(kvs->io_handle);
+   splinterdb_disk_close(kvs->disk);
+   if (kvs->shared_cache != NULL) {
+      splinterdb_cache_remove_database(kvs->shared_cache);
+   }
    batch_rwlock_deinit(&kvs->stats_lock);
    if (splinterdb_is_shared(kvs)) {
       platform_sharers_deinit(&kvs->sharers);
@@ -1806,7 +1868,7 @@ splinterdb_get_task_system_handle(const splinterdb *kvs)
 const io_handle *
 splinterdb_get_io_handle(const splinterdb *kvs)
 {
-   return kvs->io_handle;
+   return kvs->disk->io;
 }
 
 const allocator *
@@ -1818,7 +1880,7 @@ splinterdb_get_allocator_handle(const splinterdb *kvs)
 const cache *
 splinterdb_get_cache_handle(const splinterdb *kvs)
 {
-   return (cache *)&kvs->cache_handle;
+   return (cache *)&kvs->disk->handle;
 }
 
 const core_handle *

@@ -61,9 +61,9 @@ would otherwise keep the CPU.
 - Each level has its own waiter type, so `io_wait()` does not accept a
   `yield_waiter`, and an `io_waiter` cannot be made without an I/O handle.
 - The primitives (`platform_pause()`, `platform_yield()`, `platform_sleep_ns()`,
-  `platform_backoff()`, `io_cleanup()`, `task_perform_one()`, and
-  `cache_cleanup()`) are deprecated outside of the code which implements waits,
-  and warnings are errors. The tests may use them.
+  `platform_backoff()`, `io_cleanup()`, `io_process_completions()`,
+  `task_perform_one()`, and `cache_cleanup()`) are deprecated outside of the code
+  which implements waits, and warnings are errors. The tests may use them.
 
 ### By clang
 
@@ -185,6 +185,8 @@ The platform must provide:
   zero, and returns after about `ns` nanoseconds.
 - `platform_sleep_ns(ns)`, which does the same for `ns` greater than zero.
 - `io_cleanup()`, which yields if it finds nothing to do.
+- `io_process_completions()`, which processes the I/O that has completed, and
+  does not wait for more.
 - Mutexes, condition variables, and thread joins which let other threads run
   while they block.
 - In debug builds, `platform_get_wait_held()`, which returns the calling

@@ -4,8 +4,8 @@
 /*
  * clockcache_map.c --
  *
- *     The parts of the map from disk addresses to cache entries which are not
- *     needed to find a page in its home slot. See clockcache_map.h.
+ *     The parts of the map from keys to cache entries which are not needed to
+ *     find a page in its home slot. See clockcache_map.h.
  */
 
 #include "clockcache_map.h"
@@ -20,34 +20,43 @@
 
 #define CC_MAP_EXTENT_PAGES (1ULL << CC_MAP_LOG_EXTENT_PAGES)
 
+uint32
+clockcache_map_disk_id(uint32 disk_no)
+{
+   // Reverse the order of the bits.
+   uint32 id = 0;
+   for (uint32 bit = 1; bit < CC_NUM_DISK_IDS; bit <<= 1) {
+      id = 2 * id + ((disk_no & bit) != 0);
+   }
+   return id;
+}
+
 /*
- * The pages which have the same home are in different windows. To give them
- * different second slots, move each window by a number of extents which is a
- * hash of the window number. The half keeps the two slots of the pages in
- * window 0 apart.
+ * The pages which have the same home are in different windows, or on different
+ * disks. To give them different second slots, move each window of each disk by
+ * a number of extents which is a hash of the upper bits of the key.
  */
 static uint64
-clockcache_map_second(const clockcache_map *map, uint64 addr)
+clockcache_map_second(const clockcache_map *map, uint64 key)
 {
-   uint64 window = addr >> map->log_window_size;
+   uint64 window = key >> map->log_num_slots;
    uint64 hash   = window * 0x9e3779b97f4a7c15ULL; // 2^64 / golden ratio
-   uint64 move   = (hash >> map->hash_shift) & ~(CC_MAP_EXTENT_PAGES - 1);
-   return (clockcache_map_home(map, addr) + move + map->num_slots / 2)
-          & map->slot_mask;
+   uint64 move   = (hash >> map->top_shift) & ~(CC_MAP_EXTENT_PAGES - 1);
+   return (clockcache_map_home(map, key) + move) & map->slot_mask;
 }
 
 static clockcache_map_overflow *
-clockcache_map_get_overflow(const clockcache_map *map, uint64 addr)
+clockcache_map_get_overflow(const clockcache_map *map, uint64 key)
 {
-   uint64 home = clockcache_map_home(map, addr);
+   uint64 home = clockcache_map_home(map, key);
    return &map->overflow[home / CC_MAP_SLOTS_PER_LOCK];
 }
 
 static uint32 *
-clockcache_map_get_list(const clockcache_map *map, uint64 addr)
+clockcache_map_get_list(const clockcache_map *map, uint64 key)
 {
-   uint64 list = clockcache_map_home(map, addr) / CC_MAP_SLOTS_PER_LIST;
-   return &clockcache_map_get_overflow(map, addr)
+   uint64 list = clockcache_map_home(map, key) / CC_MAP_SLOTS_PER_LIST;
+   return &clockcache_map_get_overflow(map, key)
               ->first[list % CC_MAP_LISTS_PER_LOCK];
 }
 
@@ -55,34 +64,34 @@ clockcache_map_get_list(const clockcache_map *map, uint64 addr)
  * Look everywhere, not only in the home slot.
  *
  * If this returns CC_UNMAPPED_ENTRY, then there was a moment during the call
- * when addr was not in the map. A page does not move while it is in the map,
+ * when key was not in the map. A page does not move while it is in the map,
  * so we can overlook it only if it is in the list, and we leave that list
  * because an entry on our way was removed and inserted into another. Then the
  * number of removals has changed, and we start over.
  */
 uint32
-clockcache_map_lookup_away(const clockcache_map *map, uint64 addr)
+clockcache_map_lookup_away(const clockcache_map *map, uint64 key)
 {
-   uint32 tag      = clockcache_map_tag(map, addr);
-   uint64 slots[2] = {clockcache_map_home(map, addr),
-                      clockcache_map_second(map, addr)};
+   uint32 tag      = clockcache_map_tag(map, key);
+   uint64 slots[2] = {clockcache_map_home(map, key),
+                      clockcache_map_second(map, key)};
    for (uint64 i = 0; i < ARRAY_SIZE(slots); i++) {
       uint32 entry_number =
          __atomic_load_n(&map->slot[slots[i]], __ATOMIC_ACQUIRE) ^ tag;
-      if (clockcache_map_matches(map, entry_number, addr)) {
+      if (clockcache_map_matches(map, entry_number, key)) {
          return entry_number;
       }
    }
 
-   clockcache_map_overflow *overflow = clockcache_map_get_overflow(map, addr);
-   uint32                  *list     = clockcache_map_get_list(map, addr);
+   clockcache_map_overflow *overflow = clockcache_map_get_overflow(map, key);
+   uint32                  *list     = clockcache_map_get_list(map, key);
    uint32                   removals;
    do {
       removals = __atomic_load_n(&overflow->removals, __ATOMIC_ACQUIRE);
       uint32 entry_number = __atomic_load_n(list, __ATOMIC_ACQUIRE);
       while (entry_number != CC_UNMAPPED_ENTRY) {
          clockcache_entry *entry = &map->entry[entry_number];
-         if (clockcache_entry_addr(entry) == addr) {
+         if (clockcache_entry_key(entry) == key) {
             return entry_number;
          }
          entry_number = __atomic_load_n(&entry->map_next, __ATOMIC_ACQUIRE);
@@ -120,31 +129,31 @@ clockcache_map_release_slot(clockcache_map *map,
 }
 
 MIGHT_SPIN bool32
-clockcache_map_insert(clockcache_map *map, uint64 addr, uint32 entry_number)
+clockcache_map_insert(clockcache_map *map, uint64 key, uint32 entry_number)
 {
-   clockcache_map_overflow *overflow = clockcache_map_get_overflow(map, addr);
+   clockcache_map_overflow *overflow = clockcache_map_get_overflow(map, key);
    clockcache_entry        *entry    = &map->entry[entry_number];
-   uint32 new_slot = entry_number ^ clockcache_map_tag(map, addr);
+   uint32 new_slot = entry_number ^ clockcache_map_tag(map, key);
 
    debug_assert(entry_number < map->num_entries);
-   debug_assert(clockcache_entry_addr(entry) == CC_UNMAPPED_ADDR);
+   debug_assert(clockcache_entry_key(entry) == CC_UNMAPPED_KEY);
 
    platform_spin_lock(&overflow->lock);
-   bool32 absent = clockcache_map_lookup_away(map, addr) == CC_UNMAPPED_ENTRY;
+   bool32 absent = clockcache_map_lookup_away(map, key) == CC_UNMAPPED_ENTRY;
    if (absent) {
       /*
-       * Do not set the address before we know that addr is absent. Another
+       * Do not set the entry's key before we know that key is absent. Another
        * thread's lookup can still come to our entry, through a slot or a link
-       * which it read when the entry held another page. If it looks for addr,
-       * and addr is mapped to another entry, it must not find it here.
+       * which it read when the entry held another page. If it looks for key,
+       * and key is mapped to another entry, it must not find it here.
        */
-      clockcache_entry_set_addr(entry, addr);
+      clockcache_entry_set_key(entry, key);
       if (!clockcache_map_claim_slot(
-             map, clockcache_map_home(map, addr), new_slot)
+             map, clockcache_map_home(map, key), new_slot)
           && !clockcache_map_claim_slot(
-             map, clockcache_map_second(map, addr), new_slot))
+             map, clockcache_map_second(map, key), new_slot))
       {
-         uint32 *list = clockcache_map_get_list(map, addr);
+         uint32 *list = clockcache_map_get_list(map, key);
          __atomic_store_n(&entry->map_next,
                           __atomic_load_n(list, __ATOMIC_RELAXED),
                           __ATOMIC_RELEASE);
@@ -157,18 +166,18 @@ clockcache_map_insert(clockcache_map *map, uint64 addr, uint32 entry_number)
 
 MIGHT_SPIN static void
 clockcache_map_remove_from_list(clockcache_map *map,
-                                uint64          addr,
+                                uint64          key,
                                 uint32          entry_number)
 {
-   clockcache_map_overflow *overflow = clockcache_map_get_overflow(map, addr);
+   clockcache_map_overflow *overflow = clockcache_map_get_overflow(map, key);
    platform_spin_lock(&overflow->lock);
-   uint32 *link = clockcache_map_get_list(map, addr);
+   uint32 *link = clockcache_map_get_list(map, key);
    uint32  next;
    while ((next = __atomic_load_n(link, __ATOMIC_RELAXED)) != entry_number) {
       platform_assert(next != CC_UNMAPPED_ENTRY,
-                      "entry %u with address %lu is not in the map",
+                      "entry %u with key 0x%lx is not in the map",
                       entry_number,
-                      addr);
+                      key);
       link = &map->entry[next].map_next;
    }
    next = __atomic_load_n(&map->entry[entry_number].map_next, __ATOMIC_RELAXED);
@@ -179,19 +188,19 @@ clockcache_map_remove_from_list(clockcache_map *map,
 }
 
 MIGHT_SPIN void
-clockcache_map_remove(clockcache_map *map, uint64 addr, uint32 entry_number)
+clockcache_map_remove(clockcache_map *map, uint64 key, uint32 entry_number)
 {
    clockcache_entry *entry    = &map->entry[entry_number];
-   uint32            old_slot = entry_number ^ clockcache_map_tag(map, addr);
-   debug_assert(clockcache_entry_addr(entry) == addr);
+   uint32            old_slot = entry_number ^ clockcache_map_tag(map, key);
+   debug_assert(clockcache_entry_key(entry) == key);
    if (!clockcache_map_release_slot(
-          map, clockcache_map_home(map, addr), old_slot)
+          map, clockcache_map_home(map, key), old_slot)
        && !clockcache_map_release_slot(
-          map, clockcache_map_second(map, addr), old_slot))
+          map, clockcache_map_second(map, key), old_slot))
    {
-      clockcache_map_remove_from_list(map, addr, entry_number);
+      clockcache_map_remove_from_list(map, key, entry_number);
    }
-   clockcache_entry_set_addr(entry, CC_UNMAPPED_ADDR);
+   clockcache_entry_set_key(entry, CC_UNMAPPED_KEY);
 }
 
 bool32
@@ -220,16 +229,17 @@ clockcache_map_num_bits(uint64 x)
 }
 
 static uint32
-clockcache_map_log_num_slots(uint32 num_entries)
+clockcache_map_log_num_slots(uint32 num_entries, uint64 keys_per_page)
 {
-   uint64 min_slots = (uint64)num_entries * CC_MAP_MIN_SLOTS_PER_ENTRY;
+   uint64 min_slots = num_entries * keys_per_page * CC_MAP_MIN_SLOTS_PER_ENTRY;
    return MAX(clockcache_map_num_bits(min_slots - 1), CC_MAP_LOG_EXTENT_PAGES);
 }
 
 uint64
-clockcache_map_num_bytes(uint32 num_entries)
+clockcache_map_num_bytes(uint32 num_entries, uint64 keys_per_page)
 {
-   uint64 num_slots = 1ULL << clockcache_map_log_num_slots(num_entries);
+   uint64 num_slots =
+      1ULL << clockcache_map_log_num_slots(num_entries, keys_per_page);
    return num_slots * sizeof(uint32)
           + num_slots / CC_MAP_SLOTS_PER_LOCK * sizeof(clockcache_map_overflow);
 }
@@ -238,24 +248,22 @@ platform_status
 clockcache_map_init(clockcache_map   *map,
                     clockcache_entry *entry,
                     uint32            num_entries,
-                    uint64            page_size)
+                    uint64            keys_per_page)
 {
    // With this many bits for the entry number, an empty slot gives a number
    // which is too large, whatever the tag is.
    uint32 entry_bits = clockcache_map_num_bits(num_entries);
-   uint32 slot_bits  = clockcache_map_log_num_slots(num_entries);
    platform_assert(num_entries > 0);
-   platform_assert(IS_POWER_OF_2(page_size));
 
    ZERO_CONTENTS(map);
-   map->entry           = entry;
-   map->num_entries     = num_entries;
-   map->tag_mask        = (uint32)(~0ULL << entry_bits);
-   map->num_slots       = 1ULL << slot_bits;
-   map->slot_mask       = map->num_slots - 1;
-   map->log_page_size   = clockcache_map_num_bits(page_size - 1);
-   map->log_window_size = map->log_page_size + slot_bits;
-   map->hash_shift      = 64 - slot_bits;
+   map->entry       = entry;
+   map->num_entries = num_entries;
+   map->tag_mask    = (uint32)(~0ULL << entry_bits);
+   map->log_num_slots =
+      clockcache_map_log_num_slots(num_entries, keys_per_page);
+   map->num_slots = 1ULL << map->log_num_slots;
+   map->slot_mask = map->num_slots - 1;
+   map->top_shift = 64 - map->log_num_slots;
 
    platform_status rc = platform_buffer_init(
       &map->slot_bh, map->num_slots * sizeof(map->slot[0]));

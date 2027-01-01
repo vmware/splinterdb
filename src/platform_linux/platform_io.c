@@ -32,6 +32,18 @@ io_handle_detach(io_handle *ioh)
 }
 
 platform_status
+io_handle_try_lock(io_handle *ioh)
+{
+   return laio_handle_try_lock(ioh);
+}
+
+void
+io_handle_unlock(io_handle *ioh)
+{
+   laio_handle_unlock(ioh);
+}
+
+platform_status
 io_config_valid(io_config *cfg)
 {
    return laio_config_valid(cfg);

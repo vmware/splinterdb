@@ -37,11 +37,11 @@ init_rc_allocator_config_from_master_config(allocator_config *allocator_cfg,
 
 int
 init_clockcache_config_from_master_config(clockcache_config *cache_cfg,
-                                          master_config     *master_cfg,
-                                          io_config         *io_cfg)
+                                          master_config     *master_cfg)
 {
    clockcache_config_init(cache_cfg,
-                          io_cfg,
+                          master_cfg->page_size,
+                          master_cfg->extent_size,
                           master_cfg->cache_capacity,
                           master_cfg->cache_logfile,
                           master_cfg->use_stats);
