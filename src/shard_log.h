@@ -10,7 +10,6 @@
 #pragma once
 
 #include "log.h"
-#include "wal_pacer.h"
 #include "platform_threads.h"
 #include "platform_hash.h"
 #include "cache.h"
@@ -152,7 +151,7 @@ struct shard_log_group {
    shard_log_close_mode  close;
    /* Next group-local on-disk page number, serialized by mini batch 0. */
    uint64 next_page_no;
-   // Atomic admission estimate: staging pages plus page-rounded blob bytes.
+   // Atomic estimate for automatic cuts, in staging and blob pages.
    uint64 estimated_pages;
    /* Atomic, set once by the first reservation in this incarnation. */
    bool32 ever_used;
@@ -193,7 +192,6 @@ typedef struct shard_log {
    shard_log_accepting_frontier accepting;
    shard_log_install_claim      install;
    shard_log_ring               ring;
-   wal_pacer                    pacer;
 #if SPLINTER_DEBUG
    /* Optional deterministic scheduling hook for state-machine tests. */
    shard_log_test_hook_fn test_hook;
@@ -212,8 +210,7 @@ typedef struct shard_log {
    uint64 graduated_ticket;
    uint64 durable_ticket;
 
-   /* Includes one owner ref plus one per successful durability begin.
-    */
+   // One owner ref plus one per ticket, including full-ring pins.
    uint64 handle_refs;
    // Highest group to cross the automatic durability threshold.
    uint64 automatic_target;

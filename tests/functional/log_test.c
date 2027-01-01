@@ -1017,8 +1017,15 @@ test_log_ring_wrap(one_disk_cache    *cc,
    rc = log_make_durable_begin(log, &ticket);
    platform_assert(STATUS_IS_EQ(rc, STATUS_BUSY));
 
+   // After wrap, a full ring pins the last closed group.
+   log_durable_ticket full = log_pin_if_full(log);
+   platform_assert(full == SHARD_LOG_RING_SIZE);
+   platform_assert(slog->handle_refs == SHARD_LOG_RING_SIZE + 1);
+
    // Seal requires no successor and all outstanding tickets remain usable.
    platform_assert_status_ok(log_seal(log));
+   platform_assert(log_pin_if_full(log) == 0);
+   platform_assert_status_ok(log_make_durable_wait(log, full));
    for (uint64 i = 1; i < SHARD_LOG_RING_SIZE; i++) {
       platform_assert_status_ok(log_make_durable_wait(log, tickets[i]));
    }

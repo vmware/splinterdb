@@ -1,7 +1,8 @@
 # WAL groups and pacing on fox
 
-A [separate experiment on snafu](WAL_COALESCING.md) measures the effect
-of sharing one device sync across multiple queued barriers.
+These measurements predate [barrier coalescing](WAL_COALESCING.md).
+We kept the [ring capacity limit](../../docs/thread-state.md#backpressure)
+and later removed the soft insert pacer tested here.
 
 On December 31, 2026, we compared the [step 4 WAL design](../../docs/thread-state.md#pinning-wal-groups)
 at `bb12505fed291035154f87c7356aaec9495b4dcc` with `origin/main` at
@@ -18,10 +19,10 @@ per stream. It gives no fixed bound on bytes or pending notifications.
 
 ## Selected budget of 512
 
-We built the same commit with `-DWAL_PACER_BUDGET=512`, now the source
-default. The table gives main medians and median within-pair changes
-with 95% bootstrap intervals across eight pairs per workload. Positive
-throughput changes and negative latency changes are better.
+We built the same commit with `-DWAL_PACER_BUDGET=512`. The table gives
+main medians and median within-pair changes with 95% bootstrap intervals
+across eight pairs per workload. Higher throughput and lower latency
+are better.
 
 | Workload | Updates/s on main | Throughput change | Observed completion p99 change |
 |---|---:|---:|---:|

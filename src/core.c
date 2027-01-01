@@ -1279,25 +1279,19 @@ core_begin_memtable_insert(core_handle *spl, uint64 *generation, memtable **mt)
       }
 
       // Only sample the live stream under the insert lock. Recovery replays
-      // without a live stream. Never hold the lock across a delay or I/O.
+      // without a live stream. Drop the lock before driving durability.
       log_handle *log = spl->log;
       if (!spl->cfg.use_log || log == NULL) {
          break;
       }
-      log_admission gate = log_check_admission(log);
-      if (gate.ticket == 0 && gate.delay_ns == 0) {
+      log_durable_ticket ticket = log_pin_if_full(log);
+      if (ticket == 0) {
          break;
       }
       memtable_end_insert(&spl->mt_ctxt);
-      if (gate.ticket != 0) {
-         rc = log_make_durable_wait(log, gate.ticket);
-         if (!SUCCESS(rc)) {
-            return rc;
-         }
-      } else {
-         uint64       pause = MIN(gate.delay_ns, USEC_TO_NSEC(1000));
-         yield_waiter delay = YIELD_WAITER_WITH_BACKOFF(pause, pause);
-         yield_wait(&delay);
+      rc = log_make_durable_wait(log, ticket);
+      if (!SUCCESS(rc)) {
+         return rc;
       }
    }
 
@@ -4448,7 +4442,7 @@ core_durable_barrier_begin(core_durable_barrier_state *state)
    rc = log_make_durable_begin(state->live, &state->log_ticket);
    if (state->automatic && STATUS_IS_EQ(rc, STATUS_BUSY)) {
       // The current group still has its size hint. A later insert can
-      // retry after the admission gate has drained the closed prefix.
+      // retry once a waiter has freed space in the ring.
       state->live = NULL;
       rc          = STATUS_OK;
    }
@@ -4499,11 +4493,11 @@ core_durable_barrier(core_handle *spl)
       // A failed begin owns no log reference. Reacquire the current log,
       // pin the closed prefix if still full, then do I/O outside the epoch.
       memtable_begin_insert(&spl->mt_ctxt);
-      log_handle   *log  = spl->log;
-      log_admission gate = log ? log_check_admission(log) : (log_admission){0};
+      log_handle        *log    = spl->log;
+      log_durable_ticket ticket = log ? log_pin_if_full(log) : 0;
       memtable_end_insert(&spl->mt_ctxt);
-      if (gate.ticket) {
-         rc = log_make_durable_wait(log, gate.ticket);
+      if (ticket != 0) {
+         rc = log_make_durable_wait(log, ticket);
          if (!SUCCESS(rc)) {
             return rc;
          }

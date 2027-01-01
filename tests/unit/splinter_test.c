@@ -3853,6 +3853,8 @@ CTEST2(splinter, test_async_durable_barrier_full_ring)
       message_create_internal(MESSAGE_TYPE_INSERT, NULL, slice_create(1, "v"));
 
    for (uint64 i = 0; i < SHARD_LOG_RING_SIZE - 1; i++) {
+      // No need to wait while even one successor slot is available.
+      ASSERT_EQUAL(0, log_pin_if_full(spl.log));
       ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, i));
       ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, NULL)));
    }
@@ -3873,7 +3875,7 @@ CTEST2(splinter, test_async_durable_barrier_full_ring)
    checkpoint_barrier_fault_arm(&data->checkpoint_fault, 0);
    platform_status rc = core_durable_barrier(&spl);
    ASSERT_TRUE(STATUS_IS_EQ(STATUS_IO_ERROR, rc));
-   // Admission must also be able to drive this wait. Propagate failure
+   // An insert must also be able to drive this wait. Propagate failure
    // before inserting anything, so a retry won't apply an update twice.
    key new_key = key_create(FALSE, 1, "x");
    rc          = core_insert(&spl, new_key, msg, NULL);
@@ -3892,6 +3894,7 @@ CTEST2(splinter, test_async_durable_barrier_full_ring)
    ASSERT_EQUAL(SHARD_LOG_RING_SIZE + 1, log->handle_refs);
    ASSERT_TRUE(SUCCESS(core_durable_barrier(&spl)));
    ASSERT_EQUAL(SHARD_LOG_RING_SIZE, log->durable_ticket);
+   ASSERT_EQUAL(0, log_pin_if_full(spl.log));
 
    ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, SHARD_LOG_RING_SIZE));
    ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, &note)));

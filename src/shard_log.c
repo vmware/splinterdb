@@ -18,7 +18,6 @@
 #include "platform_typed_alloc.h"
 #include "platform_assert.h"
 #include "platform_threads.h"
-#include "platform_time.h"
 #include "platform_sort.h"
 #include "poison.h"
 
@@ -166,7 +165,7 @@ shard_log_atomic_bool_set_once(bool32 *value)
    }
 }
 
-/* Begin calls are externally excluded from deinit, so the owner's reference
+/* The caller excludes deinit while taking a ticket. The owner's reference
  * guarantees that this relaxed increment cannot resurrect a dead handle. */
 static inline void
 shard_log_handle_ref_acquire(shard_log *log)
@@ -1708,8 +1707,6 @@ shard_log_publish_durable_prefix(shard_log         *log,
       remaining = remaining->next;
    }
    log->groups_head = remaining;
-   wal_pacer_durable(
-      &log->pacer, previous_durable, target, platform_get_timestamp());
    shard_log_durable_ticket_store(log, target);
    platform_mutex_unlock(&log->graduate_lock);
 
@@ -1814,39 +1811,23 @@ shard_log_wait_for_ticket_to_be_durable(shard_log         *log,
    return result;
 }
 
-#define SHARD_LOG_PACING_BUDGET MIN(WAL_PACER_BUDGET, SHARD_LOG_RING_SIZE - 1)
-
-/*
- * Called with the live log protected. At exhaustion, take a ticket on the
- * closed prefix so a caller can drive durability itself after dropping the
- * insert lock, even with no workers or after a failed barrier.
- */
-static log_admission
-shard_log_admission(log_handle *logh)
+static log_durable_ticket
+shard_log_pin_if_full(log_handle *logh)
 {
    shard_log *log = (shard_log *)logh;
    uint64     id  = __atomic_load_n(&log->accepting.id, __ATOMIC_ACQUIRE);
    if (id & SHARD_LOG_INSTALL_TERMINAL_BIT) {
-      return (log_admission){0};
+      return 0;
    }
-   uint64 closed  = id - 1;
+
+   // Count the open group too. Durability may have advanced past the
+   // sampled ID while we were reading the two frontiers.
    uint64 durable = shard_log_durable_ticket_load(log);
-   if (closed <= durable) {
-      return (log_admission){0};
+   if (id <= durable || id - durable < SHARD_LOG_RING_SIZE) {
+      return 0;
    }
-   if (closed - durable >= SHARD_LOG_RING_SIZE - 1) {
-      shard_log_handle_ref_acquire(log);
-      return (log_admission){.ticket = closed};
-   }
-   if (!wal_pacer_active(closed, durable, SHARD_LOG_PACING_BUDGET)) {
-      return (log_admission){0};
-   }
-   return (log_admission){.delay_ns =
-                             wal_pacer_delay(&log->pacer,
-                                             closed,
-                                             durable,
-                                             SHARD_LOG_PACING_BUDGET,
-                                             platform_get_timestamp())};
+   shard_log_handle_ref_acquire(log);
+   return id - 1;
 }
 
 /*
@@ -1904,11 +1885,6 @@ shard_log_cut(shard_log *log, uint64 target)
                     __ATOMIC_RELAXED);
    debug_code(shard_log_run_test_hook(
       log, SHARD_LOG_TEST_BEFORE_PUBLISH, candidate->id));
-   wal_pacer_cut(&log->pacer,
-                 target,
-                 shard_log_durable_ticket_load(log),
-                 SHARD_LOG_PACING_BUDGET,
-                 platform_get_timestamp());
    __atomic_store_n(&log->accepting.id, candidate->id, __ATOMIC_SEQ_CST);
    return STATUS_OK;
 }
@@ -2379,7 +2355,7 @@ static log_ops shard_log_ops = {
    .write_abort            = shard_log_write_abort,
    .write_reserve          = shard_log_write_reserve,
    .write_finish           = shard_log_write_finish,
-   .admission              = shard_log_admission,
+   .pin_if_full            = shard_log_pin_if_full,
    .make_durable_begin     = shard_log_make_durable_begin,
    .make_durable_wait      = shard_log_make_durable_wait,
    .seal                   = shard_log_seal,

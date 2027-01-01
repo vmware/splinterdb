@@ -133,30 +133,21 @@ layout and any already frozen pages.
 ## Backpressure
 
 A cut can install group `G` only when `G - durable_ticket <= SHARD_LOG_RING_SIZE`.
-Writeback submission and graduation alone do not release capacity. Inserts
-and blocking barriers can pin the closed prefix and drive it to durability
-outside the insert lock, including with zero workers. A failed wait is
-reported before mutating the new key. A full ring defers an automatic cut.
+The open group occupies one slot. We do not pace inserts or barrier
+submissions based on the number of groups awaiting durability.
+[Queued barriers](async-durable-barriers.md) can make several closed groups
+durable with one device sync. Only advancing the durable prefix frees slots.
+
+When the ring is full, inserts and blocking barriers pin the closed prefix
+and drive it to durability outside the insert lock, even with zero workers.
+An I/O stall can block these callers. If the wait fails, the insert returns
+the error before changing the key. A full ring defers an automatic cut.
 An explicit nonblocking cut that needs a successor returns EAGAIN without
 accepting work. Multiple requests can still share the same cut.
 
-The soft pacer uses the number of closed groups awaiting durability, `Q`,
-and a budget `B` of 512 by default, capped at the ring size less one.
-The default leaves half the ring free when the backlog reaches the soft
-budget. A larger budget tolerates longer bursts at the cost of allowing
-more groups to accumulate during a stall.
-Below one quarter of the budget it does no clock reads on insert. Otherwise,
-for `Q < B`, the estimated durable group rate `C` gives an admission target
-of `C * (B - Q) / Q` groups per second. The estimate includes time spent
-waiting for the next completion. The pacer delays the next insert after
-a cut, rechecking progress at least once per millisecond while awake.
-A fixed backlog permits a probe after at most 100 ms from the cut, even
-before the first completion. The physical capacity check always applies.
-
-This is a per-stream group budget. A group can contain very different
-numbers of bytes, and a burst of previously admitted writers can overshoot
-the pacing target. Staging bytes, queued notifications and retired streams
-still consume memory independently.
+The ring bounds the number of groups per stream. Their byte sizes can
+vary, and staging buffers, queued notifications and retired streams still
+consume memory independently.
 
 ## Remaining limits
 

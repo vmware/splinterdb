@@ -546,7 +546,6 @@ $(BINDIR)/$(UNITDIR)/misc_test: $(UTIL_SYS) \
                                 $(COMMON_UNIT_TESTOBJ)
 $(BINDIR)/$(UNITDIR)/vector_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ)
 $(BINDIR)/$(UNITDIR)/wait_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ)
-$(BINDIR)/$(UNITDIR)/wal_pacer_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ)
 $(BINDIR)/$(UNITDIR)/rc_refcount_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ) $(OBJDIR)/$(SRCDIR)/rc_refcount.o
 $(BINDIR)/$(UNITDIR)/ondisk_ref_test: $(COMMON_UNIT_TESTOBJ) $(LIBDIR)/libsplinterdb.so
 $(BINDIR)/$(UNITDIR)/rc_allocator_test: $(UTIL_SYS) $(COMMON_UNIT_TESTOBJ) $(PLATFORM_IO_SYS) \

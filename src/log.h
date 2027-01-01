@@ -103,13 +103,6 @@ typedef void (*log_write_finish_fn)(log_write_token *token,
  */
 typedef uint64 log_durable_ticket;
 
-// A nonzero ticket pins the log until log_make_durable_wait() on that prefix.
-// Otherwise a positive delay suggests a pause before the next insert.
-typedef struct log_admission {
-   log_durable_ticket ticket;
-   uint64             delay_ns;
-} log_admission;
-
 typedef platform_status (
    *log_make_durable_begin_fn)(log_handle *log, log_durable_ticket *ticket_out);
 typedef platform_status (*log_make_durable_wait_fn)(log_handle        *log,
@@ -142,10 +135,11 @@ typedef platform_status (*log_seal_fn)(log_handle *log);
 /*
  * Release the stream owner's reference. Before calling this, the owner must
  * exclude concurrent preparations, reservations, log_make_durable_begin(),
- * and log_seal() calls, including waiting for any already executing calls to
- * return, and no prepared write may remain. Tickets issued before deinit
- * may still be consumed by either wait. The handle is otherwise invalid
- * as soon as deinit is called. Deinit writes nothing, so it cannot fail.
+ * log_pin_if_full() and log_seal() calls, including waiting for any already
+ * executing calls to return. No prepared write may remain. Tickets issued
+ * before deinit may still be consumed by either wait. The handle is otherwise
+ * invalid as soon as deinit is called. Deinit writes nothing, so it cannot
+ * fail.
  */
 typedef void (*log_deinit_fn)(log_handle *log);
 
@@ -171,7 +165,7 @@ typedef struct log_ops {
    log_write_abort_fn                   write_abort;
    log_write_reserve_fn                 write_reserve;
    log_write_finish_fn                  write_finish;
-   log_admission (*admission)(log_handle *log);
+   log_durable_ticket (*pin_if_full)(log_handle *log);
    CALL_MIGHT_WAIT log_make_durable_begin_fn make_durable_begin;
    CALL_MIGHT_WAIT log_make_durable_wait_fn  make_durable_wait;
    CALL_MIGHT_WAIT log_seal_fn               seal;
@@ -273,10 +267,16 @@ log_write(log_handle *log,
    return STATUS_OK.r;
 }
 
-static inline log_admission
-log_check_admission(log_handle *log)
+/*
+ * Call while the live log is protected. If the ring is full, pin the
+ * closed prefix so the caller can drive durability outside the insert
+ * lock. Consume a nonzero ticket with log_make_durable_wait() exactly
+ * once. Zero means no pin was taken.
+ */
+static inline log_durable_ticket
+log_pin_if_full(log_handle *log)
 {
-   return log->ops->admission(log);
+   return log->ops->pin_if_full(log);
 }
 
 /*
@@ -333,9 +333,9 @@ log_make_durable(log_handle *log)
       if (STATUS_IS_NE(rc, STATUS_BUSY)) {
          return rc;
       }
-      log_admission gate = log_check_admission(log);
-      if (gate.ticket != 0) {
-         rc = log_make_durable_wait(log, gate.ticket);
+      ticket = log_pin_if_full(log);
+      if (ticket != 0) {
+         rc = log_make_durable_wait(log, ticket);
          if (!SUCCESS(rc)) {
             return rc;
          }
