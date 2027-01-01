@@ -186,4 +186,6 @@ The [reader-counter design](striped-reader-counters.md) covers step 1.
 See the paired measurements and test coverage for
 [step 2](../benchmarks/striped_counters/THREAD_STATE.md),
 [step 3](../benchmarks/striped_counters/TASK_STATE.md) and
-[step 4](../benchmarks/striped_counters/WAL_RING.md).
+[step 4](../benchmarks/striped_counters/WAL_FINAL.md). The
+[initial WAL ring experiments](../benchmarks/striped_counters/WAL_RING.md)
+cover the earlier insert pacing policy.
