@@ -3441,15 +3441,23 @@ CTEST2(splinter, test_shard_log_prepared_across_retirement)
    shard_log_dec_ref(cc, &segment);
 }
 
-typedef struct shard_log_page_alloc_fault {
+typedef enum {
+   SHARD_LOG_FAULT_ALLOC,
+   SHARD_LOG_FAULT_WRITEBACK,
+   SHARD_LOG_PIN_WRITER,
+   SHARD_LOG_FAULT_SYNC,
+} shard_log_test_case;
+
+typedef struct shard_log_page_fault {
    cache           *cc;
    const cache_ops *saved_ops;
    cache_ops        fault_ops;
-   bool32           fail_next_log_page;
+   uint64           fail_at;
+   uint64           log_pages;
    uint64           failures;
-} shard_log_page_alloc_fault;
+} shard_log_page_fault;
 
-static shard_log_page_alloc_fault *active_shard_log_page_alloc_fault;
+static shard_log_page_fault *active_shard_log_page_fault;
 
 static page_handle *
 shard_log_test_page_alloc(cache       *cc,
@@ -3457,13 +3465,13 @@ shard_log_test_page_alloc(cache       *cc,
                           page_type    type,
                           page_handle *page)
 {
-   shard_log_page_alloc_fault *fault =
-      __atomic_load_n(&active_shard_log_page_alloc_fault, __ATOMIC_ACQUIRE);
+   shard_log_page_fault *fault =
+      __atomic_load_n(&active_shard_log_page_fault, __ATOMIC_ACQUIRE);
    platform_assert(fault != NULL && fault->cc == cc);
 
    if (type == PAGE_TYPE_LOG
-       && __atomic_exchange_n(
-          &fault->fail_next_log_page, FALSE, __ATOMIC_ACQ_REL))
+       && __atomic_fetch_add(&fault->log_pages, 1, __ATOMIC_RELAXED)
+             == fault->fail_at)
    {
       __atomic_fetch_add(&fault->failures, 1, __ATOMIC_RELAXED);
       return NULL;
@@ -3471,31 +3479,58 @@ shard_log_test_page_alloc(cache       *cc,
    return fault->saved_ops->page_alloc(cc, addr, type, page);
 }
 
+// Preserve the real receipt, but report a failure on both submission and
+// retry. The waiter must drain it and leave the group available for retry.
+static platform_status
+shard_log_test_page_writeback(cache                   *cc,
+                              page_handle             *page,
+                              page_type                type,
+                              cache_writeback_request *req)
+{
+   shard_log_page_fault *fault =
+      __atomic_load_n(&active_shard_log_page_fault, __ATOMIC_ACQUIRE);
+   platform_assert(fault != NULL && fault->cc == cc);
+   platform_status rc = fault->saved_ops->page_writeback(cc, page, type, req);
+   if (type == PAGE_TYPE_LOG
+       && __atomic_fetch_add(&fault->log_pages, 1, __ATOMIC_RELAXED)
+             >= fault->fail_at)
+   {
+      __atomic_fetch_add(&fault->failures, 1, __ATOMIC_RELAXED);
+      return STATUS_IO_ERROR;
+   }
+   return rc;
+}
+
 static void
-shard_log_page_alloc_fault_install(shard_log_page_alloc_fault *fault, cache *cc)
+shard_log_page_fault_install(shard_log_page_fault *fault,
+                             cache                *cc,
+                             shard_log_test_case   mode,
+                             uint64                fail_at)
 {
    platform_assert(
-      __atomic_load_n(&active_shard_log_page_alloc_fault, __ATOMIC_ACQUIRE)
-      == NULL);
+      __atomic_load_n(&active_shard_log_page_fault, __ATOMIC_ACQUIRE) == NULL);
    ZERO_CONTENTS(fault);
-   fault->cc                   = cc;
-   fault->saved_ops            = cc->ops;
-   fault->fault_ops            = *cc->ops;
-   fault->fault_ops.page_alloc = shard_log_test_page_alloc;
-   fault->fail_next_log_page   = TRUE;
-   __atomic_store_n(
-      &active_shard_log_page_alloc_fault, fault, __ATOMIC_RELEASE);
+   fault->cc        = cc;
+   fault->saved_ops = cc->ops;
+   fault->fault_ops = *cc->ops;
+   if (mode == SHARD_LOG_FAULT_ALLOC) {
+      fault->fault_ops.page_alloc = shard_log_test_page_alloc;
+   } else {
+      platform_assert(mode == SHARD_LOG_FAULT_WRITEBACK);
+      fault->fault_ops.page_writeback = shard_log_test_page_writeback;
+   }
+   fault->fail_at = fail_at;
+   __atomic_store_n(&active_shard_log_page_fault, fault, __ATOMIC_RELEASE);
    cc->ops = &fault->fault_ops;
 }
 
 static void
-shard_log_page_alloc_fault_uninstall(shard_log_page_alloc_fault *fault)
+shard_log_page_fault_uninstall(shard_log_page_fault *fault)
 {
    platform_assert(
-      __atomic_load_n(&active_shard_log_page_alloc_fault, __ATOMIC_ACQUIRE)
-      == fault);
+      __atomic_load_n(&active_shard_log_page_fault, __ATOMIC_ACQUIRE) == fault);
    fault->cc->ops = fault->saved_ops;
-   __atomic_store_n(&active_shard_log_page_alloc_fault, NULL, __ATOMIC_RELEASE);
+   __atomic_store_n(&active_shard_log_page_fault, NULL, __ATOMIC_RELEASE);
    fault->cc        = NULL;
    fault->saved_ops = NULL;
 }
@@ -3581,10 +3616,10 @@ CTEST2(splinter, test_shard_log_page_alloc_failure_retries_open_buffer)
       log, tuple_key, merge_accumulator_to_message(&msg), entry_num, 0);
    platform_assert(log_rc == 0);
 
-   shard_log_page_alloc_fault fault;
-   shard_log_page_alloc_fault_install(&fault, cc);
+   shard_log_page_fault fault;
+   shard_log_page_fault_install(&fault, cc, SHARD_LOG_FAULT_ALLOC, 0);
    platform_status first_seal_rc = log_seal(log);
-   shard_log_page_alloc_fault_uninstall(&fault);
+   shard_log_page_fault_uninstall(&fault);
 
    ASSERT_TRUE(STATUS_IS_EQ(first_seal_rc, STATUS_NO_SPACE),
                "faulted seal returned %s, not out-of-space\n",
@@ -3644,6 +3679,151 @@ CTEST2(splinter, test_shard_log_page_alloc_failure_retries_open_buffer)
    shard_log_dec_ref(cc, &segment);
    merge_accumulator_deinit(&msg);
 }
+
+// Three closed groups plus their open successor.
+#if SHARD_LOG_RING_SIZE >= 4
+typedef struct coalesced_barrier_args {
+   core_handle             *spl;
+   splinterdb_notification *note;
+   bool32                   done;
+} coalesced_barrier_args;
+
+// The test thread may own a reservation in group 3, so another thread
+// must cut that group. Execute just the oldest task, for group 1.
+static void
+coalesced_barrier_run_one(void *arg)
+{
+   coalesced_barrier_args *args = arg;
+   platform_assert_status_ok(core_durable_barrier_async(args->spl, args->note));
+   platform_assert_status_ok(task_perform_one(args->spl->ts));
+   __atomic_store_n(&args->done, TRUE, __ATOMIC_RELEASE);
+}
+
+/*
+ * Group 2 is ready to share the first device sync. Group 3 has a pending
+ * writer, an allocation failure or a failed writeback. The first two
+ * tickets must succeed and group 3 must remain retryable. If the shared
+ * sync itself fails, none of the three may become durable.
+ */
+static void
+test_coalesced_barriers(struct ctest_splinter_data *data,
+                        shard_log_test_case         mode)
+{
+   data->system_cfg->splinter_cfg.use_log                   = TRUE;
+   data->system_cfg->splinter_cfg.checkpoint_log_size_bytes = 0;
+   data->system_cfg->log_cfg.group_size_pages               = UINT64_MAX;
+   cache      *cc = (cache *)data->clock_cache;
+   core_handle spl;
+   platform_assert_status_ok(core_mkfs(&spl,
+                                       &data->system_cfg->splinter_cfg,
+                                       (allocator *)&data->al,
+                                       cc,
+                                       data->io,
+                                       &data->tasks,
+                                       test_generate_allocator_root_id(),
+                                       data->hid));
+   ASSERT_EQUAL(0, spl.ts->group[TASK_TYPE_NORMAL].bg.num_threads);
+   shard_log *log = (shard_log *)spl.log;
+   key        k   = key_create(FALSE, 1, "k");
+   message    msg =
+      message_create_internal(MESSAGE_TYPE_INSERT, NULL, slice_create(1, "v"));
+   splinterdb_notification notes[3];
+   for (uint64 i = 0; i < ARRAY_SIZE(notes); i++) {
+      splinterdb_notification_init_polling(&notes[i], NULL);
+   }
+   // Direct log writes avoid foreground queue assistance.
+   for (uint64 i = 0; i < 2; i++) {
+      ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, i));
+      ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, &notes[i])));
+   }
+
+   checkpoint_barrier_fault_install(&data->checkpoint_fault, data->io);
+   bool32 fail_sync = mode == SHARD_LOG_FAULT_SYNC;
+   checkpoint_barrier_fault_arm(&data->checkpoint_fault,
+                                fail_sync ? 0 : UINT64_MAX);
+   coalesced_barrier_args args = {.spl = &spl, .note = &notes[2]};
+   if (mode == SHARD_LOG_PIN_WRITER) {
+      log_write_prepared prepared;
+      log_write_token    token;
+      platform_assert_status_ok(
+         log_write_prepare(spl.log, k, msg, FALSE, &prepared));
+      platform_assert_status_ok(log_write_reserve(&prepared, &token));
+      platform_thread thread;
+      platform_assert_status_ok(platform_thread_create(
+         &thread, FALSE, coalesced_barrier_run_one, &args, data->hid));
+      bool32 finished = core_durable_barrier_test_wait(&args.done);
+      log_write_finish(&token, 0, 2);
+      platform_assert_status_ok(platform_thread_join(&thread));
+      ASSERT_TRUE(finished, "ticket 1 waited for the writer in group 3\n");
+   } else if (fail_sync) {
+      ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, 2));
+      coalesced_barrier_run_one(&args);
+      ASSERT_EQUAL(3, log->graduated_ticket);
+      data->checkpoint_fault.fail_barriers = 0;
+   } else {
+      ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, 2));
+      shard_log_page_fault fault;
+      // Each group fits in one final page. Fail the third such page.
+      shard_log_page_fault_install(&fault, cc, mode, 2);
+      coalesced_barrier_run_one(&args);
+      shard_log_page_fault_uninstall(&fault);
+      ASSERT_EQUAL(mode == SHARD_LOG_FAULT_ALLOC ? 1 : 2, fault.failures);
+   }
+   ASSERT_EQUAL(3, core_durable_barrier_test_cut_frontier(log));
+   ASSERT_EQUAL(fail_sync ? 0 : 2, log->durable_ticket);
+   ASSERT_EQUAL(1, data->checkpoint_fault.barriers);
+   ASSERT_EQUAL(3, log->handle_refs);
+   int status = -1;
+   ASSERT_TRUE(splinterdb_notification_poll(&notes[0], &status));
+   ASSERT_EQUAL(fail_sync ? EIO : 0, status);
+   ASSERT_FALSE(splinterdb_notification_poll(&notes[1], NULL));
+   ASSERT_FALSE(splinterdb_notification_poll(&notes[2], NULL));
+
+   // Ticket 2 only needs another sync if the first one failed. In that
+   // case it can now cover all three groups.
+   ASSERT_TRUE(SUCCESS(task_perform_one(spl.ts)));
+   ASSERT_TRUE(splinterdb_notification_poll(&notes[1], &status));
+   ASSERT_EQUAL(0, status);
+   ASSERT_EQUAL(fail_sync ? 2 : 1, data->checkpoint_fault.barriers);
+   ASSERT_EQUAL(fail_sync ? 3 : 2, log->durable_ticket);
+   ASSERT_EQUAL(2, log->handle_refs);
+
+   // Finish ticket 3, leaving a nonempty group 4 open.
+   ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, 3));
+   ASSERT_TRUE(SUCCESS(task_perform_until_quiescent(spl.ts)));
+   ASSERT_TRUE(splinterdb_notification_poll(&notes[2], &status));
+   ASSERT_EQUAL(0, status);
+   ASSERT_EQUAL(2, data->checkpoint_fault.barriers);
+   ASSERT_EQUAL(3, log->durable_ticket);
+   ASSERT_EQUAL(3, core_durable_barrier_test_cut_frontier(log));
+   ASSERT_EQUAL(1, log->handle_refs);
+   checkpoint_barrier_fault_uninstall(&data->checkpoint_fault);
+   for (uint64 i = 0; i < ARRAY_SIZE(notes); i++) {
+      splinterdb_notification_deinit(&notes[i]);
+   }
+   core_destroy(&spl);
+}
+
+CTEST2(splinter, test_async_durable_barrier_coalesces_until_pinned_group)
+{
+   test_coalesced_barriers(data, SHARD_LOG_PIN_WRITER);
+}
+
+CTEST2(splinter, test_async_durable_barrier_coalesces_until_failed_group)
+{
+   test_coalesced_barriers(data, SHARD_LOG_FAULT_ALLOC);
+}
+
+CTEST2(splinter, test_async_durable_barrier_coalesces_until_failed_writeback)
+{
+   test_coalesced_barriers(data, SHARD_LOG_FAULT_WRITEBACK);
+}
+
+CTEST2(splinter, test_async_durable_barrier_retries_failed_shared_sync)
+{
+   test_coalesced_barriers(data, SHARD_LOG_FAULT_SYNC);
+}
+#endif
 
 /*
  * Withhold waits to fill every slot without scheduling foreground help.

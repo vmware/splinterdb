@@ -4459,16 +4459,19 @@ end_insert_epoch:
 }
 
 MIGHT_HELP static platform_status
-core_durable_barrier_finish(core_durable_barrier_state *state,
-                            task_type                   help_type)
+core_durable_barrier_finish(core_durable_barrier_state *state, bool32 queued)
 {
-   core_handle *spl = state->spl;
+   core_handle *spl       = state->spl;
+   task_type    help_type = queued ? TASK_TYPE_MEMTABLE : TASK_TYPE_ANY;
    if (!spl->cfg.use_log) {
       return core_checkpoint_from_generation(
          spl, state->checkpoint_target, 0, help_type);
    }
-   /* wait consumes the ticket and its pin on every return path. */
-   platform_status rc = log_make_durable_wait(state->live, state->log_ticket);
+   // Sharing a device barrier leaves each task responsible for its own
+   // ticket, checkpoint publication and completion notification.
+   platform_status rc =
+      queued ? log_make_durable_wait_coalesced(state->live, state->log_ticket)
+             : log_make_durable_wait(state->live, state->log_ticket);
    if (!SUCCESS(rc)) {
       return rc;
    }
@@ -4487,7 +4490,7 @@ core_durable_barrier(core_handle *spl)
       core_durable_barrier_state state = {.spl = spl};
       platform_status            rc    = core_durable_barrier_begin(&state);
       if (SUCCESS(rc)) {
-         return core_durable_barrier_finish(&state, TASK_TYPE_ANY);
+         return core_durable_barrier_finish(&state, FALSE);
       }
       if (STATUS_IS_NE(rc, STATUS_BUSY)) {
          return rc;
@@ -4515,7 +4518,7 @@ MIGHT_HELP static void
 core_durable_barrier_task(task *work)
 {
    core_durable_barrier_state *state = (core_durable_barrier_state *)work;
-   platform_status rc = core_durable_barrier_finish(state, TASK_TYPE_MEMTABLE);
+   platform_status             rc    = core_durable_barrier_finish(state, TRUE);
    if (!SUCCESS(rc) && state->notification == NULL) {
       platform_error_log("WARNING: fire-and-forget durable barrier failed: %s; "
                          "recent writes may not be durable. A later barrier "

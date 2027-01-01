@@ -44,6 +44,18 @@ log from rotation, then queues the slow durability wait. Its ticket pins the
 log even if a checkpoint later retires that stream. A barrier whose cut races a
 checkpoint also waits for the checkpoint's required superblock publication.
 
+Queued barriers on one WAL can share a device sync. When a task starts
+its wait, it considers consecutive groups already closed on that stream.
+It stops before a later group with an active writer. It can wait for the
+extra groups' I/O, but never delays to collect more requests. Blocking
+barriers keep their original target.
+
+If a later group fails allocation or writeback, the task can still sync
+the successful prefix covering its own ticket. A failed device sync
+advances no tickets. Each queued task still consumes its own ticket,
+waits for its own checkpoint publication if needed, and completes its own
+notification. A later task can retry a failed group.
+
 Without a WAL, launch captures the current memtable generation and queues a
 checkpoint covering it. While waiting for a checkpoint or its publication,
 a queued barrier can run memtable flushes. That lets a single thread make

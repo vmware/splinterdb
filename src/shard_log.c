@@ -41,11 +41,9 @@ static const page_type shard_log_page_type_table[NUM_BLOB_BATCHES + 1] = {
 };
 
 MIGHT_WAIT static platform_status
-shard_log_graduate_through(shard_log *log, log_durable_ticket target);
-
-MIGHT_WAIT static platform_status
-shard_log_wait_for_ticket_to_be_durable(shard_log         *log,
-                                        log_durable_ticket target);
+shard_log_graduate_through(shard_log         *log,
+                           log_durable_ticket required,
+                           log_durable_ticket target);
 
 MIGHT_WAIT static void
 shard_log_destroy(shard_log *log);
@@ -1318,7 +1316,7 @@ shard_log_write_prepare(log_handle         *logh,
            || page_size - buffer->offset < entry_size))
    {
       platform_assert(group->id >= SHARD_LOG_FIRST_GROUP_ID);
-      rc = shard_log_graduate_through(log, group->id - 1);
+      rc = shard_log_graduate_through(log, group->id - 1, group->id - 1);
       if (SUCCESS(rc)) {
          rc = shard_log_graduate_ordinary_buffer(log, group, buffer);
       }
@@ -1601,17 +1599,22 @@ shard_log_graduate_group(shard_log *log, shard_log_group *group)
 /*
  * Allocate log pages in group-id order.  Later groups may already contain
  * private staged records, but no page of N+1 is allocated until N's terminator
- * has obtained its permanent address and writeback receipt.
+ * has obtained its permanent address and writeback receipt. Beyond required,
+ * stop at the first pinned group or error. The caller can sync the prefix
+ * that did graduate.
  */
 static platform_status
-shard_log_graduate_through(shard_log *log, log_durable_ticket target)
+shard_log_graduate_through(shard_log         *log,
+                           log_durable_ticket required,
+                           log_durable_ticket target)
 {
+   platform_assert(required <= target);
    /* The release publication makes an already-graduated target lock-free. */
    if (target <= shard_log_graduated_ticket_load(log)) {
       return STATUS_OK;
    }
 
-   shard_log_wait_for_cut(log, target);
+   shard_log_wait_for_cut(log, required);
 
    /* Another waiter may have graduated the target while its cut was pending. */
    if (target <= shard_log_graduated_ticket_load(log)) {
@@ -1633,6 +1636,10 @@ shard_log_graduate_through(shard_log *log, log_durable_ticket target)
       platform_assert(group->id == next_ticket);
 
       if (!shard_log_group_drained(log, next_ticket)) {
+         // A later writer can depend on completion of our own ticket.
+         if (next_ticket > required) {
+            break;
+         }
          /*
           * Do not hold graduate_lock while draining the closed group. One of
           * its reserved writers may be blocked in this function helping finish
@@ -1657,6 +1664,10 @@ shard_log_graduate_through(shard_log *log, log_durable_ticket target)
          log, SHARD_LOG_TEST_GROUP_DRAINED, next_ticket));
       rc = shard_log_graduate_group(log, group);
       if (!SUCCESS(rc)) {
+         // Leave a failed optional group in place for its own waiter.
+         if (next_ticket > required) {
+            rc = STATUS_OK;
+         }
          break;
       }
 
@@ -1713,16 +1724,28 @@ shard_log_publish_durable_prefix(shard_log         *log,
 }
 
 /* Wait/writeback/barrier half shared by ticket wait and seal. */
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_wait_for_ticket_to_be_durable(shard_log         *log,
-                                        log_durable_ticket target)
+                                        log_durable_ticket target,
+                                        bool32             coalesce)
 {
    /* Release publication makes an already-durable target lock-free. */
    if (target <= shard_log_durable_ticket_load(log)) {
       return STATUS_OK;
    }
 
-   platform_status rc = shard_log_graduate_through(log, target);
+   // Only consider cuts published when this wait started. A terminal cut
+   // closes the last group without installing a successor. Our own cut may
+   // still be in progress, in which case we wait for it below.
+   log_durable_ticket end = target;
+   if (coalesce) {
+      uint64 id     = __atomic_load_n(&log->accepting.id, __ATOMIC_ACQUIRE);
+      uint64 closed = (id & SHARD_LOG_INSTALL_TERMINAL_BIT)
+                         ? (id & SHARD_LOG_INSTALL_ID_MASK)
+                         : id - 1;
+      end           = MAX(target, closed);
+   }
+   platform_status rc = shard_log_graduate_through(log, target, end);
    if (!SUCCESS(rc)) {
       return rc;
    }
@@ -1737,51 +1760,53 @@ shard_log_wait_for_ticket_to_be_durable(shard_log         *log,
    platform_status    result  = STATUS_OK;
    log_durable_ticket durable = shard_log_durable_ticket_load(log);
    if (durable < target) {
-      /*
-       * durability_lock excludes reclamation, so this cursor and the immutable
-       * closed-group links through target remain valid across all three passes.
-       */
-      shard_log_group *first = shard_log_find_group(log, durable + 1);
+      // The lock excludes reclamation. Freeze the range of graduated
+      // groups before traversing their immutable links in both passes.
+      end = MIN(end, shard_log_graduated_ticket_load(log));
+      platform_assert(end >= target);
+      log_durable_ticket publish_through = end;
+      shard_log_group   *first = shard_log_find_group(log, durable + 1);
       platform_assert(first != NULL);
       platform_assert(first->state == SHARD_LOG_GROUP_DURABILITY_PENDING);
 
       /*
        * Issue every needed retry before waiting for any group, preserving the
-       * same all-I/O-first pipelining as writeback_set itself.
+       * same all-I/O-first pipelining as writeback_set itself. Drain the
+       * entire range even on failure. Only the first failed ticket limits
+       * publication, and its error matters only if we need that ticket.
        */
       shard_log_group *group = first;
-      for (log_durable_ticket ticket = durable + 1; ticket <= target; ticket++)
-      {
+      for (log_durable_ticket ticket = durable + 1; ticket <= end; ticket++) {
          platform_assert(group != NULL);
          platform_assert(group->id == ticket);
          platform_assert(group->state == SHARD_LOG_GROUP_DURABILITY_PENDING);
 
          platform_status retry_rc = shard_log_group_retry_writebacks(group);
-         if (SUCCESS(result) && !SUCCESS(retry_rc)) {
-            result = retry_rc;
+         if (!SUCCESS(retry_rc) && ticket <= publish_through) {
+            publish_through = ticket - 1;
+            result          = retry_rc;
          }
          group = group->next;
       }
 
       group = first;
-      for (log_durable_ticket ticket = durable + 1; ticket <= target; ticket++)
-      {
+      for (log_durable_ticket ticket = durable + 1; ticket <= end; ticket++) {
          platform_assert(group != NULL);
          platform_assert(group->id == ticket);
 
          platform_status wait_rc = shard_log_group_wait_for_writebacks(group);
-         if (SUCCESS(result) && !SUCCESS(wait_rc)) {
-            result = wait_rc;
+         if (!SUCCESS(wait_rc) && ticket <= publish_through) {
+            publish_through = ticket - 1;
+            result          = wait_rc;
          }
          group = group->next;
       }
 
-      if (SUCCESS(result)) {
+      if (publish_through >= target) {
          result = cache_durable_barrier(log->cc);
-      }
-
-      if (SUCCESS(result)) {
-         shard_log_publish_durable_prefix(log, durable, target);
+         if (SUCCESS(result)) {
+            shard_log_publish_durable_prefix(log, durable, publish_through);
+         }
       }
    }
 
@@ -1918,10 +1943,13 @@ shard_log_make_durable_begin(log_handle *logh, log_durable_ticket *ticket_out)
 }
 
 MIGHT_WAIT static platform_status
-shard_log_make_durable_wait(log_handle *logh, log_durable_ticket ticket)
+shard_log_make_durable_wait(log_handle        *logh,
+                            log_durable_ticket ticket,
+                            bool32             coalesce)
 {
    shard_log      *log = (shard_log *)logh;
-   platform_status rc  = shard_log_wait_for_ticket_to_be_durable(log, ticket);
+   platform_status rc =
+      shard_log_wait_for_ticket_to_be_durable(log, ticket, coalesce);
    shard_log_handle_ref_release(log);
    return rc;
 }
@@ -1964,7 +1992,7 @@ shard_log_seal(log_handle *logh)
       yield_wait(&waiter);
    }
 
-   return shard_log_wait_for_ticket_to_be_durable(log, target);
+   return shard_log_wait_for_ticket_to_be_durable(log, target, FALSE);
 }
 
 /* Final destruction, called by the thread which releases the last handle ref.

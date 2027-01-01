@@ -90,8 +90,8 @@ typedef void (*log_write_finish_fn)(log_write_token *token,
  * be durable before the _end_ of make_durable_wait().
  *
  * A successful log_make_durable_begin() pins the in-memory log handle until
- * the matching log_make_durable_wait(). The owner can retire and deinitialize
- * an otherwise quiescent stream between the two calls.
+ * the matching wait (ordinary or coalesced). The owner can retire and
+ * deinitialize an otherwise quiescent stream between the two calls.
  *
  * The log_durable_ticket identifies the set of writes covered by the
  * make_durable_begin request. (i.e. all writes whose reservation completed
@@ -113,7 +113,8 @@ typedef struct log_admission {
 typedef platform_status (
    *log_make_durable_begin_fn)(log_handle *log, log_durable_ticket *ticket_out);
 typedef platform_status (*log_make_durable_wait_fn)(log_handle        *log,
-                                                    log_durable_ticket ticket);
+                                                    log_durable_ticket ticket,
+                                                    bool32 coalesce);
 
 /*
  * Finish the log: ensure that everything in the log (including reserved writes
@@ -142,10 +143,9 @@ typedef platform_status (*log_seal_fn)(log_handle *log);
  * Release the stream owner's reference. Before calling this, the owner must
  * exclude concurrent preparations, reservations, log_make_durable_begin(),
  * and log_seal() calls, including waiting for any already executing calls to
- * return, and no prepared write may remain. It need not wait for
- * log_make_durable_wait() calls consuming tickets issued before deinit. The
- * handle is otherwise invalid as soon as deinit is called. Deinit writes
- * nothing, so it cannot fail.
+ * return, and no prepared write may remain. Tickets issued before deinit
+ * may still be consumed by either wait. The handle is otherwise invalid
+ * as soon as deinit is called. Deinit writes nothing, so it cannot fail.
  */
 typedef void (*log_deinit_fn)(log_handle *log);
 
@@ -285,8 +285,8 @@ log_check_admission(log_handle *log)
  *
  * Take a quick cut of everything reserved for write so far and return a ticket
  * for it. Writers may run concurrently with this operation.  A successful begin
- * must be paired with exactly one log_make_durable_wait(), even when the
- * ticket is zero or a later operation makes the cut durable first.
+ * must be paired with exactly one wait (ordinary or coalesced), even when
+ * the ticket is zero or a later operation makes the cut durable first.
  *
  * The ticket prevents the handle from being freed until wait consumes it. This
  * permits a caller to release whatever external lock protects the live-log
@@ -306,7 +306,18 @@ log_make_durable_begin(log_handle *log, log_durable_ticket *ticket_out)
 MIGHT_WAIT static inline platform_status
 log_make_durable_wait(log_handle *log, log_durable_ticket ticket)
 {
-   return log->ops->make_durable_wait(log, ticket);
+   return log->ops->make_durable_wait(log, ticket, FALSE);
+}
+
+/*
+ * A queued wait can also make later closed groups durable with the same
+ * device barrier. It consumes only its own ticket, and never waits for
+ * reservations on those extra groups.
+ */
+MIGHT_WAIT static inline platform_status
+log_make_durable_wait_coalesced(log_handle *log, log_durable_ticket ticket)
+{
+   return log->ops->make_durable_wait(log, ticket, TRUE);
 }
 
 /* Convenience wrapper for callers that do not need to release a lock early. */
