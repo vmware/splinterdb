@@ -180,6 +180,15 @@ struct task_system {
    process_event_callback_list_node atexit_callback;
 };
 
+/* Advisory only. The process running the workers can stop them while
+ * another process continues to use the queues. */
+static inline bool32
+task_has_background_threads(task_system *ts, task_type type)
+{
+   return __atomic_load_n(&ts->group[type].bg.num_threads, __ATOMIC_RELAXED)
+          != 0;
+}
+
 /*
  * Initialize the queues and start the configured background workers.
  */

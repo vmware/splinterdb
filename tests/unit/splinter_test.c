@@ -3852,21 +3852,45 @@ CTEST2(splinter, test_async_durable_barrier_full_ring)
    message    msg =
       message_create_internal(MESSAGE_TYPE_INSERT, NULL, slice_create(1, "v"));
 
-   for (uint64 i = 0; i < SHARD_LOG_RING_SIZE - 1; i++) {
-      // No need to wait while even one successor slot is available.
+   for (uint64 i = 0; i < SHARD_LOG_ASYNC_LIMIT; i++) {
       ASSERT_EQUAL(0, log_pin_if_full(spl.log));
       ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, i));
+      if (i == SHARD_LOG_PACE_START) {
+         // The first attempt must leave the group open without a pin.
+         // With no worker, explicit submission can retry immediately.
+         log_durable_ticket ticket = UINT64_MAX;
+         platform_status    rc =
+            log_make_durable_begin_mode(spl.log, &ticket, LOG_CUT_PACED);
+         ASSERT_TRUE(STATUS_IS_EQ(STATUS_BUSY, rc));
+         ASSERT_EQUAL(0, ticket);
+         ASSERT_EQUAL(i, core_durable_barrier_test_cut_frontier(log));
+         ASSERT_EQUAL(i + 1, log->handle_refs);
+      }
       ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, NULL)));
+      ASSERT_EQUAL(i + 1, core_durable_barrier_test_cut_frontier(log));
    }
    // An empty group still permits another request for the last cut.
    ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, NULL)));
-   ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, SHARD_LOG_RING_SIZE - 1));
+   ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, SHARD_LOG_ASYNC_LIMIT));
    splinterdb_notification note;
    splinterdb_notification_init_polling(&note, NULL);
    ASSERT_TRUE(
       STATUS_IS_EQ(STATUS_BUSY, core_durable_barrier_async(&spl, &note)));
    ASSERT_FALSE(splinterdb_notification_poll(&note, NULL));
-   ASSERT_EQUAL(SHARD_LOG_RING_SIZE, normal->current_waiting_tasks);
+   ASSERT_EQUAL(SHARD_LOG_ASYNC_LIMIT,
+                core_durable_barrier_test_cut_frontier(log));
+   ASSERT_EQUAL(SHARD_LOG_ASYNC_LIMIT + 1, normal->current_waiting_tasks);
+   ASSERT_EQUAL(SHARD_LOG_ASYNC_LIMIT + 2, log->handle_refs);
+
+   // Only a direct cut can consume the reserved slot. Tiny test rings
+   // have no reserve and are already full.
+   log_durable_ticket direct = 0;
+   if (SHARD_LOG_ASYNC_LIMIT < SHARD_LOG_RING_SIZE - 1) {
+      ASSERT_EQUAL(0, log_pin_if_full(spl.log));
+      ASSERT_TRUE(SUCCESS(log_make_durable_begin(spl.log, &direct)));
+      ASSERT_EQUAL(SHARD_LOG_RING_SIZE - 1, direct);
+      ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, SHARD_LOG_RING_SIZE - 1));
+   }
    ASSERT_EQUAL(SHARD_LOG_RING_SIZE + 1, log->handle_refs);
 
    // A failed device barrier leaves all closed slots occupied. Even a
@@ -3895,6 +3919,9 @@ CTEST2(splinter, test_async_durable_barrier_full_ring)
    ASSERT_TRUE(SUCCESS(core_durable_barrier(&spl)));
    ASSERT_EQUAL(SHARD_LOG_RING_SIZE, log->durable_ticket);
    ASSERT_EQUAL(0, log_pin_if_full(spl.log));
+   if (direct != 0) {
+      ASSERT_TRUE(SUCCESS(log_make_durable_wait(spl.log, direct)));
+   }
 
    ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, SHARD_LOG_RING_SIZE));
    ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, &note)));
@@ -6897,8 +6924,11 @@ CTEST2(splinter, test_automatic_log_barrier_reports_failure_and_retries)
    core_destroy(&spl);
 }
 static platform_status
-automatic_barrier_reject_begin(log_handle *log, log_durable_ticket *ticket)
+automatic_barrier_reject_begin(log_handle         *log,
+                               log_durable_ticket *ticket,
+                               log_cut_mode        mode)
 {
+   platform_assert(mode == LOG_CUT_PACED);
    *ticket = 0;
    return STATUS_NO_MEMORY;
 }
@@ -6943,6 +6973,54 @@ CTEST2(splinter, test_automatic_log_barrier_submission_failure_retries)
                                    NULL)));
    ASSERT_TRUE(((shard_log *)spl.log)->durable_ticket >= 1);
    merge_accumulator_deinit(&msg);
+   core_destroy(&spl);
+}
+
+/* A deferred automatic cut keeps the size hint. With no workers, the
+ * first insert then helps the oldest queued barrier, making room for the
+ * next insert to retry the cut. */
+CTEST2(splinter, test_automatic_log_barrier_defers_under_pressure)
+{
+   data->system_cfg->splinter_cfg.use_log                   = TRUE;
+   data->system_cfg->splinter_cfg.checkpoint_log_size_bytes = UINT64_MAX;
+   data->system_cfg->log_cfg.group_size_pages               = 1;
+   core_handle spl;
+   platform_assert_status_ok(core_mkfs(&spl,
+                                       &data->system_cfg->splinter_cfg,
+                                       (allocator *)&data->al,
+                                       (cache *)data->clock_cache,
+                                       data->io,
+                                       &data->tasks,
+                                       test_generate_allocator_root_id(),
+                                       data->hid));
+   ASSERT_FALSE(task_has_background_threads(spl.ts, TASK_TYPE_NORMAL));
+   shard_log *log = (shard_log *)spl.log;
+   key        k   = key_create(FALSE, 1, "k");
+   message    msg =
+      message_create_internal(MESSAGE_TYPE_INSERT, NULL, slice_create(1, "v"));
+   for (uint64 i = 0; i < SHARD_LOG_PACE_START; i++) {
+      ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, i));
+      ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, NULL)));
+   }
+   ASSERT_EQUAL(0, log->durable_ticket);
+   ASSERT_TRUE(SUCCESS(core_insert(&spl, k, msg, NULL)));
+   // A tiny ring can already be physically full at this threshold.
+   // In that case the insert itself drained the prefix before writing.
+   if (SHARD_LOG_PACE_START == SHARD_LOG_RING_SIZE - 1) {
+      ASSERT_EQUAL(SHARD_LOG_PACE_START + 1,
+                   core_durable_barrier_test_cut_frontier(log));
+      ASSERT_FALSE(log_group_size_reached(spl.log));
+   } else {
+      ASSERT_EQUAL(SHARD_LOG_PACE_START,
+                   core_durable_barrier_test_cut_frontier(log));
+      ASSERT_TRUE(log_group_size_reached(spl.log));
+      ASSERT_TRUE(SUCCESS(core_insert(&spl, k, msg, NULL)));
+   }
+   ASSERT_FALSE(spl.automatic_barrier_submitting);
+   ASSERT_FALSE(log_group_size_reached(spl.log));
+   ASSERT_TRUE(SUCCESS(task_perform_until_quiescent(spl.ts)));
+   ASSERT_EQUAL(SHARD_LOG_PACE_START + 1, log->durable_ticket);
+   ASSERT_EQUAL(1, log->handle_refs);
    core_destroy(&spl);
 }
 

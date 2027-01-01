@@ -102,6 +102,13 @@ typedef struct shard_log_group shard_log_group;
 _Static_assert(SHARD_LOG_RING_SIZE >= 2, "need an open group and a successor");
 _Static_assert(SHARD_LOG_REF_STRIPES > 0, "need a reference stripe");
 
+/* One slot is open. Reserve one more for a blocking caller unless the
+ * ring is so small that this would prevent a burst of three cuts. Start
+ * pacing in the last eighth of the asynchronous capacity. */
+#define SHARD_LOG_ASYNC_LIMIT                                                  \
+   (SHARD_LOG_RING_SIZE - 1 - (SHARD_LOG_RING_SIZE > 4))
+#define SHARD_LOG_PACE_START (SHARD_LOG_ASYNC_LIMIT - SHARD_LOG_ASYNC_LIMIT / 8)
+
 typedef struct shard_log_ring {
    uint32           refs[SHARD_LOG_REF_STRIPES][SHARD_LOG_RING_SIZE];
    shard_log_group *groups[SHARD_LOG_RING_SIZE];

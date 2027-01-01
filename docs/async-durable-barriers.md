@@ -64,9 +64,14 @@ and foreground callers so it cannot recursively run another barrier. Close
 drains accepted barrier tasks before releasing database state.
 
 Nonblocking launch allocates memory and takes internal locks without performing
-device I/O. If allocation or the log cut fails, the call returns an error and
-leaves the notification idle. This includes EAGAIN if a WAL cut needs a
-successor and all [group slots](thread-state.md#backpressure) are in use.
+device I/O. Near the [WAL ring limit](thread-state.md#backpressure), a launch
+needing a new group can back off once for 1 ms to let a background worker
+advance durability. It skips the delay with no normal workers or when it
+can share an existing cut. It never waits for a particular sync to finish.
+If allocation or the log cut fails, the call returns an error and
+leaves the notification idle. This includes EAGAIN when a new group
+would exceed the asynchronous limit, which reserves space for a blocking
+barrier in the default ring.
 Wait for an earlier request or issue a blocking barrier to make progress
 before retrying. Once the cut succeeds, the caller releases the
 insert lock and queues the preallocated task. Enqueueing cannot fail. The task

@@ -103,8 +103,19 @@ typedef void (*log_write_finish_fn)(log_write_token *token,
  */
 typedef uint64 log_durable_ticket;
 
-typedef platform_status (
-   *log_make_durable_begin_fn)(log_handle *log, log_durable_ticket *ticket_out);
+/* Only a cut requiring a new group consumes capacity. Direct callers can
+ * drive durability themselves. Queued callers first try the pacing threshold
+ * and can use the remaining asynchronous capacity after backing off. */
+typedef enum log_cut_mode {
+   LOG_CUT_DIRECT,
+   LOG_CUT_PACED,
+   LOG_CUT_ASYNC,
+} log_cut_mode;
+
+typedef platform_status (*log_make_durable_begin_fn)(
+   log_handle         *log,
+   log_durable_ticket *ticket_out,
+   log_cut_mode        mode);
 typedef platform_status (*log_make_durable_wait_fn)(log_handle        *log,
                                                     log_durable_ticket ticket,
                                                     bool32 coalesce);
@@ -280,8 +291,8 @@ log_pin_if_full(log_handle *log)
 }
 
 /*
- * A full ring returns STATUS_BUSY without a ticket if a cut needs another
- * group. Blocking callers can drain the closed prefix and retry.
+ * If a cut would exceed the selected limit, return STATUS_BUSY without a
+ * ticket. Direct callers can drain the closed prefix and retry.
  *
  * Take a quick cut of everything reserved for write so far and return a ticket
  * for it. Writers may run concurrently with this operation.  A successful begin
@@ -295,11 +306,19 @@ log_pin_if_full(log_handle *log)
  * before this wait.
  */
 MIGHT_WAIT static inline platform_status
-log_make_durable_begin(log_handle *log, log_durable_ticket *ticket_out)
+log_make_durable_begin_mode(log_handle         *log,
+                            log_durable_ticket *ticket_out,
+                            log_cut_mode        mode)
 {
    platform_assert(log != NULL);
    platform_assert(ticket_out != NULL);
-   return log->ops->make_durable_begin(log, ticket_out);
+   return log->ops->make_durable_begin(log, ticket_out, mode);
+}
+
+MIGHT_WAIT static inline platform_status
+log_make_durable_begin(log_handle *log, log_durable_ticket *ticket_out)
+{
+   return log_make_durable_begin_mode(log, ticket_out, LOG_CUT_DIRECT);
 }
 
 /* Wait for the cut and consume the handle pin acquired by begin. */

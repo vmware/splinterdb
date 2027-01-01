@@ -3,7 +3,8 @@
 Cache hints, insert scratch, statistics, task queues and the WAL no longer require
 one slot per registered thread. Registration is still limited to 64 threads.
 The disk format and public signatures are unchanged. A nonblocking barrier
-can return EAGAIN if the WAL needs a new group and its ring is full.
+can return EAGAIN if a new WAL group would use the slot reserved for a
+blocking barrier.
 
 ## Sharing a free-page hint
 
@@ -133,17 +134,32 @@ layout and any already frozen pages.
 ## Backpressure
 
 A cut can install group `G` only when `G - durable_ticket <= SHARD_LOG_RING_SIZE`.
-The open group occupies one slot. We do not pace inserts or barrier
-submissions based on the number of groups awaiting durability.
+The open group occupies one slot. Only advancing the durable prefix frees
+slots. We pace new asynchronous WAL cuts, leaving inserts and synchronous
+barriers free of pacing delays.
 [Queued barriers](async-durable-barriers.md) can make several closed groups
-durable with one device sync. Only advancing the durable prefix frees slots.
+durable with one device sync.
+
+In the default 1,024-slot ring, asynchronous callers can close at most
+1,022 groups ahead of durability. This reserves a successor for a blocking
+caller. Rings of four slots or fewer keep their full capacity so a four-slot
+ring can still coalesce three groups. We check the limit against the exact
+ticket before claiming installation. Concurrent submissions can share a
+cut without consuming extra slots or waiting for capacity.
+
+The last eighth of asynchronous capacity absorbs short stalls. After 895
+pending groups, an explicit submission needing a new cut drops the insert
+lock and backs off once for 1 ms if there are normal workers. It then
+rechecks the live log and checkpoint state and tries the asynchronous
+limit. With no workers it skips the delay. At the limit it returns EAGAIN
+without accepting work. An automatic cut defers at the first threshold
+and leaves its size hint set so the next insert can retry.
 
 When the ring is full, inserts and blocking barriers pin the closed prefix
 and drive it to durability outside the insert lock, even with zero workers.
 An I/O stall can block these callers. If the wait fails, the insert returns
-the error before changing the key. A full ring defers an automatic cut.
-An explicit nonblocking cut that needs a successor returns EAGAIN without
-accepting work. Multiple requests can still share the same cut.
+the error before changing the key. Foreground task assistance can also
+run queued durability work independently of ring occupancy.
 
 In a [stress test with continuous barrier submissions](../benchmarks/striped_counters/WAL_OVERLOAD.md),
 removing insert pacing improved throughput but concentrated most of the

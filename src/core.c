@@ -4397,7 +4397,7 @@ typedef struct core_durable_barrier_state {
 /* Capture the cut while the caller still owns the core's operation lifetime.
  * No page graduation, device I/O, or task dispatch happens on this path. */
 MIGHT_WAIT static platform_status
-core_durable_barrier_begin(core_durable_barrier_state *state)
+core_durable_barrier_begin(core_durable_barrier_state *state, log_cut_mode mode)
 {
    core_handle *spl = state->spl;
    /* Without a WAL, the COW root is the only available durability route. */
@@ -4426,25 +4426,26 @@ core_durable_barrier_begin(core_durable_barrier_state *state)
       memtable_end_insert(&spl->mt_ctxt);
       return STATUS_OK;
    }
-   state->live = spl->log;
-
+   uint64 publication_target = 0;
    platform_mutex_lock(&spl->checkpoint_state_lock);
    if (spl->checkpoint.phase == CORE_CHECKPOINT_SEALING
        || spl->checkpoint.phase == CORE_CHECKPOINT_PUBLISHING)
    {
-      state->publication_target = spl->checkpoint.publications + 1;
-      platform_assert(state->publication_target != 0);
+      publication_target = spl->checkpoint.publications + 1;
+      platform_assert(publication_target != 0);
    }
    platform_mutex_unlock(&spl->checkpoint_state_lock);
 
    // A successful cut pins the log until the matching wait, even if the
    // log rotates before an asynchronous barrier is queued.
-   rc = log_make_durable_begin(state->live, &state->log_ticket);
-   if (state->automatic && STATUS_IS_EQ(rc, STATUS_BUSY)) {
+   rc = log_make_durable_begin_mode(spl->log, &state->log_ticket, mode);
+   if (SUCCESS(rc)) {
+      state->live               = spl->log;
+      state->publication_target = publication_target;
+   } else if (state->automatic && STATUS_IS_EQ(rc, STATUS_BUSY)) {
       // The current group still has its size hint. A later insert can
       // retry once a waiter has freed space in the ring.
-      state->live = NULL;
-      rc          = STATUS_OK;
+      rc = STATUS_OK;
    }
 
 end_insert_epoch:
@@ -4482,7 +4483,7 @@ core_durable_barrier(core_handle *spl)
 {
    for (;;) {
       core_durable_barrier_state state = {.spl = spl};
-      platform_status            rc    = core_durable_barrier_begin(&state);
+      platform_status rc = core_durable_barrier_begin(&state, LOG_CUT_DIRECT);
       if (SUCCESS(rc)) {
          return core_durable_barrier_finish(&state, FALSE);
       }
@@ -4535,7 +4536,18 @@ core_durable_barrier_async_internal(core_handle             *spl,
    state->spl          = spl;
    state->notification = notification;
    state->automatic    = automatic;
-   platform_status rc  = core_durable_barrier_begin(state);
+   platform_status rc  = core_durable_barrier_begin(state, LOG_CUT_PACED);
+   if (!automatic && STATUS_IS_EQ(rc, STATUS_BUSY)) {
+      // No cut or pin yet. Give a worker a chance to free slots without
+      // doing I/O here. Bound launch to one backoff, even on a stalled
+      // device. A retry takes a fresh insert epoch and checkpoint target.
+      if (task_has_background_threads(spl->ts, TASK_TYPE_NORMAL)) {
+         const uint64 pause  = USEC_TO_NSEC(1000);
+         yield_waiter waiter = YIELD_WAITER_WITH_BACKOFF(pause, pause);
+         yield_wait(&waiter);
+      }
+      rc = core_durable_barrier_begin(state, LOG_CUT_ASYNC);
+   }
    if (!SUCCESS(rc) || (automatic && state->live == NULL)) {
       platform_free(spl->heap_id, state);
       return rc;

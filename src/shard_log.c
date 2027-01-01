@@ -1836,7 +1836,7 @@ shard_log_pin_if_full(log_handle *logh)
  * The claim protects the group until publication.
  */
 MIGHT_WAIT static platform_status
-shard_log_cut(shard_log *log, uint64 target)
+shard_log_cut(shard_log *log, uint64 target, log_cut_mode mode)
 {
    if (__atomic_load_n(&log->install.state, __ATOMIC_SEQ_CST) != target) {
       return STATUS_OK;
@@ -1850,8 +1850,16 @@ shard_log_cut(shard_log *log, uint64 target)
    if (durable >= target) {
       return STATUS_OK;
    }
+   // target - durable counts pending groups *after* this cut. Check the
+   // exact ticket we will claim so concurrent submitters cannot overshoot.
+   uint64 limit = SHARD_LOG_RING_SIZE - 1;
+   if (mode == LOG_CUT_PACED) {
+      limit = SHARD_LOG_PACE_START;
+   } else if (mode == LOG_CUT_ASYNC) {
+      limit = SHARD_LOG_ASYNC_LIMIT;
+   }
    shard_log_group *candidate = NULL;
-   platform_status  rc        = target - durable >= SHARD_LOG_RING_SIZE
+   platform_status  rc        = target - durable > limit
                                    ? STATUS_BUSY
                                    : shard_log_allocate_group(log, &candidate);
    if (!SUCCESS(rc)) {
@@ -1890,7 +1898,9 @@ shard_log_cut(shard_log *log, uint64 target)
 }
 
 MIGHT_WAIT static platform_status
-shard_log_make_durable_begin(log_handle *logh, log_durable_ticket *ticket_out)
+shard_log_make_durable_begin(log_handle         *logh,
+                             log_durable_ticket *ticket_out,
+                             log_cut_mode        mode)
 {
    platform_assert(ticket_out != NULL);
    *ticket_out    = 0;
@@ -1905,7 +1915,7 @@ shard_log_make_durable_begin(log_handle *logh, log_durable_ticket *ticket_out)
       bool32 used = shard_log_atomic_bool_load(&current->ever_used);
       shard_log_unpin(log, tid, target);
       if (used) {
-         platform_status rc = shard_log_cut(log, target);
+         platform_status rc = shard_log_cut(log, target, mode);
          if (!SUCCESS(rc)) {
             return rc;
          }
