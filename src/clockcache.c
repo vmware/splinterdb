@@ -2141,6 +2141,19 @@ clockcache_extent_discard(clockcache *cc, uint64 addr, page_type type)
 }
 
 /*
+ * Start to load the first bytes of a page into the CPU's cache. Its reader
+ * needs them soon, but must increment a reference count before. On x86, no
+ * later load can start until that is done, which takes long if the count is not
+ * in the CPU's cache either.
+ */
+static inline void
+clockcache_preload_header(const clockcache *cc, uint32 entry_number)
+{
+   __builtin_prefetch(cc->data
+                      + clockcache_multiply_by_page_size(cc, entry_number));
+}
+
+/*
  * Get addr if addr is at entry_number.  Returns TRUE if successful.
  */
 MIGHT_WAIT static bool32
@@ -2392,6 +2405,7 @@ clockcache_get_internal(clockcache      *cc,       // IN
 
    uint32 entry_number = clockcache_lookup(cc, addr);
    if (entry_number != CC_UNMAPPED_ENTRY) {
+      clockcache_preload_header(cc, entry_number);
 #if SPLINTER_DEBUG
       if (cc->before_candidate_ref != NULL) {
          cc->before_candidate_ref(
@@ -2693,6 +2707,7 @@ clockcache_get_internal_async(clockcache_get_async_state *state, uint64 depth)
    state->entry_number = clockcache_lookup(state->cc, state->addr);
 
    if (state->entry_number != CC_UNMAPPED_ENTRY) {
+      clockcache_preload_header(state->cc, state->entry_number);
       async_await_subroutine(state, clockcache_get_in_cache_async);
    } else {
       async_await_subroutine(state, clockcache_get_from_disk_async);
