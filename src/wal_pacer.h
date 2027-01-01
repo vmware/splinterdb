@@ -11,9 +11,13 @@
  * Pace the start of each new group. A cut spends the whole burst allowance,
  * even for an explicit barrier after a single record. Inserts already admitted
  * may overshoot. The ring checks capacity separately before every cut.
+ *
+ * With the default 1024 slots, keep half the ring in reserve at the soft
+ * budget. Starting to delay inserts at 128 pending groups lets short bursts
+ * overlap device I/O. See benchmarks/striped_counters/WAL_RING.md.
  */
 #ifndef WAL_PACER_BUDGET
-#   define WAL_PACER_BUDGET UINT64_C(64)
+#   define WAL_PACER_BUDGET 512
 #endif
 _Static_assert(WAL_PACER_BUDGET > 0,
                "WAL pacing needs a positive group budget");

@@ -53,7 +53,10 @@ drains accepted barrier tasks before releasing database state.
 
 Nonblocking launch allocates memory and takes internal locks without performing
 device I/O. If allocation or the log cut fails, the call returns an error and
-leaves the notification idle. Once the cut succeeds, the caller releases the
+leaves the notification idle. This includes EAGAIN if a WAL cut needs a
+successor and all [group slots](thread-state.md#backpressure) are in use.
+Wait for an earlier request or issue a blocking barrier to make progress
+before retrying. Once the cut succeeds, the caller releases the
 insert lock and queues the preallocated task. Enqueueing cannot fail. The task
 consumes the ticket exactly once.
 A failed completion is reported through the notification and does not
