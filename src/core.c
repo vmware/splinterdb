@@ -1260,22 +1260,45 @@ core_memtable_iterator_deinit(btree_iterator *itor)
 MIGHT_HELP ENTERS_LOCK_SECTION static platform_status
 core_begin_memtable_insert(core_handle *spl, uint64 *generation, memtable **mt)
 {
-   platform_status rc =
-      memtable_maybe_rotate_and_begin_insert(&spl->mt_ctxt, generation);
-   timestamp trace_start =
-      STATUS_IS_EQ(rc, STATUS_BUSY) ? platform_trace_begin() : 0;
-   uint64      retries = 0;
-   help_waiter waiter  = HELP_WAITER_WITH_BACKOFF(spl->ts, 0, 0);
-   while (STATUS_IS_EQ(rc, STATUS_BUSY)) {
-      // Memtable isn't ready, do a task if available; may be required to
-      // incorporate memtable that we're waiting on
-      help_wait(&waiter);
-      rc = memtable_maybe_rotate_and_begin_insert(&spl->mt_ctxt, generation);
-      retries++;
-   }
-   platform_trace_end("memtable_wait", trace_start, retries, 0);
-   if (!SUCCESS(rc)) {
-      return rc;
+   for (;;) {
+      platform_status rc =
+         memtable_maybe_rotate_and_begin_insert(&spl->mt_ctxt, generation);
+      timestamp trace_start =
+         STATUS_IS_EQ(rc, STATUS_BUSY) ? platform_trace_begin() : 0;
+      uint64      retries = 0;
+      help_waiter waiter  = HELP_WAITER_WITH_BACKOFF(spl->ts, 0, 0);
+      while (STATUS_IS_EQ(rc, STATUS_BUSY)) {
+         // Incorporating a memtable may need this caller.
+         help_wait(&waiter);
+         rc = memtable_maybe_rotate_and_begin_insert(&spl->mt_ctxt, generation);
+         retries++;
+      }
+      platform_trace_end("memtable_wait", trace_start, retries, 0);
+      if (!SUCCESS(rc)) {
+         return rc;
+      }
+
+      // Only sample the live stream under the insert lock. Recovery replays
+      // without a live stream. Never hold the lock across a delay or I/O.
+      log_handle *log = spl->log;
+      if (!spl->cfg.use_log || log == NULL) {
+         break;
+      }
+      log_admission gate = log->ops->admission(log);
+      if (gate.ticket == 0 && gate.delay_ns == 0) {
+         break;
+      }
+      memtable_end_insert(&spl->mt_ctxt);
+      if (gate.ticket != 0) {
+         rc = log_make_durable_wait(log, gate.ticket);
+         if (!SUCCESS(rc)) {
+            return rc;
+         }
+      } else {
+         uint64       pause = MIN(gate.delay_ns, USEC_TO_NSEC(1000));
+         yield_waiter delay = YIELD_WAITER_WITH_BACKOFF(pause, pause);
+         yield_wait(&delay);
+      }
    }
 
    // this call is safe because we hold the insert lock
@@ -4423,6 +4446,12 @@ core_durable_barrier_begin(core_durable_barrier_state *state)
    // A successful cut pins the log until the matching wait, even if the
    // log rotates before an asynchronous barrier is queued.
    rc = log_make_durable_begin(state->live, &state->log_ticket);
+   if (state->automatic && STATUS_IS_EQ(rc, STATUS_BUSY)) {
+      // The current group still has its size hint. A later insert can
+      // retry after the admission gate has drained the closed prefix.
+      state->live = NULL;
+      rc          = STATUS_OK;
+   }
 
 end_insert_epoch:
    memtable_end_insert(&spl->mt_ctxt);
@@ -4454,12 +4483,29 @@ core_durable_barrier_finish(core_durable_barrier_state *state,
 platform_status
 core_durable_barrier(core_handle *spl)
 {
-   core_durable_barrier_state state = {.spl = spl};
-   platform_status            rc    = core_durable_barrier_begin(&state);
-   if (!SUCCESS(rc)) {
-      return rc;
+   for (;;) {
+      core_durable_barrier_state state = {.spl = spl};
+      platform_status            rc    = core_durable_barrier_begin(&state);
+      if (SUCCESS(rc)) {
+         return core_durable_barrier_finish(&state, TASK_TYPE_ANY);
+      }
+      if (STATUS_IS_NE(rc, STATUS_BUSY)) {
+         return rc;
+      }
+
+      // A failed begin owns no log reference. Reacquire the current log,
+      // pin the closed prefix if still full, then do I/O outside the epoch.
+      memtable_begin_insert(&spl->mt_ctxt);
+      log_handle   *log  = spl->log;
+      log_admission gate = log ? log->ops->admission(log) : (log_admission){0};
+      memtable_end_insert(&spl->mt_ctxt);
+      if (gate.ticket) {
+         rc = log_make_durable_wait(log, gate.ticket);
+         if (!SUCCESS(rc)) {
+            return rc;
+         }
+      }
    }
-   return core_durable_barrier_finish(&state, TASK_TYPE_ANY);
 }
 
 /* A queued barrier may need a memtable flush to finish its checkpoint.

@@ -460,38 +460,13 @@ core_durable_barrier_test_wait_for_io_barriers(checkpoint_barrier_fault *fault,
    return __atomic_load_n(&fault->barriers, __ATOMIC_ACQUIRE) >= target;
 }
 
-/* Take a stable frontier snapshot without dereferencing the unhazarded group.
- */
-static bool32
-core_durable_barrier_test_try_cut_frontier(shard_log          *log,
-                                           log_durable_ticket *frontier_out)
+/* One load identifies the entire published cut, including the terminal cut. */
+static log_durable_ticket
+core_durable_barrier_test_cut_frontier(shard_log *log)
 {
-   uint64 install_before =
-      __atomic_load_n(&log->install.state, __ATOMIC_SEQ_CST);
-   shard_log_group *accepting =
-      __atomic_load_n(&log->accepting.group, __ATOMIC_SEQ_CST);
-   uint64 accepting_id = __atomic_load_n(&log->accepting.id, __ATOMIC_SEQ_CST);
-   uint64 install_after =
-      __atomic_load_n(&log->install.state, __ATOMIC_SEQ_CST);
-
-   if (install_before != install_after) {
-      return FALSE;
-   }
-
-   if (install_after & SHARD_LOG_INSTALL_TERMINAL_BIT) {
-      if (accepting != NULL) {
-         return FALSE;
-      }
-      *frontier_out = install_after & SHARD_LOG_INSTALL_ID_MASK;
-      return TRUE;
-   }
-
-   if (accepting == NULL || install_after != accepting_id) {
-      return FALSE;
-   }
-   platform_assert(accepting_id >= SHARD_LOG_FIRST_GROUP_ID);
-   *frontier_out = accepting_id - 1;
-   return TRUE;
+   uint64 id = __atomic_load_n(&log->accepting.id, __ATOMIC_ACQUIRE);
+   return id & SHARD_LOG_INSTALL_TERMINAL_BIT ? id & SHARD_LOG_INSTALL_ID_MASK
+                                              : id - 1;
 }
 
 static bool32
@@ -501,10 +476,7 @@ core_durable_barrier_test_wait_for_live_log_cut(shard_log *log)
    while (platform_timestamp_elapsed(start)
           < CORE_DURABLE_BARRIER_TEST_TIMEOUT_NS)
    {
-      log_durable_ticket cut_frontier;
-      if (core_durable_barrier_test_try_cut_frontier(log, &cut_frontier)
-          && cut_frontier != 0)
-      {
+      if (core_durable_barrier_test_cut_frontier(log) != 0) {
          return TRUE;
       }
       platform_sleep_ns(USEC_TO_NSEC(50));
@@ -519,9 +491,9 @@ core_durable_barrier_test_wait_for_live_log_durable(shard_log *log)
    while (platform_timestamp_elapsed(start)
           < CORE_DURABLE_BARRIER_TEST_TIMEOUT_NS)
    {
-      log_durable_ticket cut_frontier;
-      if (core_durable_barrier_test_try_cut_frontier(log, &cut_frontier)
-          && cut_frontier != 0
+      log_durable_ticket cut_frontier =
+         core_durable_barrier_test_cut_frontier(log);
+      if (cut_frontier != 0
           && __atomic_load_n(&log->durable_ticket, __ATOMIC_ACQUIRE)
                 >= cut_frontier)
       {
@@ -2750,15 +2722,15 @@ CTEST2(splinter, test_logged_large_insert_shares_blob_extents)
                     NULL);
    ASSERT_TRUE(SUCCESS(rc));
 
-   shard_log       *log = (shard_log *)spl.log;
-   shard_log_group *group =
-      __atomic_load_n(&log->accepting.group, __ATOMIC_ACQUIRE);
+   shard_log       *log   = (shard_log *)spl.log;
+   shard_log_group *group = shard_log_accepting_group(log);
    ASSERT_TRUE(group != NULL);
-   shard_log_thread_data *thread_data = &group->thread_data[platform_get_tid()];
-   shard_log_hdr         *hdr         = (shard_log_hdr *)thread_data->buf;
+   shard_log_buffer *buffer = group->final.next;
+   ASSERT_TRUE(buffer != NULL);
+   shard_log_hdr *hdr = (shard_log_hdr *)buffer->buf;
    ASSERT_EQUAL(1, hdr->num_entries);
 
-   test_log_entry *entry = (test_log_entry *)(thread_data->buf + sizeof(*hdr));
+   test_log_entry *entry       = (test_log_entry *)(buffer->buf + sizeof(*hdr));
    message         log_message = ondisk_tuple_message(cc, &entry->tuple);
    ASSERT_TRUE(message_is_blob(log_message));
 
@@ -2995,8 +2967,8 @@ CTEST2(splinter, test_durable_barrier_waits_for_visible_insert_log_write)
  * Closing a group coalesces the small private tails left by concurrent writers
  * into one page.  That page also carries the group terminator, so the group's
  * durable page count is one rather than one page per writer plus a dedicated
- * terminator.  Keep every worker alive until after inspection to prevent the
- * platform from recycling thread IDs and accidentally sharing a tail buffer.
+ * terminator. Keep every worker alive until inspection to avoid thread ID
+ * reuse, even when several workers share a reference stripe.
  */
 #define CORE_DURABLE_BARRIER_TAIL_WRITERS 4
 CTEST2(splinter, test_durable_barrier_packs_concurrent_small_tails)
@@ -3063,7 +3035,7 @@ CTEST2(splinter, test_durable_barrier_packs_concurrent_small_tails)
    bool32 distinct_tids = all_ready;
    if (all_ready) {
       for (uint64 i = 0; i < num_created; i++) {
-         distinct_tids &= insert_args[i].tid < MAX_THREADS;
+         distinct_tids &= insert_args[i].tid != INVALID_TID;
          for (uint64 j = 0; j < i; j++) {
             distinct_tids &= insert_args[i].tid != insert_args[j].tid;
          }
@@ -3111,10 +3083,9 @@ CTEST2(splinter, test_durable_barrier_packs_concurrent_small_tails)
       if (barrier_blocked) {
          shard_log *log = (shard_log *)spl.log;
          platform_mutex_lock(&log->graduate_lock);
-         shard_log_group *closed = log->groups_head;
-         shard_log_group *accepting =
-            __atomic_load_n(&log->accepting.group, __ATOMIC_SEQ_CST);
-         inspected_group = closed != NULL && closed != accepting;
+         shard_log_group *closed    = log->groups_head;
+         shard_log_group *accepting = shard_log_accepting_group(log);
+         inspected_group            = closed != NULL && closed != accepting;
          if (inspected_group) {
             page_count = closed->next_page_no;
          }
@@ -3185,67 +3156,6 @@ static const uint64 shard_log_ffd_test_percent[SHARD_LOG_FFD_TEST_WRITERS] = {
    78,
 };
 
-typedef struct shard_log_ffd_test_writer {
-   log_handle     *log;
-   platform_thread thread;
-   bool32         *start;
-   bool32         *release;
-   message         msg;
-   uint64          entry_num;
-   uint64          key_size;
-   threadid        tid;
-   int             log_rc;
-   bool32          ready;
-   bool32          done;
-} shard_log_ffd_test_writer;
-
-static void
-shard_log_ffd_test_write(void *arg)
-{
-   shard_log_ffd_test_writer *writer = arg;
-   platform_heap_id           hid    = platform_get_heap_id();
-   DECLARE_AUTO_KEY_BUFFER(keybuf, hid);
-
-   writer->tid = platform_get_tid();
-   __atomic_store_n(&writer->ready, TRUE, __ATOMIC_RELEASE);
-   while (!__atomic_load_n(writer->start, __ATOMIC_ACQUIRE)) {
-      platform_sleep_ns(USEC_TO_NSEC(50));
-   }
-
-   key tuple_key = test_key(
-      &keybuf, TEST_RANDOM, writer->entry_num, 0, 0, writer->key_size, 0);
-   writer->log_rc =
-      log_write(writer->log, tuple_key, writer->msg, writer->entry_num, 0);
-   __atomic_store_n(&writer->done, TRUE, __ATOMIC_RELEASE);
-
-   /* Keep the thread ID, and therefore its staging-buffer assignment, live. */
-   while (!__atomic_load_n(writer->release, __ATOMIC_ACQUIRE)) {
-      platform_sleep_ns(USEC_TO_NSEC(50));
-   }
-}
-
-static bool32
-shard_log_ffd_test_wait_for_writers(shard_log_ffd_test_writer *writers,
-                                    bool32                     wait_for_done)
-{
-   timestamp start = platform_get_timestamp();
-   while (platform_timestamp_elapsed(start)
-          < CORE_DURABLE_BARRIER_TEST_TIMEOUT_NS)
-   {
-      bool32 all_reached = TRUE;
-      for (uint64 i = 0; i < SHARD_LOG_FFD_TEST_WRITERS; i++) {
-         const bool32 *flag =
-            wait_for_done ? &writers[i].done : &writers[i].ready;
-         all_reached &= __atomic_load_n(flag, __ATOMIC_ACQUIRE);
-      }
-      if (all_reached) {
-         return TRUE;
-      }
-      platform_sleep_ns(USEC_TO_NSEC(50));
-   }
-   return FALSE;
-}
-
 typedef struct shard_log_ffd_test_sealer {
    log_handle     *log;
    platform_thread thread;
@@ -3259,7 +3169,8 @@ shard_log_ffd_test_seal(void *arg)
    sealer->rc                        = log_seal(sealer->log);
 }
 
-CTEST2(splinter, test_shard_log_first_fit_decreasing_packing)
+static void
+test_shard_log_packing(struct ctest_splinter_data *data, bool32 fail_workspace)
 {
    const uint64 key_size = 8;
    uint64       page_capacity =
@@ -3289,119 +3200,97 @@ CTEST2(splinter, test_shard_log_first_fit_decreasing_packing)
       (cache *)data->clock_cache, &data->system_cfg->log_cfg, data->hid, &log));
    log_head segment = log_get_head(log);
 
-   shard_log_ffd_test_writer writers[SHARD_LOG_FFD_TEST_WRITERS] = {0};
-   uint64                    order[SHARD_LOG_FFD_TEST_WRITERS];
-   bool32                    selected[SHARD_LOG_FFD_TEST_WRITERS] = {0};
-   bool32                    start                                = FALSE;
-   bool32                    release                              = FALSE;
-   for (uint64 i = 0; i < SHARD_LOG_FFD_TEST_WRITERS; i++) {
-      writers[i] = (shard_log_ffd_test_writer){
-         .log      = log,
-         .start    = &start,
-         .release  = &release,
-         .tid      = INVALID_TID,
-         .log_rc   = -1,
-         .key_size = key_size,
-      };
-      platform_assert_status_ok(platform_thread_create(&writers[i].thread,
-                                                       FALSE,
-                                                       shard_log_ffd_test_write,
-                                                       &writers[i],
-                                                       data->hid));
+   // Keep all preparations live at once. Each needs exclusive staging,
+   // including when they share an owner and a reference stripe. New buffers
+   // are prepended, so prepare in reverse order to build the example above.
+   key_buffer         keys[SHARD_LOG_FFD_TEST_WRITERS];
+   log_write_prepared prepared[SHARD_LOG_FFD_TEST_WRITERS];
+   for (uint64 i = SHARD_LOG_FFD_TEST_WRITERS; i > 0; i--) {
+      uint64 rank = i - 1;
+      key_buffer_init(&keys[rank], data->hid);
+      key tuple_key =
+         test_key(&keys[rank], TEST_RANDOM, rank, 0, 0, key_size, 0);
+      platform_assert_status_ok(log_write_prepare(
+         log, tuple_key, expected_msg[rank], FALSE, &prepared[rank]));
    }
-
-   bool32 all_ready = shard_log_ffd_test_wait_for_writers(writers, FALSE);
-   platform_assert(all_ready, "FFD test writers did not become ready");
-
-   /* Assign payload sizes by actual tid, not scheduler-dependent spawn order.
-    */
-   for (uint64 rank = 0; rank < SHARD_LOG_FFD_TEST_WRITERS; rank++) {
-      threadid lowest_tid = INVALID_TID;
-      uint64   lowest_i   = SHARD_LOG_FFD_TEST_WRITERS;
-      for (uint64 i = 0; i < SHARD_LOG_FFD_TEST_WRITERS; i++) {
-         if (!selected[i] && writers[i].tid < lowest_tid) {
-            lowest_tid = writers[i].tid;
-            lowest_i   = i;
-         }
-      }
-      platform_assert(lowest_i != SHARD_LOG_FFD_TEST_WRITERS);
-      platform_assert(lowest_tid != 0,
-                      "thread 0 must remain the empty final-page buffer");
-      selected[lowest_i]          = TRUE;
-      order[rank]                 = lowest_i;
-      writers[lowest_i].msg       = expected_msg[rank];
-      writers[lowest_i].entry_num = rank;
-   }
-
-   __atomic_store_n(&start, TRUE, __ATOMIC_RELEASE);
-   bool32 all_done = shard_log_ffd_test_wait_for_writers(writers, TRUE);
-   platform_assert(all_done, "FFD test writers did not finish appending");
-   for (uint64 i = 0; i < SHARD_LOG_FFD_TEST_WRITERS; i++) {
-      platform_assert(writers[i].log_rc == 0);
-   }
-
-   shard_log       *slog = (shard_log *)log;
-   shard_log_group *group =
-      __atomic_load_n(&slog->accepting.group, __ATOMIC_SEQ_CST);
+   shard_log       *slog  = (shard_log *)log;
+   shard_log_group *group = shard_log_accepting_group(slog);
    platform_assert(group != NULL);
-   platform_assert(group->thread_data[0].offset == sizeof(shard_log_hdr));
+   platform_assert(group->final.offset == sizeof(shard_log_hdr));
+   shard_log_buffer *buffer = group->final.next;
    for (uint64 rank = 0; rank < SHARD_LOG_FFD_TEST_WRITERS; rank++) {
-      shard_log_ffd_test_writer *writer      = &writers[order[rank]];
-      shard_log_thread_data     *thread_data = &group->thread_data[writer->tid];
-      platform_assert(thread_data->state == SHARD_LOG_BUFFER_OPEN);
-      ASSERT_EQUAL(expected_size[rank],
-                   thread_data->offset - sizeof(shard_log_hdr),
-                   "writer rank %lu staged an unexpected payload size\n",
-                   rank);
+      log_write_token token;
+      platform_assert_status_ok(log_write_reserve(&prepared[rank], &token));
+      log_write_finish(&token, rank, 0);
+      key_buffer_deinit(&keys[rank]);
+      platform_assert(buffer != NULL && buffer->state == SHARD_LOG_BUFFER_OPEN);
+      ASSERT_EQUAL(expected_size[rank], buffer->offset - sizeof(shard_log_hdr));
+      buffer = buffer->next;
    }
+   ASSERT_NULL(buffer);
 
-   checkpoint_barrier_fault_install(&data->checkpoint_fault, data->io);
-   checkpoint_barrier_fault_block(&data->checkpoint_fault, 0);
-   shard_log_ffd_test_sealer sealer = {
-      .log = log,
-      .rc  = STATUS_INVALID_STATE,
-   };
-   platform_assert_status_ok(platform_thread_create(
-      &sealer.thread, FALSE, shard_log_ffd_test_seal, &sealer, data->hid));
-   bool32 barrier_blocked =
-      core_durable_barrier_test_wait(&data->checkpoint_fault.block_entered);
+#if PLATFORM_MEMORY_FAULT_INJECTION
+   if (fail_workspace) {
+      // The first allocation during seal is the optional packing workspace.
+      platform_memory_fault_config saved;
+      platform_memory_fault_config_get(&saved);
+      platform_memory_fault_config fault = {.mode = PLATFORM_MEMORY_FAULT_RANGE,
+                                            .range_start  = 1,
+                                            .range_count  = 1,
+                                            .max_failures = 1};
+      platform_memory_fault_config_set(&fault);
+      platform_memory_fault_enable();
+      platform_status rc = log_seal(log);
+      platform_memory_fault_disable();
+      platform_memory_fault_counters counters =
+         platform_memory_fault_get_counters();
+      platform_memory_fault_config_set(&saved);
+      ASSERT_EQUAL(1, counters.failure_count);
+      ASSERT_TRUE(SUCCESS(rc));
+   } else
+#endif
+   {
+      checkpoint_barrier_fault_install(&data->checkpoint_fault, data->io);
+      checkpoint_barrier_fault_block(&data->checkpoint_fault, 0);
+      shard_log_ffd_test_sealer sealer = {
+         .log = log,
+         .rc  = STATUS_INVALID_STATE,
+      };
+      platform_assert_status_ok(platform_thread_create(
+         &sealer.thread, FALSE, shard_log_ffd_test_seal, &sealer, data->hid));
+      bool32 barrier_blocked =
+         core_durable_barrier_test_wait(&data->checkpoint_fault.block_entered);
 
-   uint64 page_count      = 0;
-   bool32 inspected_group = FALSE;
-   if (barrier_blocked) {
-      platform_mutex_lock(&slog->graduate_lock);
-      shard_log_group *sealed_group = slog->groups_head;
-      shard_log_group *accepting =
-         __atomic_load_n(&slog->accepting.group, __ATOMIC_SEQ_CST);
-      inspected_group = sealed_group != NULL && accepting == NULL;
-      if (inspected_group) {
-         page_count = sealed_group->next_page_no;
+      uint64 page_count      = 0;
+      bool32 inspected_group = FALSE;
+      if (barrier_blocked) {
+         platform_mutex_lock(&slog->graduate_lock);
+         shard_log_group *sealed_group = slog->groups_head;
+         shard_log_group *accepting    = shard_log_accepting_group(slog);
+         inspected_group = sealed_group != NULL && accepting == NULL;
+         if (inspected_group) {
+            page_count = sealed_group->next_page_no;
+         }
+         platform_mutex_unlock(&slog->graduate_lock);
       }
-      platform_mutex_unlock(&slog->graduate_lock);
+
+      checkpoint_barrier_fault_release(&data->checkpoint_fault);
+      platform_status seal_join_rc = platform_thread_join(&sealer.thread);
+      checkpoint_barrier_fault_uninstall(&data->checkpoint_fault);
+
+      ASSERT_TRUE(barrier_blocked,
+                  "sealed log did not reach the device barrier\n");
+      ASSERT_TRUE(inspected_group,
+                  "could not inspect the sealed FFD test group\n");
+      ASSERT_EQUAL(2,
+                   page_count,
+                   "FFD packed the counterexample into %lu pages, not two\n",
+                   page_count);
+      ASSERT_TRUE(SUCCESS(seal_join_rc));
+      ASSERT_TRUE(SUCCESS(sealer.rc),
+                  "sealing the FFD test log failed: %s\n",
+                  platform_status_to_string(sealer.rc));
    }
-
-   checkpoint_barrier_fault_release(&data->checkpoint_fault);
-   platform_status seal_join_rc = platform_thread_join(&sealer.thread);
-   checkpoint_barrier_fault_uninstall(&data->checkpoint_fault);
-
-   __atomic_store_n(&release, TRUE, __ATOMIC_RELEASE);
-   for (uint64 i = 0; i < SHARD_LOG_FFD_TEST_WRITERS; i++) {
-      platform_assert_status_ok(platform_thread_join(&writers[i].thread));
-   }
-
-   ASSERT_TRUE(barrier_blocked,
-               "sealed log did not reach the device barrier\n");
-   ASSERT_TRUE(inspected_group,
-               "could not inspect the sealed FFD test group\n");
-   ASSERT_EQUAL(2,
-                page_count,
-                "FFD packed the counterexample into %lu pages, not two\n",
-                page_count);
-   ASSERT_TRUE(SUCCESS(seal_join_rc));
-   ASSERT_TRUE(SUCCESS(sealer.rc),
-               "sealing the FFD test log failed: %s\n",
-               platform_status_to_string(sealer.rc));
-
    log_deinit(log);
 
    log_iterator   *itor = NULL;
@@ -3442,6 +3331,70 @@ CTEST2(splinter, test_shard_log_first_fit_decreasing_packing)
    }
 }
 #undef SHARD_LOG_FFD_TEST_WRITERS
+
+CTEST2(splinter, test_shard_log_first_fit_decreasing_packing)
+{
+   test_shard_log_packing(data, FALSE);
+}
+
+#if PLATFORM_MEMORY_FAULT_INJECTION
+CTEST2(splinter, test_shard_log_pack_without_workspace)
+{
+   test_shard_log_packing(data, TRUE);
+}
+#endif
+
+/*
+ * One writer can hold more preparations than the old thread table could
+ * represent, all on one stripe. Retire their original group before reserving
+ * any of them, then force the packer to process every resulting tail.
+ */
+CTEST2(splinter, test_shard_log_prepared_across_retirement)
+{
+   cache      *cc = (cache *)data->clock_cache;
+   log_handle *log;
+   platform_assert_status_ok(
+      shard_log_create(cc, &data->system_cfg->log_cfg, data->hid, &log));
+   log_head            segment = log_get_head(log);
+   const uint64        count   = 129;
+   log_write_prepared *writes  = TYPED_ARRAY_MALLOC(data->hid, writes, count);
+   ASSERT_NOT_NULL(writes);
+   char    bytes[128] = {0};
+   key     k          = key_create(FALSE, 1, "k");
+   message m          = message_create_internal(
+      MESSAGE_TYPE_INSERT, NULL, slice_create(sizeof(bytes), bytes));
+   ASSERT_EQUAL(0, log_write(log, k, m, 0, 0));
+   for (uint64 i = 0; i < count; i++) {
+      platform_assert_status_ok(
+         log_write_prepare(log, k, m, FALSE, &writes[i]));
+   }
+   platform_assert_status_ok(log_make_durable(log));
+   for (uint64 i = 0; i < count; i++) {
+      log_write_token token;
+      platform_assert_status_ok(log_write_reserve(&writes[i], &token));
+      ASSERT_EQUAL(SHARD_LOG_FIRST_GROUP_ID + 1, token.internal_ticket);
+      log_write_finish(&token, i + 1, 0);
+   }
+   platform_free(data->hid, writes);
+   platform_assert_status_ok(log_seal(log));
+   log_deinit(log);
+
+   log_iterator *itor;
+   platform_assert_status_ok(shard_log_iterator_create(
+      cc, &data->system_cfg->log_cfg, data->hid, segment, 0, &itor));
+   ASSERT_TRUE(log_iterator_stream_complete(itor));
+   for (uint64 i = 0; i <= count; i++) {
+      ASSERT_TRUE(log_iterator_can_next(itor));
+      uint64 generation, leaf;
+      log_iterator_curr_generations(itor, &generation, &leaf);
+      ASSERT_EQUAL(i, generation);
+      ASSERT_EQUAL(0, leaf);
+      platform_assert_status_ok(log_iterator_next(itor));
+   }
+   ASSERT_FALSE(log_iterator_can_next(itor));
+   log_iterator_deinit(itor);
+   shard_log_dec_ref(cc, &segment);
+}
 
 typedef struct shard_log_page_alloc_fault {
    cache           *cc;
@@ -3598,11 +3551,10 @@ CTEST2(splinter, test_shard_log_page_alloc_failure_retries_open_buffer)
    shard_log_group *group              = slog->groups_head;
    bool32           group_is_retryable = FALSE;
    if (group != NULL) {
-      shard_log_thread_data *final              = &group->thread_data[0];
-      uint64                 writeback_requests = 0;
-      for (threadid tid = 0; tid < MAX_THREADS; tid++) {
-         writeback_requests +=
-            writeback_set_num_requests(&group->thread_data[tid].wbset);
+      shard_log_buffer *final              = &group->final;
+      uint64            writeback_requests = 0;
+      for (shard_log_buffer *buffer = final; buffer; buffer = buffer->next) {
+         writeback_requests += writeback_set_num_requests(&buffer->wbset);
       }
       group_is_retryable = group->state == SHARD_LOG_GROUP_TERMINATING
                            && final->state == SHARD_LOG_BUFFER_OPEN
@@ -3646,6 +3598,86 @@ CTEST2(splinter, test_shard_log_page_alloc_failure_retries_open_buffer)
    log_iterator_deinit(itor);
    shard_log_dec_ref(cc, &segment);
    merge_accumulator_deinit(&msg);
+}
+
+/*
+ * Withhold waits to fill every slot without scheduling foreground help.
+ * Rejection leaves the notification idle and enqueues no work. A blocking
+ * caller must then advance the prefix on its own, with zero workers, even
+ * if the previous attempt to make those groups durable failed.
+ */
+CTEST2(splinter, test_async_durable_barrier_full_ring)
+{
+   data->system_cfg->splinter_cfg.use_log                   = TRUE;
+   data->system_cfg->splinter_cfg.checkpoint_log_size_bytes = 0;
+   data->system_cfg->log_cfg.group_size_pages               = UINT64_MAX;
+   core_handle spl;
+   ASSERT_TRUE(SUCCESS(core_mkfs(&spl,
+                                 &data->system_cfg->splinter_cfg,
+                                 (allocator *)&data->al,
+                                 (cache *)data->clock_cache,
+                                 data->io,
+                                 &data->tasks,
+                                 test_generate_allocator_root_id(),
+                                 data->hid)));
+   task_group *normal = &spl.ts->group[TASK_TYPE_NORMAL];
+   ASSERT_EQUAL(0, normal->bg.num_threads);
+   shard_log *log = (shard_log *)spl.log;
+   key        k   = key_create(FALSE, 1, "k");
+   message    msg =
+      message_create_internal(MESSAGE_TYPE_INSERT, NULL, slice_create(1, "v"));
+
+   for (uint64 i = 0; i < SHARD_LOG_RING_SIZE - 1; i++) {
+      ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, i));
+      ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, NULL)));
+   }
+   // An empty group still permits another request for the last cut.
+   ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, NULL)));
+   ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, SHARD_LOG_RING_SIZE - 1));
+   splinterdb_notification note;
+   splinterdb_notification_init_polling(&note, NULL);
+   ASSERT_TRUE(
+      STATUS_IS_EQ(STATUS_BUSY, core_durable_barrier_async(&spl, &note)));
+   ASSERT_FALSE(splinterdb_notification_poll(&note, NULL));
+   ASSERT_EQUAL(SHARD_LOG_RING_SIZE, normal->current_waiting_tasks);
+   ASSERT_EQUAL(SHARD_LOG_RING_SIZE + 1, log->handle_refs);
+
+   // A failed device barrier leaves all closed slots occupied. Even a
+   // fully graduated group cannot be overwritten until it is durable.
+   checkpoint_barrier_fault_install(&data->checkpoint_fault, data->io);
+   checkpoint_barrier_fault_arm(&data->checkpoint_fault, 0);
+   platform_status rc = core_durable_barrier(&spl);
+   ASSERT_TRUE(STATUS_IS_EQ(STATUS_IO_ERROR, rc));
+   // Admission must also be able to drive this wait. Propagate failure
+   // before inserting anything, so a retry won't apply an update twice.
+   key new_key = key_create(FALSE, 1, "x");
+   rc          = core_insert(&spl, new_key, msg, NULL);
+   checkpoint_barrier_fault_uninstall(&data->checkpoint_fault);
+   ASSERT_TRUE(STATUS_IS_EQ(STATUS_IO_ERROR, rc));
+   lookup_result result;
+   lookup_result_init(
+      &result, spl.cfg.data_cfg, SPLINTERDB_LOOKUP_VALUE, 0, NULL);
+   ASSERT_TRUE(SUCCESS(core_lookup(&spl, new_key, &result)));
+   ASSERT_FALSE(lookup_result_found(&result));
+   lookup_result_deinit(&result);
+   ASSERT_EQUAL(SHARD_LOG_RING_SIZE - 1, log->graduated_ticket);
+   ASSERT_EQUAL(0, log->durable_ticket);
+   ASSERT_TRUE(
+      STATUS_IS_EQ(STATUS_BUSY, core_durable_barrier_async(&spl, &note)));
+   ASSERT_EQUAL(SHARD_LOG_RING_SIZE + 1, log->handle_refs);
+   ASSERT_TRUE(SUCCESS(core_durable_barrier(&spl)));
+   ASSERT_EQUAL(SHARD_LOG_RING_SIZE, log->durable_ticket);
+
+   ASSERT_EQUAL(0, log_write(spl.log, k, msg, 0, SHARD_LOG_RING_SIZE));
+   ASSERT_TRUE(SUCCESS(core_durable_barrier_async(&spl, &note)));
+   ASSERT_TRUE(SUCCESS(task_perform_until_quiescent(spl.ts)));
+   int status = -1;
+   ASSERT_TRUE(splinterdb_notification_poll(&note, &status));
+   ASSERT_EQUAL(0, status);
+   splinterdb_notification_deinit(&note);
+   ASSERT_EQUAL(SHARD_LOG_RING_SIZE + 1, log->durable_ticket);
+   ASSERT_EQUAL(1, log->handle_refs);
+   core_destroy(&spl);
 }
 
 CTEST2(splinter, test_async_durable_barrier_reports_device_failure)

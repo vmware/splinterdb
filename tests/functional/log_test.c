@@ -296,10 +296,7 @@ test_log_wait_for_flag(volatile bool32 *flag)
  * log_make_durable() mid-stream must produce a stream of several groups that
  * still replays as one sequence.
  *
- * This is the only coverage of the reader's multi-group path: that group ids
- * are dense, that a run of them is accepted in order, and that the records of
- * every closed group survive.  Sealing alone leaves a single group, so nothing
- * else reaches it.
+ * Verify dense group IDs, ordered replay and the empty successor's ticket.
  */
 static int
 test_log_multiple_groups(one_disk_cache         *cc,
@@ -569,9 +566,8 @@ test_log_concurrent_begin_handoff(one_disk_cache         *cc,
    platform_assert_status_ok(shard_log_create((cache *)cc, cfg, hid, &log));
    log_head segment = log_get_head(log);
 
-   shard_log       *slog = (shard_log *)log;
-   shard_log_group *initial =
-      __atomic_load_n(&slog->accepting.group, __ATOMIC_ACQUIRE);
+   shard_log       *slog    = (shard_log *)log;
+   shard_log_group *initial = shard_log_accepting_group(slog);
    platform_assert(initial != NULL);
    platform_assert(initial->id == SHARD_LOG_FIRST_GROUP_ID);
    platform_assert(__atomic_load_n(&slog->accepting.id, __ATOMIC_ACQUIRE)
@@ -583,8 +579,7 @@ test_log_concurrent_begin_handoff(one_disk_cache         *cc,
    log_durable_ticket first =
       test_log_concurrent_begin_round(log, hid, num_cutters);
    platform_assert(first == SHARD_LOG_FIRST_GROUP_ID);
-   shard_log_group *successor =
-      __atomic_load_n(&slog->accepting.group, __ATOMIC_ACQUIRE);
+   shard_log_group *successor = shard_log_accepting_group(slog);
    platform_assert(successor != NULL);
    platform_assert(successor->id == first + 1);
    platform_assert(__atomic_load_n(&slog->accepting.id, __ATOMIC_ACQUIRE)
@@ -663,16 +658,11 @@ test_log_seal_actor_run(void *arg)
 }
 
 static bool32
-test_log_wait_for_install_state(shard_log *log,
-                                uint64     expected,
-                                bool32     accepting_is_null)
+test_log_wait_for_install_state(shard_log *log, uint64 expected)
 {
    uint64 start = platform_get_timestamp();
    while (platform_timestamp_elapsed(start) < SEC_TO_NSEC(10)) {
-      uint64 state = __atomic_load_n(&log->install.state, __ATOMIC_ACQUIRE);
-      shard_log_group *accepting =
-         __atomic_load_n(&log->accepting.group, __ATOMIC_ACQUIRE);
-      if (state == expected && ((accepting == NULL) == accepting_is_null)) {
+      if (__atomic_load_n(&log->accepting.id, __ATOMIC_ACQUIRE) == expected) {
          return TRUE;
       }
       platform_sleep_ns(USEC_TO_NSEC(50));
@@ -741,9 +731,8 @@ test_log_begin_loses_install_claim(one_disk_cache         *cc,
    log_head segment = log_get_head(log);
    test_log_write_range(log, gen, hid, key_size, 0, 1);
 
-   shard_log       *slog = (shard_log *)log;
-   shard_log_group *current =
-      __atomic_load_n(&slog->accepting.group, __ATOMIC_ACQUIRE);
+   shard_log       *slog    = (shard_log *)log;
+   shard_log_group *current = shard_log_accepting_group(slog);
    platform_assert(current != NULL);
    log_durable_ticket target = current->id;
 
@@ -821,14 +810,12 @@ test_log_begin_loses_install_claim(one_disk_cache         *cc,
 
 #if SPLINTER_DEBUG
 typedef struct test_log_late_reservation_hook {
-   uint64          group_id;
    threadid        writer_tid;
-   volatile bool32 lower_loaded;
-   volatile bool32 release_lower_publish;
-   volatile bool32 lower_published;
-   volatile bool32 release_lower_refine;
-   volatile bool32 group_drained;
-   volatile bool32 release_graduation;
+   volatile bool32 id_loaded;
+   volatile bool32 increment;
+   volatile bool32 incremented;
+   volatile bool32 recheck;
+   uint64          wrapped_loads;
 } test_log_late_reservation_hook;
 
 typedef struct test_log_late_reservation_writer {
@@ -839,7 +826,6 @@ typedef struct test_log_late_reservation_writer {
    uint64                          entry;
    test_log_late_reservation_hook *hook;
    platform_thread                 thread;
-   volatile bool32                 ready;
    int                             rc;
 } test_log_late_reservation_writer;
 
@@ -849,27 +835,35 @@ test_log_late_reservation_hook_run(void                     *arg,
                                    uint64                    group_id)
 {
    test_log_late_reservation_hook *hook = arg;
-   if (group_id != hook->group_id) {
+   if (event == SHARD_LOG_TEST_GROUP_DRAINED
+       && group_id == SHARD_LOG_FIRST_GROUP_ID)
+   {
+      // A successful scan allows retirement even if a stale reader arrives
+      // before the group is packed. Keep its increment live through reuse.
+      __atomic_store_n(&hook->increment, TRUE, __ATOMIC_RELEASE);
+      platform_assert(test_log_wait_for_flag(&hook->incremented));
+      return;
+   }
+   if (platform_get_tid()
+       != __atomic_load_n(&hook->writer_tid, __ATOMIC_ACQUIRE))
+   {
       return;
    }
 
-   threadid tid        = platform_get_tid();
-   threadid writer_tid = __atomic_load_n(&hook->writer_tid, __ATOMIC_ACQUIRE);
-   if (event == SHARD_LOG_TEST_RESERVATION_ID_LOADED && tid == writer_tid) {
-      __atomic_store_n(&hook->lower_loaded, TRUE, __ATOMIC_RELEASE);
-      while (!__atomic_load_n(&hook->release_lower_publish, __ATOMIC_ACQUIRE)) {
-         platform_sleep_ns(USEC_TO_NSEC(50));
+   if (event == SHARD_LOG_TEST_RESERVATION_ID_LOADED) {
+      if (group_id == SHARD_LOG_FIRST_GROUP_ID) {
+         __atomic_store_n(&hook->id_loaded, TRUE, __ATOMIC_RELEASE);
+         while (!__atomic_load_n(&hook->increment, __ATOMIC_ACQUIRE)) {
+            platform_sleep_ns(USEC_TO_NSEC(50));
+         }
+      } else if (group_id == SHARD_LOG_FIRST_GROUP_ID + SHARD_LOG_RING_SIZE) {
+         hook->wrapped_loads++;
       }
-   } else if (event == SHARD_LOG_TEST_RESERVATION_LOWER_PUBLISHED
-              && tid == writer_tid)
+   } else if (event == SHARD_LOG_TEST_RESERVATION_INCREMENTED
+              && group_id == SHARD_LOG_FIRST_GROUP_ID)
    {
-      __atomic_store_n(&hook->lower_published, TRUE, __ATOMIC_RELEASE);
-      while (!__atomic_load_n(&hook->release_lower_refine, __ATOMIC_ACQUIRE)) {
-         platform_sleep_ns(USEC_TO_NSEC(50));
-      }
-   } else if (event == SHARD_LOG_TEST_GROUP_DRAINED) {
-      __atomic_store_n(&hook->group_drained, TRUE, __ATOMIC_RELEASE);
-      while (!__atomic_load_n(&hook->release_graduation, __ATOMIC_ACQUIRE)) {
+      __atomic_store_n(&hook->incremented, TRUE, __ATOMIC_RELEASE);
+      while (!__atomic_load_n(&hook->recheck, __ATOMIC_ACQUIRE)) {
          platform_sleep_ns(USEC_TO_NSEC(50));
       }
    }
@@ -894,53 +888,51 @@ test_log_late_reservation_writer_run(void *arg)
 
    __atomic_store_n(
       &writer->hook->writer_tid, platform_get_tid(), __ATOMIC_RELEASE);
-   __atomic_store_n(&writer->ready, TRUE, __ATOMIC_RELEASE);
    writer->rc = log_write(
       writer->log, skey, merge_accumulator_to_message(&msg), writer->entry, 0);
    merge_accumulator_deinit(&msg);
 }
 
+#endif
+
 /*
- * A reservation publishes the accepting id as a conservative lower bound
- * before loading the accepting pointer. It can load that id before a cut, then
- * publish it after graduation's slot scan. The completed cut guarantees that
- * its later pointer load selects the successor, so the late lower bound must
- * not make graduation recheck and reject an already-drained group.
+ * Fill the ring without waiting. Retiring exactly one group permits exactly
+ * one more cut. In debug builds a writer reads the old ID before the first
+ * cut, increments after that group's drain scan, then rechecks after wrap.
+ * Its count must survive slot reuse and it must retry on the full ID.
  */
-static int
-test_log_late_conservative_reservation(one_disk_cache         *cc,
-                                       clockcache_config      *cache_cfg,
-                                       io_handle              *io,
-                                       allocator              *al,
-                                       shard_log_config       *cfg,
-                                       platform_heap_id        hid,
-                                       test_message_generator *gen,
-                                       uint64                  key_size)
+static void
+test_log_ring_wrap(one_disk_cache    *cc,
+                   clockcache_config *cache_cfg,
+                   io_handle         *io,
+                   allocator         *al,
+                   shard_log_config  *cfg,
+                   platform_heap_id   hid)
 {
+   const uint64           key_size = 8;
+   test_message_generator gen      = {
+           .type             = MESSAGE_TYPE_INSERT,
+           .min_payload_size = GENERATOR_MIN_PAYLOAD_SIZE,
+           .max_payload_size = GENERATOR_MIN_PAYLOAD_SIZE,
+   };
    log_handle *log;
    platform_assert_status_ok(shard_log_create((cache *)cc, cfg, hid, &log));
-   log_head segment = log_get_head(log);
-   test_log_write_range(log, gen, hid, key_size, 0, 1);
-
-   shard_log       *slog = (shard_log *)log;
-   shard_log_group *initial =
-      __atomic_load_n(&slog->accepting.group, __ATOMIC_ACQUIRE);
-   platform_assert(initial != NULL);
-   uint64 initial_id = initial->id;
-
-   test_log_late_reservation_hook hook = {
-      .group_id   = initial_id,
-      .writer_tid = INVALID_TID,
-   };
-   slog->test_hook     = test_log_late_reservation_hook_run;
-   slog->test_hook_arg = &hook;
-
+   log_head            segment = log_get_head(log);
+   shard_log          *slog    = (shard_log *)log;
+   log_durable_ticket *tickets =
+      TYPED_ARRAY_MALLOC(hid, tickets, SHARD_LOG_RING_SIZE);
+   platform_assert(tickets != NULL);
+   test_log_write_range(log, &gen, hid, key_size, 0, 1);
+#if SPLINTER_DEBUG
+   test_log_late_reservation_hook hook     = {.writer_tid = INVALID_TID};
+   slog->test_hook                         = test_log_late_reservation_hook_run;
+   slog->test_hook_arg                     = &hook;
    test_log_late_reservation_writer writer = {
       .log      = log,
-      .gen      = gen,
+      .gen      = &gen,
       .hid      = hid,
       .key_size = key_size,
-      .entry    = 1,
+      .entry    = SHARD_LOG_RING_SIZE,
       .hook     = &hook,
       .rc       = -1,
    };
@@ -950,65 +942,109 @@ test_log_late_conservative_reservation(one_disk_cache         *cc,
                              test_log_late_reservation_writer_run,
                              &writer,
                              hid));
-   platform_assert(test_log_wait_for_flag(&writer.ready));
-   platform_assert(test_log_wait_for_flag(&hook.lower_loaded),
-                   "writer did not pause before publishing its lower bound");
+   platform_assert(test_log_wait_for_flag(&hook.id_loaded));
+#endif
+   for (uint64 i = 0; i < SHARD_LOG_RING_SIZE - 1; i++) {
+      platform_assert_status_ok(log_make_durable_begin(log, &tickets[i]));
+      platform_assert(tickets[i] == SHARD_LOG_FIRST_GROUP_ID + i);
+      test_log_write_range(log, &gen, hid, key_size, i + 1, 1);
+   }
+   log_durable_ticket ticket = 0;
+   platform_status    rc     = log_make_durable_begin(log, &ticket);
+   platform_assert(STATUS_IS_EQ(rc, STATUS_BUSY));
+   platform_assert(ticket == 0);
+   platform_assert(slog->handle_refs == SHARD_LOG_RING_SIZE);
+   platform_assert(slog->accepting.id == SHARD_LOG_RING_SIZE);
+   platform_assert(slog->durable_ticket == 0);
 
-   test_log_begin_actor barrier = {
-      .log      = log,
-      .begin_rc = STATUS_INVALID_STATE,
-      .wait_rc  = STATUS_INVALID_STATE,
-   };
-   platform_assert_status_ok(platform_thread_create(
-      &barrier.thread, FALSE, test_log_begin_actor_run, &barrier, hid));
-   platform_assert(test_log_wait_for_flag(&hook.group_drained),
-                   "barrier did not drain the initial group");
-   platform_assert(__atomic_load_n(&barrier.began, __ATOMIC_ACQUIRE));
-   platform_assert(barrier.ticket == initial_id);
-   platform_assert(__atomic_load_n(&slog->accepting.id, __ATOMIC_ACQUIRE)
-                   == initial_id + 1);
+   // Prepare a blob in the current group, then rotate before reserve.
+   uint64 entry = SHARD_LOG_RING_SIZE + 1;
+   DECLARE_AUTO_KEY_BUFFER(keybuffer, hid);
+   key k =
+      test_key(&keybuffer, TEST_RANDOM, entry, 0, 0, 1 + entry % key_size, 0);
+   merge_accumulator msg;
+   merge_accumulator_init(&msg, hid);
+   generate_test_message(&gen, entry, &msg);
+   log_write_prepared prepared;
+   platform_assert_status_ok(log_write_prepare(
+      log, k, merge_accumulator_to_message(&msg), TRUE, &prepared));
+   platform_assert(message_is_blob(log_write_prepared_message(&prepared)));
+   platform_assert_status_ok(log_make_durable_wait(log, tickets[0]));
 
-   __atomic_store_n(&hook.release_lower_publish, TRUE, __ATOMIC_RELEASE);
-   platform_assert(test_log_wait_for_flag(&hook.lower_published),
-                   "writer did not publish its stale lower bound");
-   threadid writer_tid = __atomic_load_n(&hook.writer_tid, __ATOMIC_ACQUIRE);
-   platform_assert(
-      __atomic_load_n(&slog->reservation_slots[writer_tid].ticket,
-                      __ATOMIC_SEQ_CST)
-         == initial_id,
-      "writer did not expose the drained group's id as its lower bound");
-
-   __atomic_store_n(&hook.release_graduation, TRUE, __ATOMIC_RELEASE);
-   platform_assert_status_ok(platform_thread_join(&barrier.thread));
-   test_log_assert_begin_actor(&barrier);
-
-   __atomic_store_n(&hook.release_lower_refine, TRUE, __ATOMIC_RELEASE);
+   platform_assert_status_ok(
+      log_make_durable_begin(log, &tickets[SHARD_LOG_RING_SIZE - 1]));
+   platform_assert(tickets[SHARD_LOG_RING_SIZE - 1] == SHARD_LOG_RING_SIZE);
+   platform_assert(slog->accepting.id
+                   == SHARD_LOG_FIRST_GROUP_ID + SHARD_LOG_RING_SIZE);
+#if SPLINTER_DEBUG
+   uint64  stripe = hook.writer_tid % SHARD_LOG_REF_STRIPES;
+   uint32 *refs =
+      &slog->ring.refs[stripe][SHARD_LOG_FIRST_GROUP_ID % SHARD_LOG_RING_SIZE];
+   platform_assert(__atomic_load_n(refs, __ATOMIC_SEQ_CST) == 1);
+   __atomic_store_n(&hook.recheck, TRUE, __ATOMIC_RELEASE);
    platform_assert_status_ok(platform_thread_join(&writer.thread));
    platform_assert(writer.rc == 0);
+   platform_assert(hook.wrapped_loads == 2); // prepare and reserve
+   platform_assert(__atomic_load_n(refs, __ATOMIC_SEQ_CST) == 0);
    slog->test_hook     = NULL;
    slog->test_hook_arg = NULL;
+#else
+   test_log_write_range(log, &gen, hid, key_size, SHARD_LOG_RING_SIZE, 1);
+#endif
 
+   // The spare prepared before the cut must suffice even under heap pressure.
+#if PLATFORM_MEMORY_FAULT_INJECTION
+   platform_memory_fault_config saved;
+   platform_memory_fault_config_get(&saved);
+   platform_memory_fault_config fault = {.mode = PLATFORM_MEMORY_FAULT_RANGE,
+                                         .range_start  = 1,
+                                         .range_count  = UINT64_MAX,
+                                         .max_failures = UINT64_MAX};
+   platform_memory_fault_config_set(&fault);
+   platform_memory_fault_enable();
+#endif
+   log_write_token token;
+   platform_assert_status_ok(log_write_reserve(&prepared, &token));
+   platform_assert(token.internal_ticket
+                   == SHARD_LOG_FIRST_GROUP_ID + SHARD_LOG_RING_SIZE);
+   log_write_finish(&token, entry, 0);
+#if PLATFORM_MEMORY_FAULT_INJECTION
+   platform_memory_fault_disable();
+   platform_assert(platform_memory_fault_get_counters().alloc_count == 0);
+   platform_memory_fault_config_set(&saved);
+#endif
+   merge_accumulator_deinit(&msg);
+   rc = log_make_durable_begin(log, &ticket);
+   platform_assert(STATUS_IS_EQ(rc, STATUS_BUSY));
+
+   // Seal requires no successor and all outstanding tickets remain usable.
+   platform_assert_status_ok(log_seal(log));
+   for (uint64 i = 1; i < SHARD_LOG_RING_SIZE; i++) {
+      platform_assert_status_ok(log_make_durable_wait(log, tickets[i]));
+   }
+   platform_free(hid, tickets);
+   platform_assert(slog->handle_refs == 1);
    test_log_finish_claim_race(cc,
                               cache_cfg,
                               io,
                               al,
                               cfg,
                               hid,
-                              gen,
+                              &gen,
                               key_size,
                               log,
                               &segment,
-                              "late-conservative-reservation",
+                              "ring-wrap",
                               0,
-                              2);
-   return 0;
+                              entry + 1);
 }
 
+#if SPLINTER_DEBUG
 typedef struct test_log_publication_hook {
-   uint64          group_id;
-   volatile bool32 successor_published;
-   volatile bool32 handoff_waited;
-   volatile bool32 release_successor;
+   uint64          successor;
+   volatile bool32 publishing;
+   volatile bool32 release;
+   volatile bool32 sealing;
 } test_log_publication_hook;
 
 static void
@@ -1017,136 +1053,26 @@ test_log_publication_hook_run(void                     *arg,
                               uint64                    group_id)
 {
    test_log_publication_hook *hook = arg;
-   if (group_id != hook->group_id) {
-      return;
-   }
-
-   if (event == SHARD_LOG_TEST_SUCCESSOR_POINTER_PUBLISHED) {
-      __atomic_store_n(&hook->successor_published, TRUE, __ATOMIC_RELEASE);
-      while (!__atomic_load_n(&hook->release_successor, __ATOMIC_ACQUIRE)) {
+   if (event == SHARD_LOG_TEST_BEFORE_PUBLISH && group_id == hook->successor) {
+      __atomic_store_n(&hook->publishing, TRUE, __ATOMIC_RELEASE);
+      while (!__atomic_load_n(&hook->release, __ATOMIC_ACQUIRE)) {
          platform_sleep_ns(USEC_TO_NSEC(50));
       }
-   } else if (event == SHARD_LOG_TEST_ACCEPTING_HANDOFF_WAIT) {
-      __atomic_store_n(&hook->handoff_waited, TRUE, __ATOMIC_RELEASE);
+   } else if (event == SHARD_LOG_TEST_RESERVATION_INCREMENTED
+              && group_id == hook->successor - 1
+              && __atomic_load_n(&hook->publishing, __ATOMIC_ACQUIRE))
+   {
+      __atomic_store_n(&hook->sealing, TRUE, __ATOMIC_RELEASE);
    }
 }
 
-static bool32
-test_log_wait_for_handoff_or_done(const test_log_publication_hook *hook,
-                                  const volatile bool32           *escape)
-{
-   uint64 start = platform_get_timestamp();
-   while (platform_timestamp_elapsed(start) < SEC_TO_NSEC(10)) {
-      if (__atomic_load_n(&hook->handoff_waited, __ATOMIC_ACQUIRE)) {
-         return TRUE;
-      }
-      if (__atomic_load_n(escape, __ATOMIC_ACQUIRE)) {
-         return FALSE;
-      }
-      platform_sleep_ns(USEC_TO_NSEC(50));
-   }
-   return FALSE;
-}
-
 /*
- * Pause one cutter after publishing its successor pointer but before its id.
- * A cutter of that now-used successor may win the following claim, but must
- * wait for the first cutter's id handoff before changing or publishing it.
+ * The winner has installed its successor's pointer, but the old ID is still
+ * accepting. A second cutter must join the first and a sealer must retry
+ * after the new ID is published. A reservation taken in this interval must
+ * still belong to the original group.
  */
-static int
-test_log_nested_cutter_publication_handoff(one_disk_cache         *cc,
-                                           clockcache_config      *cache_cfg,
-                                           io_handle              *io,
-                                           allocator              *al,
-                                           shard_log_config       *cfg,
-                                           platform_heap_id        hid,
-                                           test_message_generator *gen,
-                                           uint64                  key_size)
-{
-   log_handle *log;
-   platform_assert_status_ok(shard_log_create((cache *)cc, cfg, hid, &log));
-   log_head segment = log_get_head(log);
-   test_log_write_range(log, gen, hid, key_size, 0, 1);
-
-   shard_log       *slog = (shard_log *)log;
-   shard_log_group *initial =
-      __atomic_load_n(&slog->accepting.group, __ATOMIC_ACQUIRE);
-   platform_assert(initial != NULL);
-   uint64                    initial_id = initial->id;
-   test_log_publication_hook hook       = {
-            .group_id = initial_id + 1,
-   };
-   slog->test_hook     = test_log_publication_hook_run;
-   slog->test_hook_arg = &hook;
-
-   test_log_begin_actor first = {
-      .log      = log,
-      .begin_rc = STATUS_INVALID_STATE,
-      .wait_rc  = STATUS_INVALID_STATE,
-   };
-   platform_assert_status_ok(platform_thread_create(
-      &first.thread, FALSE, test_log_begin_actor_run, &first, hid));
-   platform_assert(test_log_wait_for_flag(&hook.successor_published),
-                   "first cutter did not publish its successor pointer");
-
-   shard_log_group *successor =
-      __atomic_load_n(&slog->accepting.group, __ATOMIC_ACQUIRE);
-   platform_assert(successor != NULL);
-   platform_assert(successor->id == hook.group_id);
-   uint64 successor_id = successor->id;
-   platform_assert(__atomic_load_n(&slog->accepting.id, __ATOMIC_ACQUIRE)
-                   == initial_id);
-   test_log_write_range(log, gen, hid, key_size, 1, 1);
-
-   test_log_begin_actor second = {
-      .log      = log,
-      .begin_rc = STATUS_INVALID_STATE,
-      .wait_rc  = STATUS_INVALID_STATE,
-   };
-   platform_assert_status_ok(platform_thread_create(
-      &second.thread, FALSE, test_log_begin_actor_run, &second, hid));
-   platform_assert(
-      test_log_wait_for_handoff_or_done(&hook, &second.began),
-      "nested cutter did not wait for the predecessor id publication");
-   platform_assert(__atomic_load_n(&slog->install.state, __ATOMIC_ACQUIRE)
-                   == successor_id + 1);
-   platform_assert(__atomic_load_n(&slog->accepting.group, __ATOMIC_ACQUIRE)
-                   == successor);
-   platform_assert(__atomic_load_n(&slog->accepting.id, __ATOMIC_ACQUIRE)
-                   == initial_id);
-
-   __atomic_store_n(&hook.release_successor, TRUE, __ATOMIC_RELEASE);
-   platform_assert_status_ok(platform_thread_join(&first.thread));
-   platform_assert_status_ok(platform_thread_join(&second.thread));
-   test_log_assert_begin_actor(&first);
-   test_log_assert_begin_actor(&second);
-   platform_assert(first.ticket == initial_id);
-   platform_assert(second.ticket == successor_id);
-   slog->test_hook     = NULL;
-   slog->test_hook_arg = NULL;
-
-   test_log_finish_claim_race(cc,
-                              cache_cfg,
-                              io,
-                              al,
-                              cfg,
-                              hid,
-                              gen,
-                              key_size,
-                              log,
-                              &segment,
-                              "nested-cutter-publication-handoff",
-                              0,
-                              2);
-   return 0;
-}
-
-/*
- * Pause a cutter after publishing its successor pointer but before its id.
- * Seal may win the terminal claim for that successor, but must wait for the
- * predecessor's id handoff before closing it and publishing NULL.
- */
-static int
+static void
 test_log_begin_claim_precedes_seal(one_disk_cache         *cc,
                                    clockcache_config      *cache_cfg,
                                    io_handle              *io,
@@ -1160,56 +1086,42 @@ test_log_begin_claim_precedes_seal(one_disk_cache         *cc,
    platform_assert_status_ok(shard_log_create((cache *)cc, cfg, hid, &log));
    log_head segment = log_get_head(log);
    test_log_write_range(log, gen, hid, key_size, 0, 1);
-
-   shard_log       *slog = (shard_log *)log;
-   shard_log_group *initial =
-      __atomic_load_n(&slog->accepting.group, __ATOMIC_ACQUIRE);
-   platform_assert(initial != NULL);
+   shard_log                *slog       = (shard_log *)log;
+   shard_log_group          *initial    = shard_log_accepting_group(slog);
    uint64                    initial_id = initial->id;
-   test_log_publication_hook hook       = {
-            .group_id = initial_id + 1,
-   };
-   slog->test_hook     = test_log_publication_hook_run;
-   slog->test_hook_arg = &hook;
+   test_log_publication_hook hook       = {.successor = initial_id + 1};
+   slog->test_hook                      = test_log_publication_hook_run;
+   slog->test_hook_arg                  = &hook;
 
-   test_log_begin_actor begin = {
-      .log      = log,
-      .begin_rc = STATUS_INVALID_STATE,
-      .wait_rc  = STATUS_INVALID_STATE,
-   };
+   test_log_begin_actor begin = {.log = log};
    platform_assert_status_ok(platform_thread_create(
       &begin.thread, FALSE, test_log_begin_actor_run, &begin, hid));
-   platform_assert(test_log_wait_for_flag(&hook.successor_published),
-                   "begin did not publish its successor pointer");
-   shard_log_group *successor =
-      __atomic_load_n(&slog->accepting.group, __ATOMIC_ACQUIRE);
-   platform_assert(successor != NULL);
-   platform_assert(successor->id == hook.group_id);
-   uint64 successor_id = successor->id;
-   platform_assert(__atomic_load_n(&slog->accepting.id, __ATOMIC_ACQUIRE)
-                   == initial_id);
+   platform_assert(test_log_wait_for_flag(&hook.publishing));
+   platform_assert(shard_log_accepting_group(slog) == initial);
+   test_log_write_range(log, gen, hid, key_size, 1, 1);
+   platform_assert(!initial->next->ever_used);
+   log_durable_ticket joined;
+   platform_assert_status_ok(log_make_durable_begin(log, &joined));
+   platform_assert(joined == initial_id);
 
-   test_log_seal_actor seal = {
-      .log = log,
-      .rc  = STATUS_INVALID_STATE,
-   };
+   test_log_seal_actor seal = {.log = log, .rc = STATUS_INVALID_STATE};
+   __atomic_store_n(&hook.sealing, FALSE, __ATOMIC_RELEASE);
    platform_assert_status_ok(platform_thread_create(
       &seal.thread, FALSE, test_log_seal_actor_run, &seal, hid));
-   platform_assert(test_log_wait_for_handoff_or_done(&hook, &seal.done),
-                   "seal did not wait for the predecessor id publication");
+   platform_assert(test_log_wait_for_flag(&hook.sealing));
    platform_assert(__atomic_load_n(&slog->install.state, __ATOMIC_ACQUIRE)
-                   == (SHARD_LOG_INSTALL_TERMINAL_BIT | successor_id));
-   platform_assert(__atomic_load_n(&slog->accepting.group, __ATOMIC_ACQUIRE)
-                   == successor);
-   platform_assert(__atomic_load_n(&slog->accepting.id, __ATOMIC_ACQUIRE)
-                   == initial_id);
-
-   __atomic_store_n(&hook.release_successor, TRUE, __ATOMIC_RELEASE);
+                   == hook.successor);
+   platform_assert(shard_log_accepting_group(slog) == initial);
+   platform_assert(!__atomic_load_n(&seal.done, __ATOMIC_ACQUIRE));
+   __atomic_store_n(&hook.release, TRUE, __ATOMIC_RELEASE);
    platform_assert_status_ok(platform_thread_join(&begin.thread));
    platform_assert_status_ok(platform_thread_join(&seal.thread));
+   platform_assert_status_ok(log_make_durable_wait(log, joined));
    test_log_assert_begin_actor(&begin);
-   platform_assert(__atomic_load_n(&seal.done, __ATOMIC_ACQUIRE));
+   platform_assert(begin.ticket == joined);
    platform_assert_status_ok(seal.rc);
+   platform_assert(slog->accepting.id
+                   == (SHARD_LOG_INSTALL_TERMINAL_BIT | hook.successor));
    slog->test_hook     = NULL;
    slog->test_hook_arg = NULL;
 
@@ -1225,8 +1137,7 @@ test_log_begin_claim_precedes_seal(one_disk_cache         *cc,
                               &segment,
                               "begin-claim-before-seal",
                               0,
-                              1);
-   return 0;
+                              2);
 }
 #endif
 
@@ -1269,9 +1180,8 @@ test_log_seal_claim_precedes_begin(one_disk_cache         *cc,
    platform_assert(writer_reserved,
                    "writer did not publish its reservation before seal");
 
-   shard_log       *slog = (shard_log *)log;
-   shard_log_group *current =
-      __atomic_load_n(&slog->accepting.group, __ATOMIC_ACQUIRE);
+   shard_log       *slog    = (shard_log *)log;
+   shard_log_group *current = shard_log_accepting_group(slog);
    platform_assert(current != NULL);
    uint64 terminal_state = SHARD_LOG_INSTALL_TERMINAL_BIT | current->id;
 
@@ -1281,8 +1191,7 @@ test_log_seal_claim_precedes_begin(one_disk_cache         *cc,
    };
    platform_assert_status_ok(platform_thread_create(
       &seal.thread, FALSE, test_log_seal_actor_run, &seal, hid));
-   bool32 seal_claimed =
-      test_log_wait_for_install_state(slog, terminal_state, TRUE);
+   bool32 seal_claimed = test_log_wait_for_install_state(slog, terminal_state);
    if (!seal_claimed) {
       __atomic_store_n(&writer.release, TRUE, __ATOMIC_RELEASE);
       platform_assert_status_ok(platform_thread_join(&writer.thread));
@@ -1421,8 +1330,7 @@ test_log_prepare_failure_does_not_poison(one_disk_cache         *cc,
 #if PLATFORM_MEMORY_FAULT_INJECTION
 /*
  * A write fails if the full page before it cannot be enrolled for writeback.
- * Its thread then keeps that page, and closing the group must finish it, even
- * if this is thread 0, whose buffer is needed for the group's final page.
+ * The group keeps the frozen image and must finish it when closed.
  */
 static int
 test_log_closes_group_after_failed_write(one_disk_cache    *cc,
@@ -1442,13 +1350,15 @@ test_log_closes_group_after_failed_write(one_disk_cache    *cc,
                                          .range_start  = 1,
                                          .range_count  = UINT64_MAX,
                                          .max_failures = UINT64_MAX};
-   platform_memory_fault_config_set(&fault);
-   platform_memory_fault_enable();
-   char    data[100] = {0};
+   char                         data[100] = {0};
    key     tuple_key = key_create(FALSE, sizeof(data), data);
    message msg       = message_create_internal(
       MESSAGE_TYPE_INSERT, NULL, slice_create(sizeof(data), data));
-   uint64 num_entries = 0;
+   // Initialize staging and its spare before faulting writeback enrollment.
+   platform_assert(log_write(log, tuple_key, msg, 0, 0) == 0);
+   platform_memory_fault_config_set(&fault);
+   platform_memory_fault_enable();
+   uint64 num_entries = 1;
    int    log_rc      = 0;
    while (log_rc == 0) {
       log_rc = log_write(log, tuple_key, msg, num_entries, 0);
@@ -1457,9 +1367,8 @@ test_log_closes_group_after_failed_write(one_disk_cache    *cc,
    platform_memory_fault_disable();
    platform_memory_fault_config_set(&saved);
    platform_assert(log_rc == STATUS_NO_MEMORY.r);
-   platform_assert(platform_get_tid() == 0);
-   platform_assert(((shard_log *)log)->groups_head->thread_data[0].state
-                   == SHARD_LOG_BUFFER_INCACHE);
+   shard_log_buffer *buffer = ((shard_log *)log)->groups_head->final.next;
+   platform_assert(buffer != NULL && buffer->state == SHARD_LOG_BUFFER_INCACHE);
 
    log_durable_ticket ticket;
    platform_assert_status_ok(log_make_durable_begin(log, &ticket));
@@ -3109,36 +3018,21 @@ log_test(int argc, char *argv[])
                                            workload_cfg.key_size);
    platform_assert(rc == 0);
 
+   test_log_ring_wrap(cc,
+                      &system_cfg.cache_cfg,
+                      io,
+                      (allocator *)&al,
+                      &system_cfg.log_cfg,
+                      hid);
 #if SPLINTER_DEBUG
-   rc = test_log_late_conservative_reservation(cc,
-                                               &system_cfg.cache_cfg,
-                                               io,
-                                               (allocator *)&al,
-                                               &system_cfg.log_cfg,
-                                               hid,
-                                               &gen,
-                                               workload_cfg.key_size);
-   platform_assert(rc == 0);
-
-   rc = test_log_nested_cutter_publication_handoff(cc,
-                                                   &system_cfg.cache_cfg,
-                                                   io,
-                                                   (allocator *)&al,
-                                                   &system_cfg.log_cfg,
-                                                   hid,
-                                                   &gen,
-                                                   workload_cfg.key_size);
-   platform_assert(rc == 0);
-
-   rc = test_log_begin_claim_precedes_seal(cc,
-                                           &system_cfg.cache_cfg,
-                                           io,
-                                           (allocator *)&al,
-                                           &system_cfg.log_cfg,
-                                           hid,
-                                           &gen,
-                                           workload_cfg.key_size);
-   platform_assert(rc == 0);
+   test_log_begin_claim_precedes_seal(cc,
+                                      &system_cfg.cache_cfg,
+                                      io,
+                                      (allocator *)&al,
+                                      &system_cfg.log_cfg,
+                                      hid,
+                                      &gen,
+                                      workload_cfg.key_size);
 #endif
 
    rc = test_log_seal_claim_precedes_begin(cc,

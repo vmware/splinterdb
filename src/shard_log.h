@@ -10,6 +10,7 @@
 #pragma once
 
 #include "log.h"
+#include "wal_pacer.h"
 #include "platform_threads.h"
 #include "platform_hash.h"
 #include "cache.h"
@@ -51,50 +52,63 @@ typedef enum shard_log_buffer_state {
 typedef enum shard_log_group_state {
    SHARD_LOG_GROUP_OPEN,
    SHARD_LOG_GROUP_CLOSING,
+   SHARD_LOG_GROUP_PACKED,
    SHARD_LOG_GROUP_TERMINATING,
    SHARD_LOG_GROUP_DURABILITY_PENDING,
 } shard_log_group_state;
 
 /*
- * Per-thread staging for log appends.
+ * Each writer leases a private staging buffer for its append. The group
+ * retains the buffer, including any writeback receipts, until retirement.
  *
- * A thread assembles a whole page image in `buf` and only then copies it into a
- * freshly allocated log page ("graduating" it). Appending is therefore a bare
- * memcpy into thread-private memory, rather than a cache_get / try_claim /
- * lock / unlock / unclaim / unget round trip per record against a shared page.
- *
- * It also means a log page is written exactly once, when it is complete: there
- * is no partially-filled page on disk to be rewritten later.
+ * A writer appends directly to `buf`. Graduation copies the complete image
+ * into a freshly allocated log page, so each page is written only once.
  */
-typedef struct shard_log_thread_data {
+typedef struct shard_log_buffer {
    char                  *buf;    // page-sized image under construction
    uint64                 offset; // append cursor within buf
    shard_log_buffer_state state;
    /* Held from cache_alloc() until writeback-set enrollment succeeds. */
-   page_handle incache_page;
-   /* Privately owned while this thread has a reservation for the group. */
-   writeback_set wbset;
-} PLATFORM_CACHELINE_ALIGNED shard_log_thread_data;
+   page_handle              incache_page;
+   writeback_set            wbset;
+   struct shard_log_buffer *next;
+} PLATFORM_CACHELINE_ALIGNED shard_log_buffer;
 
 /*
- * A reservation or durability cut writes only its calling thread's slot.
- * Cache-line separation keeps unrelated operations from bouncing the same
- * line merely to publish their group-selection hazards.
+ * A preparation owns one writer until abort or finish. Its cached buffer is
+ * valid only while the corresponding ticket is pinned. The spare is private
+ * until a cut between prepare and reserve makes a new buffer necessary.
  */
-typedef struct shard_log_reservation_slot {
-   /* Conservative lower bound, refined to the selected id; zero when idle. */
-   uint64 ticket;
-} PLATFORM_CACHELINE_ALIGNED shard_log_reservation_slot;
-
-_Static_assert(sizeof(shard_log_reservation_slot) == PLATFORM_CACHELINE_SIZE,
-               "reservation slot must occupy exactly one cache line");
+typedef struct shard_log_writer {
+   struct shard_log_writer *next;
+   bool32                   busy;
+   threadid                 reserved_by;
+   uint64                   ticket;
+   shard_log_buffer        *buffer;
+   shard_log_buffer        *spare;
+} PLATFORM_CACHELINE_ALIGNED shard_log_writer;
 
 typedef struct shard_log_group shard_log_group;
 
-/* Read together by every operation, separate from the contended cut claim. */
+// Only the number of undurable groups is bounded. All writers that hash
+// to a stripe may pin the same group concurrently.
+#ifndef SHARD_LOG_RING_SIZE
+#   define SHARD_LOG_RING_SIZE 1024
+#endif
+#ifndef SHARD_LOG_REF_STRIPES
+#   define SHARD_LOG_REF_STRIPES 32
+#endif
+_Static_assert(SHARD_LOG_RING_SIZE >= 2, "need an open group and a successor");
+_Static_assert(SHARD_LOG_REF_STRIPES > 0, "need a reference stripe");
+
+typedef struct shard_log_ring {
+   uint32           refs[SHARD_LOG_REF_STRIPES][SHARD_LOG_RING_SIZE];
+   shard_log_group *groups[SHARD_LOG_RING_SIZE];
+} PLATFORM_CACHELINE_ALIGNED shard_log_ring;
+
+/* Separate the accepting ID from the contended cut claim. */
 typedef struct shard_log_accepting_frontier {
-   shard_log_group *group;
-   uint64           id;
+   uint64 id;
 } PLATFORM_CACHELINE_ALIGNED shard_log_accepting_frontier;
 
 _Static_assert(sizeof(shard_log_accepting_frontier) == PLATFORM_CACHELINE_SIZE,
@@ -115,10 +129,9 @@ _Static_assert(sizeof(shard_log_install_claim) == PLATFORM_CACHELINE_SIZE,
 #if SPLINTER_DEBUG
 typedef enum shard_log_test_hook_event {
    SHARD_LOG_TEST_RESERVATION_ID_LOADED,
-   SHARD_LOG_TEST_RESERVATION_LOWER_PUBLISHED,
+   SHARD_LOG_TEST_RESERVATION_INCREMENTED,
    SHARD_LOG_TEST_GROUP_DRAINED,
-   SHARD_LOG_TEST_SUCCESSOR_POINTER_PUBLISHED,
-   SHARD_LOG_TEST_ACCEPTING_HANDOFF_WAIT,
+   SHARD_LOG_TEST_BEFORE_PUBLISH,
 } shard_log_test_hook_event;
 
 typedef void (*shard_log_test_hook_fn)(void                     *arg,
@@ -142,8 +155,9 @@ struct shard_log_group {
    /* Atomic, set once by the first reservation in this incarnation. */
    bool32 ever_used;
    bool32 emergency; // Is this group from the pool of emergency groups?
-   shard_log_thread_data *thread_data;
-   char                  *thread_buffers;
+   // The final page is always available, including when sealing an empty log.
+   // Writers prepend their ordinary buffers to final.next while pinned.
+   shard_log_buffer final;
 
    shard_log_group *next;
    shard_log_group *pool_next;
@@ -169,20 +183,15 @@ typedef struct shard_log {
 
    shard_log_group *groups_head;
    /*
-    * Current group and its id. The pointer is published before its id, and the
-    * id is the release marker that completes that publication. The id is also
-    * the group's durability ticket. id - 1 is the highest published closed
-    * group while group is non-NULL; group == NULL publishes the terminal cut.
-    * install.state is the accepting group's id at rest and its successor's id
-    * while that successor is being installed. Threads claim installation by
-    * CASing install to the next group's id.  A thread may claim the next
-    * installation after seeing the new pointer but must wait for accepting.id
-    * to catch up before publishing. Once the terminal cut wins the same claim,
-    * its high bit remains set and its low bits name the final group.
+    * The full accepting ID publishes the initialized ring entry. The high
+    * bit closes the stream without consuming another slot. A cutter first
+    * claims install.state by CAS. Until it publishes accepting.id, other
+    * cutters may share its ticket and writers may still join the old group.
     */
    shard_log_accepting_frontier accepting;
    shard_log_install_claim      install;
-   shard_log_reservation_slot   reservation_slots[MAX_THREADS];
+   shard_log_ring               ring;
+   wal_pacer                    pacer;
 #if SPLINTER_DEBUG
    /* Optional deterministic scheduling hook for state-machine tests. */
    shard_log_test_hook_fn test_hook;
@@ -190,12 +199,14 @@ typedef struct shard_log {
 #endif
 
    shard_log_group *emergency_pool;
+   // Append-only lists. A busy stripe can always add a writer.
+   shard_log_writer *writers[SHARD_LOG_REF_STRIPES];
    /* Protects both pools and reusable_pool_count. */
    platform_mutex   group_pool_lock;
    shard_log_group *reusable_pool;
    uint64           reusable_pool_count;
 
-   /* Mmonotonically published group frontiers. */
+   /* Monotonically published group frontiers. */
    uint64 graduated_ticket;
    uint64 durable_ticket;
 
@@ -229,6 +240,19 @@ typedef struct shard_log {
     */
    uint64 initial_extents;
 } shard_log;
+
+/* For the cut owner or tests taking an advisory snapshot. The
+ * caller must separately exclude retirement before dereferencing the result. */
+static inline shard_log_group *
+shard_log_accepting_group(shard_log *log)
+{
+   uint64 id = __atomic_load_n(&log->accepting.id, __ATOMIC_SEQ_CST);
+   if (id & SHARD_LOG_INSTALL_TERMINAL_BIT) {
+      return NULL;
+   }
+   return __atomic_load_n(&log->ring.groups[id % SHARD_LOG_RING_SIZE],
+                          __ATOMIC_ACQUIRE);
+}
 
 typedef struct log_entry log_entry;
 
@@ -286,11 +310,10 @@ typedef struct ONDISK shard_log_hdr {
     * Zero on every earlier page. The final page normally carries packed data;
     * an empty group uses an empty final page.
     *
-    * The count cannot be stamped on earlier pages because the final group size
-    * is not known yet. Close therefore reserves one mutable thread buffer for
-    * the final page and graduates it only after every ordinary page has a
-    * permanent address. A failed close retries frozen images without modifying
-    * or duplicating them.
+    * The group size is known only once every ordinary page has a permanent
+    * address. Each group reserves a dedicated final buffer to graduate last.
+    * A failed close retries frozen images without modifying or duplicating
+    * them.
     */
    uint32 pages_in_group;
    uint16 num_entries;

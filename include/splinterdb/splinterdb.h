@@ -683,7 +683,9 @@ splinterdb_optimize_full(splinterdb                        *kvs,
 // until completion.
 //
 // Nonblocking launch allocates memory and takes internal locks but performs no
-// device I/O. Completion runs in the normal task queue. With no normal workers,
+// device I/O. A full WAL group ring can return EAGAIN before accepting
+// a new cut. A caller can wait for an earlier barrier and retry.
+// Completion runs in the normal task queue. With no normal workers,
 // use notification_wait() or another operation that performs task work;
 // polling alone does not progress the barrier. Close drains accepted barriers.
 //

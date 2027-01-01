@@ -23,7 +23,7 @@ typedef struct log_config   log_config;
  *
  * prepare() performs every fallible or potentially slow operation: validating
  * and normalizing the record, constructing any log-owned blob, enrolling its
- * writebacks, and making room in per-thread staging.  prepared_message()
+ * writebacks, and making room in private staging.  prepared_message()
  * returns the normalized message so another data structure can share the
  * immutable blob extents rather than blobifying the input again.  A caller
  * which does not proceed to reserve() must abort() the prepared write.
@@ -32,7 +32,7 @@ typedef struct log_config   log_config;
  *
  * reserve() runs at the update's logical linearization point.  It assigns the
  * prepared write to a durability group and records an unused offset in that
- * group's thread-private staging buffer.  It performs no allocation or I/O.
+ * group's leased staging buffer.  It performs no allocation or I/O.
  * Once reserve() succeeds it cannot be cancelled: the caller must perform its
  * guaranteed update and call finish().
  *
@@ -103,6 +103,13 @@ typedef void (*log_write_finish_fn)(log_write_token *token,
  */
 typedef uint64 log_durable_ticket;
 
+// A nonzero ticket pins the closed prefix until log_make_durable_wait().
+// Otherwise a positive delay suggests a pause before the next insert.
+typedef struct log_admission {
+   log_durable_ticket ticket;
+   uint64             delay_ns;
+} log_admission;
+
 typedef platform_status (
    *log_make_durable_begin_fn)(log_handle *log, log_durable_ticket *ticket_out);
 typedef platform_status (*log_make_durable_wait_fn)(log_handle        *log,
@@ -159,11 +166,12 @@ typedef bool32 (*log_is_empty_fn)(log_handle *log);
 typedef uint64 (*log_size_fn)(log_handle *log);
 
 typedef struct log_ops {
-   CALL_MIGHT_WAIT log_write_prepare_fn      write_prepare;
-   log_write_prepared_message_fn             write_prepared_message;
-   log_write_abort_fn                        write_abort;
-   log_write_reserve_fn                      write_reserve;
-   log_write_finish_fn                       write_finish;
+   CALL_MIGHT_WAIT log_write_prepare_fn write_prepare;
+   log_write_prepared_message_fn        write_prepared_message;
+   log_write_abort_fn                   write_abort;
+   log_write_reserve_fn                 write_reserve;
+   log_write_finish_fn                  write_finish;
+   log_admission (*admission)(log_handle *log);
    CALL_MIGHT_WAIT log_make_durable_begin_fn make_durable_begin;
    CALL_MIGHT_WAIT log_make_durable_wait_fn  make_durable_wait;
    CALL_MIGHT_WAIT log_seal_fn               seal;
@@ -266,6 +274,9 @@ log_write(log_handle *log,
 }
 
 /*
+ * A full ring returns STATUS_BUSY without a ticket if a cut needs another
+ * group. Blocking callers can drain the closed prefix and retry.
+ *
  * Take a quick cut of everything reserved for write so far and return a ticket
  * for it. Writers may run concurrently with this operation.  A successful begin
  * must be paired with exactly one log_make_durable_wait(), even when the
@@ -296,12 +307,23 @@ log_make_durable_wait(log_handle *log, log_durable_ticket ticket)
 MIGHT_WAIT static inline platform_status
 log_make_durable(log_handle *log)
 {
-   log_durable_ticket ticket;
-   platform_status    rc = log_make_durable_begin(log, &ticket);
-   if (!SUCCESS(rc)) {
-      return rc;
+   for (;;) {
+      log_durable_ticket ticket;
+      platform_status    rc = log_make_durable_begin(log, &ticket);
+      if (SUCCESS(rc)) {
+         return log_make_durable_wait(log, ticket);
+      }
+      if (STATUS_IS_NE(rc, STATUS_BUSY)) {
+         return rc;
+      }
+      log_admission gate = log->ops->admission(log);
+      if (gate.ticket != 0) {
+         rc = log_make_durable_wait(log, gate.ticket);
+         if (!SUCCESS(rc)) {
+            return rc;
+         }
+      }
    }
-   return log_make_durable_wait(log, ticket);
 }
 
 /*
