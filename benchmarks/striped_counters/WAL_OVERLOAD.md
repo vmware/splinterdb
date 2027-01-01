@@ -13,6 +13,9 @@ waits, the unpaced writer filled the ring even without added sync delay.
 In that case the median of the slowest insert in each run rose from
 0.89 ms to 60.25 ms.
 
+We subsequently [paced barrier submission](WAL_SUBMISSION.md) and repeated
+the experiment with fresh controls on snafu.
+
 ## Throughput and insert latency
 
 Each row compares paced → unpaced medians across ten pairs. Throughput

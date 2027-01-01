@@ -153,7 +153,9 @@ lock and backs off once for 1 ms if there are normal workers. It then
 rechecks the live log and checkpoint state and tries the asynchronous
 limit. With no workers it skips the delay. At the limit it returns EAGAIN
 without accepting work. An automatic cut defers at the first threshold
-and leaves its size hint set so the next insert can retry.
+and leaves its size hint set so the next insert can retry. If no waiter
+remains after an I/O failure, [automatic submission](log-group-limit.md)
+can retry the closed prefix without consuming a slot.
 
 When the ring is full, inserts and blocking barriers pin the closed prefix
 and drive it to durability outside the insert lock, even with zero workers.
@@ -164,6 +166,9 @@ run queued durability work independently of ring occupancy.
 In a [stress test with continuous barrier submissions](../benchmarks/striped_counters/WAL_OVERLOAD.md),
 removing insert pacing improved throughput but concentrated most of the
 writer's wait time in the few inserts that encountered a full ring.
+In a [paired test of submission pacing](../benchmarks/striped_counters/WAL_SUBMISSION.md),
+the ring never filled. Submission latency rose and throughput fell when
+we artificially slowed each sync.
 
 The ring bounds the number of groups per stream. Their byte sizes can
 vary, and staging buffers, queued notifications and retired streams still
