@@ -29,11 +29,11 @@ stored_key(writable_buffer *buffer)
 }
 
 static platform_status
-check_length(blob_key_config         *cfg,
-             const blob_build_config *build_cfg,
-             mini_allocator          *mini,
-             platform_heap_id         hid,
-             uint64                   length)
+check_length(blob_key_config        *cfg,
+             const mini_blob_config *build_cfg,
+             mini_allocator         *mini,
+             platform_heap_id        hid,
+             uint64                  length)
 {
    auto_writable_buffer logical;
    auto_writable_buffer first;
@@ -118,10 +118,10 @@ check_length(blob_key_config         *cfg,
 }
 
 static platform_status
-check_malformed(blob_key_config         *cfg,
-                const blob_build_config *build_cfg,
-                mini_allocator          *mini,
-                platform_heap_id         hid)
+check_malformed(blob_key_config        *cfg,
+                const mini_blob_config *build_cfg,
+                mini_allocator         *mini,
+                platform_heap_id        hid)
 {
    uint8 logical[65];
    for (uint64 i = 0; i < sizeof(logical); i++) {
@@ -197,10 +197,10 @@ check_malformed(blob_key_config         *cfg,
 }
 
 platform_status
-blob_key_checks(blob_key_config         *cfg,
-                const blob_build_config *build_cfg,
-                mini_allocator          *mini,
-                platform_heap_id         hid)
+blob_key_checks(blob_key_config        *cfg,
+                const mini_blob_config *build_cfg,
+                mini_allocator         *mini,
+                platform_heap_id        hid)
 {
    blob_key_config invalid;
    CHECK(!SUCCESS(blob_key_config_init(

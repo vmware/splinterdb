@@ -356,15 +356,17 @@ EXAMPLES_OBJ= $(EXAMPLES_SRC:%.c=$(OBJDIR)/%.o)
 EXAMPLES_BIN_SRC=$(filter %_example.c, $(EXAMPLES_SRC))
 EXAMPLES_BINS=$(EXAMPLES_BIN_SRC:$(EXAMPLES_DIR)/%_example.c=$(BINDIR)/$(EXAMPLES_DIR)/%_example)
 
+BLOB_KEY_BENCH_OBJ := $(addprefix $(OBJDIR)/benchmarks/blob_keys/, blob_key_bench.o blob_key.o blob_key_checks.o)
+
 ####################################################################
 # The main targets
 #
-all: libs tools all-tests all-examples $(EXTRA_TARGETS)
+all: libs tools all-tests all-examples benchmarks $(EXTRA_TARGETS)
 libs: $(LIBDIR)/libsplinterdb.so $(LIBDIR)/libsplinterdb.a
 .PHONY: tools
 tools: $(BINDIR)/splinter_inspect
 .PHONY: benchmarks
-benchmarks: $(BINDIR)/insert_benchmark
+benchmarks: $(BINDIR)/insert_benchmark $(BINDIR)/blob_key_bench
 all-tests: $(BINDIR)/driver_test $(BINDIR)/unit_test $(UNIT_TESTBINS)
 all-examples: $(EXAMPLES_BINS)
 
@@ -453,9 +455,10 @@ $(LIBDIR)/libsplinterdb.a : $(OBJ) | $$(@D)/. $(CONFIG_FILE)
 
 # Automatically generated .o dependencies on .c and .h files
 -include $(SRC:%.c=$(OBJDIR)/%.d) $(TESTSRC:%.c=$(OBJDIR)/%.d) $(TOOLS_SRC:%.c=$(OBJDIR)/%.d)
--include $(OBJDIR)/benchmarks/insert_benchmark.d
+-include $(OBJDIR)/benchmarks/insert_benchmark.d $(BLOB_KEY_BENCH_OBJ:%.o=%.d)
 
 $(BINDIR)/insert_benchmark: $(OBJDIR)/benchmarks/insert_benchmark.o $(LIBDIR)/libsplinterdb.a
+$(BINDIR)/blob_key_bench: $(BLOB_KEY_BENCH_OBJ) $(LIBDIR)/libsplinterdb.a
 
 # Link inspection tools statically against SplinterDB so they run directly
 # from the build directory without a shared-library search path.
@@ -776,10 +779,10 @@ tags:
 
 .PHONY: install
 
-run-tests: all-tests
+run-tests: all-tests benchmarks
 	BINDIR=$(BINDIR) ./test.sh
 
-test-results: all-tests
+test-results: all-tests benchmarks
 	BINDIR=$(BINDIR) ./test.sh 2>&1 | tee ./test-results
 
 run-examples: all-examples

@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "blob_build.h"
+#include "mini_blob.h"
 #include "data_internal.h"
 
 /*
@@ -46,18 +46,18 @@ blob_key_reset_counters(blob_key_config *cfg);
 
 /* Output buffers must not alias input storage. Blob batches belong to mini. */
 platform_status
-blob_key_encode(blob_key_config         *cfg,
-                const blob_build_config *build_cfg,
-                mini_allocator          *mini,
-                slice                    logical,
-                writable_buffer         *encoded);
+blob_key_encode(blob_key_config        *cfg,
+                const mini_blob_config *build_cfg,
+                mini_allocator         *mini,
+                slice                   logical,
+                writable_buffer        *encoded);
 
 platform_status
-blob_key_clone(blob_key_config         *cfg,
-               const blob_build_config *build_cfg,
-               mini_allocator          *mini,
-               slice                    encoded,
-               writable_buffer         *cloned);
+blob_key_clone(blob_key_config        *cfg,
+               const mini_blob_config *build_cfg,
+               mini_allocator         *mini,
+               slice                   encoded,
+               writable_buffer        *cloned);
 
 platform_status
 blob_key_decode(blob_key_config *cfg,

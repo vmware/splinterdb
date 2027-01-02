@@ -16,6 +16,14 @@ function run()
     rm -f db
 }
 
+# The benchmark verifies all its results, but does not take the options that
+# run() adds.
+function run_blob_key_bench()
+{
+    run_with_timing "blob_key_bench $*" ${BINDIR}/blob_key_bench --db db "$@"
+    rm -f db
+}
+
 # Run a workload that is expected to complete at least one checkpoint, and fail
 # if it completes none.
 #
@@ -276,6 +284,12 @@ function misc_tests() {
     # 12 sec each
     run unit/splinter_test             --num-inserts 2000000
     run unit/splinter_test --use-shmem --num-inserts 2000000
+
+    # Small runs, to check that the benchmark still works
+    run_blob_key_bench --checks --cache-mib 64
+    run_blob_key_bench --records 256 --queries 512 --common-prefix 4088 --cache-mib 32
+    run_blob_key_bench --records 256 --queries 512 --variable --cache-mib 32
+    run_blob_key_bench --records 256 --queries 512 --mode inline --key-bytes 128 --cache-mib 32
 }
 
 # The coop_sim_* groups need a build with BUILD_COOP_SIM=1, in which one thread

@@ -81,14 +81,14 @@ or latency guarantees.
 From the worktree root:
 
 ```sh
-make -j4 -f Makefile -f benchmarks/blob_keys/Makefile BUILD_MODE=debug blob-key-bench
+make -j4 BUILD_MODE=debug benchmarks
 mkdir -p .cache/blob-keys
 build/debug/bin/blob_key_bench --db .cache/blob-keys/check.db \
   --mode blob --records 256 --queries 512 --key-bytes 4096 \
   --prefix 32 --common-prefix 4088 --cache-mib 32
 build/debug/bin/blob_key_bench --db .cache/blob-keys/codec-check.db \
   --mode blob --cache-mib 64 --checks
-make -j4 -f Makefile -f benchmarks/blob_keys/Makefile BUILD_MODE=release blob-key-bench
+make -j4 BUILD_MODE=release benchmarks
 ```
 
 Every ordinary run verifies inserts, replacements, hit/miss lookups, complete ordered

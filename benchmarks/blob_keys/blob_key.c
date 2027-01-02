@@ -338,21 +338,21 @@ blob_key_assemble(uint64           length,
 }
 
 platform_status
-blob_key_encode(blob_key_config         *cfg,
-                const blob_build_config *build_cfg,
-                mini_allocator          *mini,
-                slice                    logical,
-                writable_buffer         *encoded)
+blob_key_encode(blob_key_config        *cfg,
+                const mini_blob_config *build_cfg,
+                mini_allocator         *mini,
+                slice                   logical,
+                writable_buffer        *encoded)
 {
    if (!cfg->blob_keys) {
       return writable_buffer_copy_slice(encoded, logical);
    }
-   blob_build_config compact        = *build_cfg;
+   mini_blob_config compact         = *build_cfg;
    compact.blob_max_descriptor_size = BLOB_KEY_DESCRIPTOR_BYTES;
    auto_writable_buffer descriptor;
    writable_buffer_init(&descriptor, encoded->heap_id);
    platform_status rc =
-      blob_build(&compact, cfg->cc, mini, logical, &descriptor);
+      mini_blob_build(&compact, cfg->cc, mini, logical, &descriptor);
    if (!SUCCESS(rc)) {
       return rc;
    }
@@ -365,11 +365,11 @@ blob_key_encode(blob_key_config         *cfg,
 }
 
 platform_status
-blob_key_clone(blob_key_config         *cfg,
-               const blob_build_config *build_cfg,
-               mini_allocator          *mini,
-               slice                    encoded,
-               writable_buffer         *cloned)
+blob_key_clone(blob_key_config        *cfg,
+               const mini_blob_config *build_cfg,
+               mini_allocator         *mini,
+               slice                   encoded,
+               writable_buffer        *cloned)
 {
    if (!cfg->blob_keys) {
       return writable_buffer_copy_slice(cloned, encoded);
@@ -380,11 +380,11 @@ blob_key_clone(blob_key_config         *cfg,
    if (!SUCCESS(rc)) {
       return rc;
    }
-   blob_build_config compact        = *build_cfg;
+   mini_blob_config compact         = *build_cfg;
    compact.blob_max_descriptor_size = BLOB_KEY_DESCRIPTOR_BYTES;
    auto_writable_buffer descriptor;
    writable_buffer_init(&descriptor, cloned->heap_id);
-   rc = blob_clone(&compact, cfg->cc, mini, view.descriptor, &descriptor);
+   rc = mini_blob_clone(&compact, cfg->cc, mini, view.descriptor, &descriptor);
    if (!SUCCESS(rc)) {
       return rc;
    }
