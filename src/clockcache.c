@@ -1976,6 +1976,13 @@ clockcache_try_acquire_batch(clockcache *cc, bool32 is_urgent)
  *      page, pass its disk. Then this returns CC_UNMAPPED_ENTRY after three
  *      unsuccessful passes. Otherwise pass NULL.
  *
+ *      To load a page for a reader, pass its key. Then this returns
+ *      CC_UNMAPPED_ENTRY if an unsuccessful pass ends and another thread has
+ *      brought the page into the cache. The caller must use that one: readers
+ *      may hold all entries, including this one, until the caller releases
+ *      pages which it holds itself, so waiting for a free entry could take
+ *      forever. Otherwise pass CC_UNMAPPED_KEY.
+ *
  *      A pass is batch_capacity attempts by this thread. When many threads
  *      search at once, the shared hand laps the cache several times per
  *      pass, so a thread cleans urgently, or gives up a prefetch, only after
@@ -1987,6 +1994,7 @@ clockcache_get_free_page(clockcache      *cc,
                          uint32           status,
                          page_type        type,
                          bool32           refcount,
+                         uint64           load_key,
                          clockcache_disk *prefetch_disk)
 {
    uint32            entry_no;
@@ -2020,6 +2028,11 @@ clockcache_get_free_page(clockcache      *cc,
                io_wait(&disk_waiter);
             }
             num_passes++;
+            if (load_key != CC_UNMAPPED_KEY
+                && clockcache_lookup(cc, load_key) != CC_UNMAPPED_ENTRY)
+            {
+               return CC_UNMAPPED_ENTRY;
+            }
             if (prefetch_disk != NULL && num_passes == 3) {
                return CC_UNMAPPED_ENTRY;
             }
@@ -2225,7 +2238,8 @@ clockcache_alloc(clockcache_disk *disk,
    uint32            entry_no = clockcache_get_free_page(cc,
                                               CC_ALLOC_STATUS,
                                               type,
-                                              TRUE,  // refcount
+                                              TRUE, // refcount
+                                              CC_UNMAPPED_KEY, // not a load
                                               NULL); // not a prefetch
    clockcache_entry *entry    = &cc->entry[entry_no];
    entry->read_status         = STATUS_OK;
@@ -2558,8 +2572,12 @@ clockcache_acquire_entry_for_load(clockcache *cc, // IN
       clockcache_get_free_page(cc,
                                CC_READ_LOADING_STATUS | CC_WRITELOCKED,
                                type,
-                               TRUE,  // refcount
+                               TRUE, // refcount
+                               key,
                                NULL); // not a prefetch
+   if (entry_number == CC_UNMAPPED_ENTRY) {
+      return CC_UNMAPPED_ENTRY; // Someone else has loaded the page.
+   }
    clockcache_entry *entry = clockcache_get_entry(cc, entry_number);
    entry->read_status      = STATUS_OK;
    /* If someone else is loading the page, let them do it. */
@@ -3846,14 +3864,14 @@ clockcache_prefetch_pages(clockcache_disk *disk,
              * from acquiring a reference until this prefetch wins publication;
              * a losing admission must be able to release the slot outright. */
             const entry_status status = CC_READ_LOADING_STATUS | CC_WRITELOCKED;
-            uint32             free_entry_no =
-               clockcache_get_free_page(cc, status, type, FALSE, disk);
+            uint32             free_entry_no = clockcache_get_free_page(
+               cc, status, type, FALSE, CC_UNMAPPED_KEY, disk);
             if (free_entry_no == CC_UNMAPPED_ENTRY && state != NULL) {
                // Pages in this run cannot leave CC_LOADING until we submit
                // the read. Give it a chance to complete and retry this page.
                clockcache_prefetch_issue(disk, &state, &state_num_pages, type);
-               free_entry_no =
-                  clockcache_get_free_page(cc, status, type, FALSE, disk);
+               free_entry_no = clockcache_get_free_page(
+                  cc, status, type, FALSE, CC_UNMAPPED_KEY, disk);
             }
             if (free_entry_no == CC_UNMAPPED_ENTRY) {
                return; // Leave the remaining pages for demand reads.

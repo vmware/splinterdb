@@ -1181,6 +1181,117 @@ CTEST2(cache_disks, test_prefetch_from_slow_disk)
    clockcache_deinit(&data->cc);
 }
 
+/*
+ * Plays the other threads in the tests below, while the test's own thread polls
+ * for I/O because it cannot find a free page.
+ */
+static struct {
+   const io_ops *original;
+   io_ops        ops;
+   test_disk    *disk;
+   uint64        page_no;   // the page which the thread wants to load
+   page_handle  *held;      // somebody else's pages, in all entries
+   page_handle   loaded;    // the page, once somebody else has loaded it
+   uint64        num_polls; // since then
+   bool32        is_stuck;  // The thread does not notice the page.
+} full_cache;
+
+MIGHT_WAIT static void
+full_cache_process_completions(io_handle *io)
+{
+   enum { MAX_POLLS = 100 };
+   full_cache.original->process_completions(io);
+   cache *cc = disk_cache(full_cache.disk);
+   if (++full_cache.num_polls == 1) {
+      // Loading the page can get us here again.
+      cache_unget(cc, &full_cache.held[0]);
+      get_page(full_cache.disk, full_cache.page_no, &full_cache.loaded);
+      full_cache.num_polls = 1;
+   } else if (full_cache.num_polls == MAX_POLLS
+              && !page_handle_is_null(&full_cache.loaded))
+   {
+      // Let the thread go on, so that the test fails instead of hanging.
+      full_cache.is_stuck = TRUE;
+      cache_unget(cc, &full_cache.held[1]);
+   }
+}
+
+/*
+ * A thread misses a page and looks for a free entry. In the meantime, another
+ * thread loads that page, and there are no free entries any more. If they wait
+ * for this thread to release other pages, there will never be one. So it has to
+ * notice that the page is there.
+ */
+static void
+load_page_into_full_cache(struct CTEST_IMPL_DATA_SNAME(cache_disks) * data,
+                          bool32 is_async)
+{
+   enum { NUM_ENTRIES = 64 };
+   init_cache(data, NUM_ENTRIES);
+   test_disk *disk = create_disk(1, NUM_ENTRIES / PAGES_PER_EXTENT + 1);
+   cache     *cc   = disk_cache(disk);
+   mount_disk(disk, &data->cc);
+   write_all_pages(disk);
+   cache_flush(cc);
+   ASSERT_TRUE(SUCCESS(cache_evict(cc, FALSE)));
+
+   page_handle held[NUM_ENTRIES];
+   for (uint64 i = 0; i < NUM_ENTRIES; i++) {
+      get_page(disk, i, &held[i]);
+   }
+
+   ZERO_CONTENTS(&full_cache);
+   full_cache.original                = disk->io->ops;
+   full_cache.ops                     = *disk->io->ops;
+   full_cache.ops.process_completions = full_cache_process_completions;
+   full_cache.disk                    = disk;
+   full_cache.page_no                 = NUM_ENTRIES;
+   full_cache.held                    = held;
+   disk->io->ops                      = &full_cache.ops;
+
+   page_handle page;
+   if (is_async) {
+      page_get_async_state_buffer state;
+      cache_get_async_state_init(&state,
+                                 cc,
+                                 page_addr(disk, full_cache.page_no),
+                                 PAGE_TYPE_MISC,
+                                 unused_callback,
+                                 NULL);
+      ASSERT_EQUAL(ASYNC_STATUS_DONE, cache_get_async(&state));
+      ASSERT_TRUE(SUCCESS(cache_get_async_state_result(&state, &page)));
+   } else {
+      get_page(disk, full_cache.page_no, &page);
+   }
+   disk->io->ops = full_cache.original;
+
+   ASSERT_FALSE(page_handle_is_null(&full_cache.loaded));
+   ASSERT_FALSE(full_cache.is_stuck,
+                "waited for a free entry although the page was in the cache");
+   ASSERT_TRUE(page.page == full_cache.loaded.page);
+   check_page(disk, full_cache.page_no, page_handle_data(&page));
+
+   cache_unget(cc, &page);
+   cache_unget(cc, &full_cache.loaded);
+   for (uint64 i = 1; i < NUM_ENTRIES; i++) {
+      cache_unget(cc, &held[i]);
+   }
+   cache_assert_free(cc);
+   clockcache_unmount(&disk->handle);
+   destroy_disk(disk);
+   clockcache_deinit(&data->cc);
+}
+
+CTEST2(cache_disks, test_get_while_others_load_page_into_full_cache)
+{
+   load_page_into_full_cache(data, FALSE);
+}
+
+CTEST2(cache_disks, test_async_get_while_others_load_page_into_full_cache)
+{
+   load_page_into_full_cache(data, TRUE);
+}
+
 CTEST2(cache_disks, test_bad_addresses)
 {
    enum { NUM_DISKS = 3 };
