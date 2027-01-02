@@ -137,7 +137,7 @@ generate(bench *b)
 static void
 setup(bench *b)
 {
-   platform_register_thread();
+   REQUIRE(platform_register_thread() == 0);
    CHECK(platform_heap_create(platform_get_module_id(), GIB, FALSE, &b->hid));
    io_config_init(&b->io_cfg,
                   4096,
