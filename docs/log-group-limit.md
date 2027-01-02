@@ -24,7 +24,14 @@ mostly empty successors. An explicit barrier can still race the hint and cause
 a redundant cut. A successor that fills while submission holds the guard is
 reconsidered on a later insert. This is deliberately a best-effort threshold,
 not a hard bound on outstanding bytes, crash loss, or elapsed durability time.
-Raw internal `log_write()` only appends; the database core owns this policy.
+The database core owns this policy. Raw internal `log_write()` only appends.
+
+At the [WAL pacing threshold](thread-state.md#backpressure), automatic
+submission leaves the current group open and keeps its size hint set.
+It skips the delay used by explicit asynchronous callers. If all waiters
+have gone away after an error, the next size-triggered submission can
+queue a retry of the closed prefix without consuming a new slot. After
+that prefix advances, a later insert can cut the oversized open group.
 
 Submission and fire-and-forget completion failures emit warnings. A visible
 update remains a successful insert. A later size-triggered or explicit barrier

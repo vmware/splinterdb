@@ -1260,22 +1260,39 @@ core_memtable_iterator_deinit(btree_iterator *itor)
 MIGHT_HELP ENTERS_LOCK_SECTION static platform_status
 core_begin_memtable_insert(core_handle *spl, uint64 *generation, memtable **mt)
 {
-   platform_status rc =
-      memtable_maybe_rotate_and_begin_insert(&spl->mt_ctxt, generation);
-   timestamp trace_start =
-      STATUS_IS_EQ(rc, STATUS_BUSY) ? platform_trace_begin() : 0;
-   uint64      retries = 0;
-   help_waiter waiter  = HELP_WAITER_WITH_BACKOFF(spl->ts, 0, 0);
-   while (STATUS_IS_EQ(rc, STATUS_BUSY)) {
-      // Memtable isn't ready, do a task if available; may be required to
-      // incorporate memtable that we're waiting on
-      help_wait(&waiter);
-      rc = memtable_maybe_rotate_and_begin_insert(&spl->mt_ctxt, generation);
-      retries++;
-   }
-   platform_trace_end("memtable_wait", trace_start, retries, 0);
-   if (!SUCCESS(rc)) {
-      return rc;
+   for (;;) {
+      platform_status rc =
+         memtable_maybe_rotate_and_begin_insert(&spl->mt_ctxt, generation);
+      timestamp trace_start =
+         STATUS_IS_EQ(rc, STATUS_BUSY) ? platform_trace_begin() : 0;
+      uint64      retries = 0;
+      help_waiter waiter  = HELP_WAITER_WITH_BACKOFF(spl->ts, 0, 0);
+      while (STATUS_IS_EQ(rc, STATUS_BUSY)) {
+         // Incorporating a memtable may need this caller.
+         help_wait(&waiter);
+         rc = memtable_maybe_rotate_and_begin_insert(&spl->mt_ctxt, generation);
+         retries++;
+      }
+      platform_trace_end("memtable_wait", trace_start, retries, 0);
+      if (!SUCCESS(rc)) {
+         return rc;
+      }
+
+      // Only sample the live stream under the insert lock. Recovery replays
+      // without a live stream. Drop the lock before driving durability.
+      log_handle *log = spl->log;
+      if (!spl->cfg.use_log || log == NULL) {
+         break;
+      }
+      log_durable_ticket ticket = log_pin_if_full(log);
+      if (ticket == 0) {
+         break;
+      }
+      memtable_end_insert(&spl->mt_ctxt);
+      rc = log_make_durable_wait(log, ticket);
+      if (!SUCCESS(rc)) {
+         return rc;
+      }
    }
 
    // this call is safe because we hold the insert lock
@@ -4380,7 +4397,7 @@ typedef struct core_durable_barrier_state {
 /* Capture the cut while the caller still owns the core's operation lifetime.
  * No page graduation, device I/O, or task dispatch happens on this path. */
 MIGHT_WAIT static platform_status
-core_durable_barrier_begin(core_durable_barrier_state *state)
+core_durable_barrier_begin(core_durable_barrier_state *state, log_cut_mode mode)
 {
    core_handle *spl = state->spl;
    /* Without a WAL, the COW root is the only available durability route. */
@@ -4409,20 +4426,32 @@ core_durable_barrier_begin(core_durable_barrier_state *state)
       memtable_end_insert(&spl->mt_ctxt);
       return STATUS_OK;
    }
-   state->live = spl->log;
-
+   uint64 publication_target = 0;
    platform_mutex_lock(&spl->checkpoint_state_lock);
    if (spl->checkpoint.phase == CORE_CHECKPOINT_SEALING
        || spl->checkpoint.phase == CORE_CHECKPOINT_PUBLISHING)
    {
-      state->publication_target = spl->checkpoint.publications + 1;
-      platform_assert(state->publication_target != 0);
+      publication_target = spl->checkpoint.publications + 1;
+      platform_assert(publication_target != 0);
    }
    platform_mutex_unlock(&spl->checkpoint_state_lock);
 
    // A successful cut pins the log until the matching wait, even if the
    // log rotates before an asynchronous barrier is queued.
-   rc = log_make_durable_begin(state->live, &state->log_ticket);
+   rc = log_make_durable_begin_mode(spl->log, &state->log_ticket, mode);
+   if (state->automatic && STATUS_IS_EQ(rc, STATUS_BUSY)) {
+      // Leave the size hint on the open group. If all waiters failed,
+      // queue a retry of the closed prefix so pacing cannot strand it.
+      state->log_ticket = log_pin_for_retry(spl->log);
+      rc                = STATUS_OK;
+      if (state->log_ticket == 0) {
+         goto end_insert_epoch;
+      }
+   }
+   if (SUCCESS(rc)) {
+      state->live               = spl->log;
+      state->publication_target = publication_target;
+   }
 
 end_insert_epoch:
    memtable_end_insert(&spl->mt_ctxt);
@@ -4430,16 +4459,19 @@ end_insert_epoch:
 }
 
 MIGHT_HELP static platform_status
-core_durable_barrier_finish(core_durable_barrier_state *state,
-                            task_type                   help_type)
+core_durable_barrier_finish(core_durable_barrier_state *state, bool32 queued)
 {
-   core_handle *spl = state->spl;
+   core_handle *spl       = state->spl;
+   task_type    help_type = queued ? TASK_TYPE_MEMTABLE : TASK_TYPE_ANY;
    if (!spl->cfg.use_log) {
       return core_checkpoint_from_generation(
          spl, state->checkpoint_target, 0, help_type);
    }
-   /* wait consumes the ticket and its pin on every return path. */
-   platform_status rc = log_make_durable_wait(state->live, state->log_ticket);
+   // Sharing a device barrier leaves each task responsible for its own
+   // ticket, checkpoint publication and completion notification.
+   platform_status rc =
+      queued ? log_make_durable_wait_coalesced(state->live, state->log_ticket)
+             : log_make_durable_wait(state->live, state->log_ticket);
    if (!SUCCESS(rc)) {
       return rc;
    }
@@ -4454,12 +4486,29 @@ core_durable_barrier_finish(core_durable_barrier_state *state,
 platform_status
 core_durable_barrier(core_handle *spl)
 {
-   core_durable_barrier_state state = {.spl = spl};
-   platform_status            rc    = core_durable_barrier_begin(&state);
-   if (!SUCCESS(rc)) {
-      return rc;
+   for (;;) {
+      core_durable_barrier_state state = {.spl = spl};
+      platform_status rc = core_durable_barrier_begin(&state, LOG_CUT_DIRECT);
+      if (SUCCESS(rc)) {
+         return core_durable_barrier_finish(&state, FALSE);
+      }
+      if (STATUS_IS_NE(rc, STATUS_BUSY)) {
+         return rc;
+      }
+
+      // A failed begin owns no log reference. Reacquire the current log,
+      // pin the closed prefix if still full, then do I/O outside the epoch.
+      memtable_begin_insert(&spl->mt_ctxt);
+      log_handle        *log    = spl->log;
+      log_durable_ticket ticket = log ? log_pin_if_full(log) : 0;
+      memtable_end_insert(&spl->mt_ctxt);
+      if (ticket != 0) {
+         rc = log_make_durable_wait(log, ticket);
+         if (!SUCCESS(rc)) {
+            return rc;
+         }
+      }
    }
-   return core_durable_barrier_finish(&state, TASK_TYPE_ANY);
 }
 
 /* A queued barrier may need a memtable flush to finish its checkpoint.
@@ -4469,7 +4518,7 @@ MIGHT_HELP static void
 core_durable_barrier_task(task *work)
 {
    core_durable_barrier_state *state = (core_durable_barrier_state *)work;
-   platform_status rc = core_durable_barrier_finish(state, TASK_TYPE_MEMTABLE);
+   platform_status             rc    = core_durable_barrier_finish(state, TRUE);
    if (!SUCCESS(rc) && state->notification == NULL) {
       platform_error_log("WARNING: fire-and-forget durable barrier failed: %s; "
                          "recent writes may not be durable. A later barrier "
@@ -4492,7 +4541,18 @@ core_durable_barrier_async_internal(core_handle             *spl,
    state->spl          = spl;
    state->notification = notification;
    state->automatic    = automatic;
-   platform_status rc  = core_durable_barrier_begin(state);
+   platform_status rc  = core_durable_barrier_begin(state, LOG_CUT_PACED);
+   if (!automatic && STATUS_IS_EQ(rc, STATUS_BUSY)) {
+      // No cut or pin yet. Give a worker a chance to free slots without
+      // doing I/O here. Bound launch to one backoff, even on a stalled
+      // device. A retry takes a fresh insert epoch and checkpoint target.
+      if (task_has_background_threads(spl->ts, TASK_TYPE_NORMAL)) {
+         const uint64 pause  = USEC_TO_NSEC(1000);
+         yield_waiter waiter = YIELD_WAITER_WITH_BACKOFF(pause, pause);
+         yield_wait(&waiter);
+      }
+      rc = core_durable_barrier_begin(state, LOG_CUT_ASYNC);
+   }
    if (!SUCCESS(rc) || (automatic && state->live == NULL)) {
       platform_free(spl->heap_id, state);
       return rc;

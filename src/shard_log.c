@@ -40,11 +40,9 @@ static const page_type shard_log_page_type_table[NUM_BLOB_BATCHES + 1] = {
 };
 
 MIGHT_WAIT static platform_status
-shard_log_graduate_through(shard_log *log, log_durable_ticket target);
-
-MIGHT_WAIT static platform_status
-shard_log_wait_for_ticket_to_be_durable(shard_log         *log,
-                                        log_durable_ticket target);
+shard_log_graduate_through(shard_log         *log,
+                           log_durable_ticket required,
+                           log_durable_ticket target);
 
 MIGHT_WAIT static void
 shard_log_destroy(shard_log *log);
@@ -86,107 +84,68 @@ shard_log_checksum(shard_log_config *cfg, page_handle *page)
       page_handle_data(page) + 16, shard_log_page_size(cfg) - 16, cfg->seed);
 }
 
-static inline shard_log_thread_data *
-shard_log_get_thread_data(shard_log_group *group, threadid thr_id)
+// Ownership checks need inspect only this stripe. Published writers remain
+// linked until destruction, so scans can race acquisition and release.
+static bool32
+shard_log_has_reservation(shard_log *log, threadid tid)
 {
-   return &group->thread_data[thr_id];
+   shard_log_writer *writer = __atomic_load_n(
+      &log->writers[tid % SHARD_LOG_REF_STRIPES], __ATOMIC_ACQUIRE);
+   for (; writer != NULL; writer = writer->next) {
+      if (__atomic_load_n(&writer->reserved_by, __ATOMIC_RELAXED) == tid) {
+         return TRUE;
+      }
+   }
+   return FALSE;
 }
 
-static inline shard_log_reservation_slot *
-shard_log_get_reservation_slot(shard_log *log, threadid tid)
+static inline uint32 *
+shard_log_ref(shard_log *log, threadid tid, uint64 id)
 {
-   platform_assert(tid < MAX_THREADS);
-   return &log->reservation_slots[tid];
+   return &log->ring
+              .refs[tid % SHARD_LOG_REF_STRIPES][id % SHARD_LOG_RING_SIZE];
+}
+
+static inline void
+shard_log_unpin(shard_log *log, threadid tid, uint64 id)
+{
+   uint32 old =
+      __atomic_fetch_sub(shard_log_ref(log, tid, id), 1, __ATOMIC_RELEASE);
+   platform_assert(old != 0);
 }
 
 /*
- * A scanner must not miss the sequentially consistent initial publication of
- * a reservation which selected the old accepting group.  Keep these scans SC;
- * if they instead observe the later release-clear, that acquire publishes the
- * protected staging writes and per-thread counters.
- */
-static inline uint64
-shard_log_reservation_slot_load(shard_log *log, threadid tid)
-{
-   return __atomic_load_n(&shard_log_get_reservation_slot(log, tid)->ticket,
-                          __ATOMIC_SEQ_CST);
-}
-
-static inline uint64
-shard_log_reservation_slot_load_relaxed(shard_log *log, threadid tid)
-{
-   return __atomic_load_n(&shard_log_get_reservation_slot(log, tid)->ticket,
-                          __ATOMIC_RELAXED);
-}
-
-/*
- * The initial hazard publication and the accepting-pointer load below form the
- * store/load half of the reservation protocol.  Keep the exchange sequentially
- * consistent; as a bonus, its returned value performs the non-nesting check
- * without a separate atomic load.
- */
-static inline void
-shard_log_reservation_slot_publish(shard_log *log, threadid tid, uint64 ticket)
-{
-   uint64 previous =
-      __atomic_exchange_n(&shard_log_get_reservation_slot(log, tid)->ticket,
-                          ticket,
-                          __ATOMIC_SEQ_CST);
-   platform_assert(previous == 0,
-                   "log reservations may not be nested on one thread");
-}
-
-/* Replacing a conservative lower bound by the selected group's exact id. */
-static inline void
-shard_log_reservation_slot_refine(shard_log *log, threadid tid, uint64 ticket)
-{
-   __atomic_store_n(&shard_log_get_reservation_slot(log, tid)->ticket,
-                    ticket,
-                    __ATOMIC_RELAXED);
-}
-
-/* Publish all work protected by the reservation before withdrawing it. */
-static inline void
-shard_log_reservation_slot_clear(shard_log *log, threadid tid)
-{
-   __atomic_store_n(
-      &shard_log_get_reservation_slot(log, tid)->ticket, 0, __ATOMIC_RELEASE);
-}
-
-/*
- * Publish a lower-bound hazard before loading the accepting pointer. The
- * accepting pointer is installed before its ticket advances, so a reader that
- * observes the newer ticket must also observe the newer pointer. A reader that
- * observes the older ticket protects either pointer until it refines its slot
- * to the selected group's exact ticket.
+ * Keep increment, recheck, cut and drain scan sequentially consistent. If
+ * the second load still selects this group, the increment precedes the cut
+ * and its scan. Otherwise we never touch the pointer. In particular, a
+ * delayed increment may race slot reuse any number of laps later. Its undo
+ * still balances it because we never reset the counters on reuse.
  */
 static shard_log_group *
 shard_log_publish_reservation(shard_log *log, threadid tid, uint64 *ticket_out)
 {
-   uint64 lower = __atomic_load_n(&log->accepting.id, __ATOMIC_SEQ_CST);
-   platform_assert(lower != 0);
-   debug_code(shard_log_run_test_hook(
-      log, SHARD_LOG_TEST_RESERVATION_ID_LOADED, lower));
-   shard_log_reservation_slot_publish(log, tid, lower);
-   debug_code(shard_log_run_test_hook(
-      log, SHARD_LOG_TEST_RESERVATION_LOWER_PUBLISHED, lower));
-
-   shard_log_group *group =
-      __atomic_load_n(&log->accepting.group, __ATOMIC_SEQ_CST);
-   if (group == NULL) {
-      shard_log_reservation_slot_clear(log, tid);
-      *ticket_out = 0;
-      return NULL;
+   for (;;) {
+      uint64 id = __atomic_load_n(&log->accepting.id, __ATOMIC_SEQ_CST);
+      if (id & SHARD_LOG_INSTALL_TERMINAL_BIT) {
+         *ticket_out = id & SHARD_LOG_INSTALL_ID_MASK;
+         return NULL;
+      }
+      debug_code(shard_log_run_test_hook(
+         log, SHARD_LOG_TEST_RESERVATION_ID_LOADED, id));
+      uint32 count =
+         __atomic_add_fetch(shard_log_ref(log, tid, id), 1, __ATOMIC_SEQ_CST);
+      platform_assert(count <= INT32_MAX);
+      debug_code(shard_log_run_test_hook(
+         log, SHARD_LOG_TEST_RESERVATION_INCREMENTED, id));
+      if (__atomic_load_n(&log->accepting.id, __ATOMIC_SEQ_CST) == id) {
+         *ticket_out            = id;
+         shard_log_group *group = __atomic_load_n(
+            &log->ring.groups[id % SHARD_LOG_RING_SIZE], __ATOMIC_RELAXED);
+         debug_assert(group->id == id);
+         return group;
+      }
+      shard_log_unpin(log, tid, id);
    }
-
-   uint64 ticket = group->id;
-   platform_assert(ticket != 0);
-   platform_assert(ticket >= lower);
-   if (ticket != lower) {
-      shard_log_reservation_slot_refine(log, tid, ticket);
-   }
-   *ticket_out = ticket;
-   return group;
 }
 
 static inline bool32
@@ -206,7 +165,7 @@ shard_log_atomic_bool_set_once(bool32 *value)
    }
 }
 
-/* Begin calls are externally excluded from deinit, so the owner's reference
+/* The caller excludes deinit while taking a ticket. The owner's reference
  * guarantees that this relaxed increment cannot resurrect a dead handle. */
 static inline void
 shard_log_handle_ref_acquire(shard_log *log)
@@ -253,12 +212,14 @@ shard_log_durable_ticket_store(shard_log *log, log_durable_ticket ticket)
    __atomic_store_n(&log->durable_ticket, ticket, __ATOMIC_RELEASE);
 }
 
+/* Earlier groups have already drained in ticket order. Seeing the last
+ * decrement on each stripe acquires all of that stripe's staging writes. */
 static bool32
-shard_log_operations_are_after(shard_log *log, log_durable_ticket ticket)
+shard_log_group_drained(shard_log *log, log_durable_ticket ticket)
 {
-   for (threadid tid = 0; tid < MAX_THREADS; tid++) {
-      uint64 reserved = shard_log_reservation_slot_load(log, tid);
-      if (reserved != 0 && reserved <= ticket) {
+   for (uint64 stripe = 0; stripe < SHARD_LOG_REF_STRIPES; stripe++) {
+      uint32 *ref = &log->ring.refs[stripe][ticket % SHARD_LOG_RING_SIZE];
+      if (__atomic_load_n(ref, __ATOMIC_SEQ_CST) != 0) {
          return FALSE;
       }
    }
@@ -589,23 +550,83 @@ shard_log_measure_page_records(cache            *cc,
 
 /* Reset a staging buffer to an empty page image. */
 static void
-shard_log_reset_buffer(shard_log *log, shard_log_thread_data *thread_data)
+shard_log_reset_buffer(shard_log *log, shard_log_buffer *buffer)
 {
-   platform_assert(page_handle_is_null(&thread_data->incache_page));
-   shard_log_hdr *hdr = (shard_log_hdr *)thread_data->buf;
+   platform_assert(page_handle_is_null(&buffer->incache_page));
+   shard_log_hdr *hdr = (shard_log_hdr *)buffer->buf;
    hdr->nonce         = log->nonce;
    hdr->num_entries   = 0;
    // next_extent_addr and checksum are only knowable once a page has been
    // allocated for this image; see shard_log_graduate_buffer_internal().
-   thread_data->offset = sizeof(shard_log_hdr);
-   thread_data->state  = SHARD_LOG_BUFFER_OPEN;
+   buffer->offset = sizeof(shard_log_hdr);
+   buffer->state  = SHARD_LOG_BUFFER_OPEN;
+}
+
+// Each stripe is a growable list of exclusive leases. Borrowing one keeps
+// its cursor and spare private across the gap from prepare to reserve, even
+// when multiple writes are prepared on one thread. Only the list grows
+// concurrently. Links are immutable after publication.
+static shard_log_writer *
+shard_log_borrow_writer(shard_log *log, threadid tid)
+{
+   shard_log_writer **head  = &log->writers[tid % SHARD_LOG_REF_STRIPES];
+   shard_log_writer  *first = __atomic_load_n(head, __ATOMIC_ACQUIRE);
+   for (shard_log_writer *w = first; w; w = w->next) {
+      bool32 idle = FALSE;
+      if (!__atomic_load_n(&w->busy, __ATOMIC_RELAXED)
+          && __atomic_compare_exchange_n(
+             &w->busy, &idle, TRUE, FALSE, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+      {
+         return w;
+      }
+   }
+   shard_log_writer *w = TYPED_ZALLOC(log->heap_id, w);
+   if (w != NULL) {
+      w->busy        = TRUE;
+      w->reserved_by = INVALID_TID;
+      do {
+         w->next = first;
+      } while (!__atomic_compare_exchange_n(
+         head, &first, w, FALSE, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+   }
+   return w;
+}
+
+static shard_log_buffer *
+shard_log_buffer_alloc(shard_log *log)
+{
+   shard_log_buffer *buffer = TYPED_MANUAL_ZALLOC(
+      log->heap_id, buffer, sizeof(*buffer) + shard_log_page_size(log->cfg));
+   if (buffer != NULL) {
+      buffer->buf = (char *)(buffer + 1);
+      writeback_set_init(&buffer->wbset, log->cc, log->heap_id);
+      shard_log_reset_buffer(log, buffer);
+   }
+   return buffer;
+}
+
+// While the group is open its list only grows. Once it has drained the
+// closer owns the entire list, including any outstanding writebacks.
+static void
+shard_log_attach_buffer(shard_log_group  *group,
+                        shard_log_writer *writer,
+                        shard_log_buffer *buffer)
+{
+   shard_log_buffer **head = &group->final.next;
+   buffer->next            = __atomic_load_n(head, __ATOMIC_RELAXED);
+   while (!__atomic_compare_exchange_n(
+      head, &buffer->next, buffer, FALSE, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+   {
+   }
+   writer->ticket = group->id;
+   writer->buffer = buffer;
 }
 
 static inline uint64
-shard_log_buffer_payload_size(const shard_log_thread_data *thread_data)
+shard_log_buffer_payload_size(const shard_log_buffer *buffer)
 {
-   platform_assert(thread_data->offset >= sizeof(shard_log_hdr));
-   return thread_data->offset - sizeof(shard_log_hdr);
+   platform_assert(buffer->offset >= sizeof(shard_log_hdr));
+   return buffer->offset - sizeof(shard_log_hdr);
 }
 
 /*
@@ -614,9 +635,9 @@ shard_log_buffer_payload_size(const shard_log_thread_data *thread_data)
  * the already-packed record representation. The caller has checked capacity.
  */
 static void
-shard_log_merge_open_buffers(shard_log             *log,
-                             shard_log_thread_data *dst,
-                             shard_log_thread_data *src)
+shard_log_merge_open_buffers(shard_log        *log,
+                             shard_log_buffer *dst,
+                             shard_log_buffer *src)
 {
    platform_assert(dst != src);
    platform_assert(dst->state == SHARD_LOG_BUFFER_OPEN);
@@ -638,184 +659,150 @@ shard_log_merge_open_buffers(shard_log             *log,
    shard_log_reset_buffer(log, src);
 }
 
-_Static_assert(IS_POWER_OF_2(MAX_THREADS),
-               "log packing tree requires a power-of-two thread count");
-_Static_assert(2 * MAX_THREADS < UINT16_MAX,
-               "log packing tree indices must fit in uint16");
-
-#define SHARD_LOG_PACK_NO_BIN UINT16_MAX
-
-typedef struct shard_log_pack_sort_ctxt {
-   const uint16 *payloads;
-} shard_log_pack_sort_ctxt;
-
+// Compare page payload lengths. All buffers include the same header.
 static int
 shard_log_compare_buffer_size_desc(const void *lhs, const void *rhs, void *arg)
 {
-   const uint16              lhs_i = *(const uint16 *)lhs;
-   const uint16              rhs_i = *(const uint16 *)rhs;
-   shard_log_pack_sort_ctxt *ctxt  = arg;
-
-   uint16 lhs_size = ctxt->payloads[lhs_i];
-   uint16 rhs_size = ctxt->payloads[rhs_i];
-
-   if (lhs_size != rhs_size) {
-      return lhs_size > rhs_size ? -1 : 1;
-   }
-   return (lhs_i > rhs_i) - (lhs_i < rhs_i);
+   const shard_log_buffer *a = *(shard_log_buffer *const *)lhs;
+   const shard_log_buffer *b = *(shard_log_buffer *const *)rhs;
+   return (a->offset < b->offset) - (a->offset > b->offset);
 }
 
 /*
- * A complete max tree over the remaining capacities of the bins created so
- * far. Leaves begin at MAX_THREADS; leaf/bin order is creation order. A
- * left-first descent therefore finds the first bin into which an item fits.
+ * A complete max tree over the remaining capacities of the bins. Only the
+ * capacities are page-sized. Use full-width indices for bins and nodes.
+ * Leaves are in creation order, so descending left first finds the first fit.
  */
 static void
-shard_log_pack_tree_set(uint16 tree[2 * MAX_THREADS],
-                        uint16 bin_i,
-                        uint16 capacity)
+shard_log_pack_tree_set(uint16 *tree,
+                        size_t  leaves,
+                        size_t  bin,
+                        uint16  capacity)
 {
-   platform_assert(bin_i < MAX_THREADS);
-   uint16 node = MAX_THREADS + bin_i;
+   platform_assert(bin < leaves);
+   size_t node = leaves + bin;
    tree[node]  = capacity;
    while (node != 1) {
       node /= 2;
-      uint16 left  = 2 * node;
-      uint16 right = left + 1;
-      tree[node]   = MAX(tree[left], tree[right]);
+      tree[node] = MAX(tree[2 * node], tree[2 * node + 1]);
    }
 }
 
-static uint16
-shard_log_pack_tree_find_first(const uint16 tree[2 * MAX_THREADS],
-                               uint16       required)
+static size_t
+shard_log_pack_tree_find_first(const uint16 *tree,
+                               size_t        leaves,
+                               uint16        required)
 {
    platform_assert(required != 0);
    if (tree[1] < required) {
-      return SHARD_LOG_PACK_NO_BIN;
+      return leaves;
    }
+   size_t node = 1;
+   while (node < leaves) {
+      node *= 2;
+      if (tree[node] < required) {
+         node++;
+      }
+   }
+   return node - leaves;
+}
 
-   uint16 node = 1;
-   while (node < MAX_THREADS) {
-      uint16 left = 2 * node;
-      node        = tree[left] >= required ? left : left + 1;
-   }
-   return node - MAX_THREADS;
+static bool32
+shard_log_can_pack(const shard_log_buffer *buffer)
+{
+   return buffer->state == SHARD_LOG_BUFFER_OPEN
+          && shard_log_buffer_payload_size(buffer) != 0;
 }
 
 /*
- * Compact the still-mutable buffers before closing a group. Thread 0 is not
- * graduated as an ordinary page: it is kept for the final page carrying the
- * group count. This makes a small group one page instead of data plus an empty
- * terminator. First Fit Decreasing gives tight page packing without a
- * quadratic placement scan: the max tree finds the first existing page with
- * sufficient capacity in logarithmic time.
- *
- * A close retry may find another thread's image INCACHE from a failed
- * writeback-set enrollment. Never inspect or alter such a frozen image.
- * Successful graduations reset their buffers to empty OPEN images, which may
- * safely be reused as destinations for records that have not yet been frozen.
- * Since a source is reset in the same step that copies its payload, retries
- * cannot duplicate records.
+ * Pack exactly once after all pins have drained. Never move an INCACHE
+ * image, which already owns a permanent page number. Successful moves reset
+ * the source, so ordinary graduation can just skip empty buffers.
  */
 static void
 shard_log_pack_open_buffers(shard_log *log, shard_log_group *group)
 {
-   uint64 page_size     = shard_log_page_size(log->cfg);
-   uint64 page_capacity = page_size - sizeof(shard_log_hdr);
-   platform_assert(page_capacity <= UINT16_MAX);
+   uint64 page_size = shard_log_page_size(log->cfg);
+   uint64 capacity  = page_size - sizeof(shard_log_hdr);
+   platform_assert(capacity <= UINT16_MAX);
 
-   shard_log_thread_data *final = shard_log_get_thread_data(group, 0);
+   shard_log_buffer *final = &group->final;
    platform_assert(final->state == SHARD_LOG_BUFFER_OPEN);
+   platform_assert(shard_log_buffer_payload_size(final) == 0);
 
-   uint16 items[MAX_THREADS];
-   uint16 payloads[MAX_THREADS] = {0};
-   uint16 num_items             = 0;
-   uint64 total_payload         = 0;
-   for (uint16 thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      shard_log_thread_data *thread_data =
-         shard_log_get_thread_data(group, thr_i);
-      if (thread_data->state == SHARD_LOG_BUFFER_OPEN) {
-         uint64 payload = shard_log_buffer_payload_size(thread_data);
-         if (payload != 0) {
-            platform_assert(payload <= page_capacity);
-            items[num_items++] = thr_i;
-            payloads[thr_i]    = (uint16)payload;
-            total_payload += payload;
-         }
+   size_t count = 0;
+   uint64 total = 0;
+   for (shard_log_buffer *b = final->next; b; b = b->next) {
+      if (shard_log_can_pack(b)) {
+         count++;
+         total += shard_log_buffer_payload_size(b);
       }
    }
 
-   /* Frequent barriers normally close a collection of small buffers. */
-   if (total_payload <= page_capacity) {
-      for (uint16 item_i = 0; item_i < num_items; item_i++) {
-         shard_log_thread_data *src =
-            shard_log_get_thread_data(group, items[item_i]);
-         if (src != final) {
-            shard_log_merge_open_buffers(log, final, src);
+   // The sort array doubles as the bin array. One allocation also holds the
+   // max tree, which needs fewer than four uint16s per nonempty buffer.
+   shard_log_buffer **items  = NULL;
+   size_t             leaves = 1;
+   if (total > capacity
+       && count <= SIZE_MAX / (sizeof(*items) + 4 * sizeof(uint16)))
+   {
+      while (leaves < count) {
+         leaves *= 2;
+      }
+      items = TYPED_MANUAL_ZALLOC(PROCESS_PRIVATE_HEAP_ID,
+                                  items,
+                                  count * sizeof(*items)
+                                     + 2 * leaves * sizeof(uint16));
+   }
+
+   if (items == NULL) {
+      // Small groups need just the final page. Under memory pressure put
+      // what fits there and graduate any remaining buffers individually.
+      for (shard_log_buffer *b = final->next; b; b = b->next) {
+         if (shard_log_can_pack(b)
+             && shard_log_buffer_payload_size(b) <= page_size - final->offset)
+         {
+            shard_log_merge_open_buffers(log, final, b);
          }
       }
       return;
    }
 
-   if (num_items != 0) {
-      shard_log_pack_sort_ctxt sort_ctxt = {.payloads = payloads};
-      uint16                   temp;
-      platform_sort_slow(items,
-                         num_items,
-                         sizeof(items[0]),
-                         shard_log_compare_buffer_size_desc,
-                         &sort_ctxt,
-                         &temp);
+   size_t n = 0;
+   for (shard_log_buffer *b = final->next; b; b = b->next) {
+      if (shard_log_can_pack(b)) {
+         items[n++] = b;
+      }
+   }
+   platform_assert(n == count);
+   shard_log_buffer *temp;
+   platform_sort_slow(items,
+                      n,
+                      sizeof(*items),
+                      shard_log_compare_buffer_size_desc,
+                      NULL,
+                      &temp);
 
-      uint16 bins[MAX_THREADS];
-      uint16 tree[2 * MAX_THREADS] = {0};
-      uint16 num_bins              = 0;
-
-      for (uint16 item_i = 0; item_i < num_items; item_i++) {
-         uint16                 src_i = items[item_i];
-         shard_log_thread_data *src   = shard_log_get_thread_data(group, src_i);
-         uint16                 src_payload = payloads[src_i];
-         platform_assert(src->state == SHARD_LOG_BUFFER_OPEN);
-         platform_assert(src_payload != 0);
-         platform_assert(src_payload == shard_log_buffer_payload_size(src));
-
-         uint16 bin_i = shard_log_pack_tree_find_first(tree, src_payload);
-         if (bin_i == SHARD_LOG_PACK_NO_BIN) {
-            platform_assert(num_bins < MAX_THREADS);
-            bin_i       = num_bins++;
-            bins[bin_i] = src_i;
-            shard_log_pack_tree_set(
-               tree, bin_i, (uint16)(page_capacity - src_payload));
-            continue;
-         }
-
-         shard_log_thread_data *dst =
-            shard_log_get_thread_data(group, bins[bin_i]);
+   // First fit decreasing. The first bin goes directly into the final page.
+   // At iteration i, previously created bins occupy at most items[0..i-1].
+   uint16 *tree = (uint16 *)(items + n);
+   size_t  bins = 0;
+   for (size_t i = 0; i < n; i++) {
+      shard_log_buffer *src     = items[i];
+      uint16            payload = (uint16)shard_log_buffer_payload_size(src);
+      size_t bin = shard_log_pack_tree_find_first(tree, leaves, payload);
+      if (bin == leaves) {
+         bin        = bins++;
+         items[bin] = bin == 0 ? final : src;
+      }
+      shard_log_buffer *dst = items[bin];
+      if (src != dst) {
          shard_log_merge_open_buffers(log, dst, src);
-         shard_log_pack_tree_set(
-            tree, bin_i, (uint16)(page_size - dst->offset));
       }
-
-      /* The final page must reside in thread 0 regardless of FFD's ordering. */
-      if (shard_log_buffer_payload_size(final) == 0) {
-         platform_assert(num_bins != 0);
-         shard_log_thread_data *src = shard_log_get_thread_data(group, bins[0]);
-         platform_assert(src != final);
-         shard_log_merge_open_buffers(log, final, src);
-      }
+      shard_log_pack_tree_set(
+         tree, leaves, bin, (uint16)(page_size - dst->offset));
    }
-
-   /* If any mutable payload remains, thread 0 is the final data page. */
-   bool32 have_open_payload = FALSE;
-   for (threadid thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      shard_log_thread_data *thread_data =
-         shard_log_get_thread_data(group, thr_i);
-      have_open_payload |= thread_data->state == SHARD_LOG_BUFFER_OPEN
-                           && shard_log_buffer_payload_size(thread_data) != 0;
-   }
-   platform_assert(!have_open_payload
-                   || shard_log_buffer_payload_size(final) != 0);
+   platform_free(PROCESS_PRIVATE_HEAP_ID, items);
 }
 
 static void
@@ -829,15 +816,9 @@ shard_log_group_reset(shard_log *log, shard_log_group *group, uint64 id)
    group->next      = NULL;
    group->pool_next = NULL;
    __atomic_store_n(&group->ever_used, FALSE, __ATOMIC_RELAXED);
-   uint64 page_size = shard_log_page_size(log->cfg);
-   for (threadid thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      shard_log_thread_data *thread_data =
-         shard_log_get_thread_data(group, thr_i);
-      platform_assert(page_handle_is_null(&thread_data->incache_page));
-      thread_data->buf = group->thread_buffers + thr_i * page_size;
-      writeback_set_reset(&thread_data->wbset);
-      shard_log_reset_buffer(log, thread_data);
-   }
+   platform_assert(group->final.next == NULL);
+   writeback_set_reset(&group->final.wbset);
+   shard_log_reset_buffer(log, &group->final);
 }
 
 /* Preserve all-I/O-first pipelining by calling these group helpers in passes.
@@ -846,10 +827,8 @@ MIGHT_WAIT static platform_status
 shard_log_group_retry_writebacks(shard_log_group *group)
 {
    platform_status result = STATUS_OK;
-   for (threadid thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      shard_log_thread_data *thread_data =
-         shard_log_get_thread_data(group, thr_i);
-      platform_status rc = writeback_set_retry_incomplete(&thread_data->wbset);
+   for (shard_log_buffer *b = &group->final; b; b = b->next) {
+      platform_status rc = writeback_set_retry_incomplete(&b->wbset);
       if (SUCCESS(result) && !SUCCESS(rc)) {
          result = rc;
       }
@@ -861,10 +840,8 @@ MIGHT_WAIT static platform_status
 shard_log_group_wait_for_writebacks(shard_log_group *group)
 {
    platform_status result = STATUS_OK;
-   for (threadid thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      shard_log_thread_data *thread_data =
-         shard_log_get_thread_data(group, thr_i);
-      platform_status rc = writeback_set_wait(&thread_data->wbset);
+   for (shard_log_buffer *b = &group->final; b; b = b->next) {
+      platform_status rc = writeback_set_wait(&b->wbset);
       if (SUCCESS(result) && !SUCCESS(rc)) {
          result = rc;
       }
@@ -875,93 +852,62 @@ shard_log_group_wait_for_writebacks(shard_log_group *group)
 static void
 shard_log_group_reset_writebacks(shard_log_group *group)
 {
-   for (threadid thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      shard_log_thread_data *thread_data =
-         shard_log_get_thread_data(group, thr_i);
-      writeback_set_reset(&thread_data->wbset);
+   for (shard_log_buffer *b = &group->final; b; b = b->next) {
+      writeback_set_reset(&b->wbset);
+   }
+}
+
+static void
+shard_log_buffer_deinit(shard_log *log, shard_log_buffer *buffer)
+{
+   if (!page_handle_is_null(&buffer->incache_page)) {
+      cache_unget(log->cc, &buffer->incache_page);
+   }
+   writeback_set_deinit(&buffer->wbset);
+}
+
+static void
+shard_log_buffer_free(shard_log *log, shard_log_buffer *buffer)
+{
+   if (buffer != NULL) {
+      shard_log_buffer_deinit(log, buffer);
+      platform_free(log->heap_id, buffer);
+   }
+}
+
+// Release the group's staging memory even when the group itself is recycled.
+// A writer may cache an old pointer, but only uses it under a matching pin.
+static void
+shard_log_release_buffers(shard_log *log, shard_log_group *group)
+{
+   while (group->final.next != NULL) {
+      shard_log_buffer *buffer = group->final.next;
+      group->final.next        = buffer->next;
+      shard_log_buffer_free(log, buffer);
    }
 }
 
 static void
 shard_log_group_free(shard_log *log, shard_log_group *group)
 {
-   for (threadid thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      shard_log_thread_data *thread_data =
-         shard_log_get_thread_data(group, thr_i);
-      if (!page_handle_is_null(&thread_data->incache_page)) {
-         cache_unget(log->cc, &thread_data->incache_page);
-         ZERO_CONTENTS(&thread_data->incache_page);
-      }
-      writeback_set_deinit(&thread_data->wbset);
-   }
-   platform_free(log->heap_id, group->thread_buffers);
-   platform_free(log->heap_id, group->thread_data);
+   shard_log_release_buffers(log, group);
+   shard_log_buffer_deinit(log, &group->final);
    platform_free(log->heap_id, group);
-}
-
-#define SHARD_LOG_MAX_RETAINED_WBSET_ENTRIES 16
-
-/* Keep useful small vectors, but do not retain storage sized for a huge cut. */
-static void
-shard_log_group_trim_writeback_storage(shard_log *log, shard_log_group *group)
-{
-   for (threadid thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      shard_log_thread_data *thread_data =
-         shard_log_get_thread_data(group, thr_i);
-      platform_assert(writeback_set_num_requests(&thread_data->wbset) == 0);
-      if (vector_capacity(&thread_data->wbset.entries)
-          > SHARD_LOG_MAX_RETAINED_WBSET_ENTRIES)
-      {
-         writeback_set_deinit(&thread_data->wbset);
-         writeback_set_init(&thread_data->wbset, log->cc, log->heap_id);
-      }
-   }
 }
 
 static shard_log_group *
 shard_log_group_malloc(shard_log *log, bool32 emergency)
 {
-   uint64 page_size = shard_log_page_size(log->cfg);
-
-   shard_log_group *group = TYPED_MALLOC(log->heap_id, group);
-   if (group == NULL) {
-      return NULL;
+   // Allocate the final page with the group, including emergency groups.
+   shard_log_group *group = TYPED_MANUAL_ZALLOC(
+      log->heap_id, group, sizeof(*group) + shard_log_page_size(log->cfg));
+   if (group != NULL) {
+      group->final.buf = (char *)(group + 1);
+      writeback_set_init(&group->final.wbset, log->cc, log->heap_id);
+      shard_log_group_reset(log, group, 0);
+      group->emergency = emergency;
    }
-   ZERO_CONTENTS(group);
-
-   group->thread_data =
-      TYPED_ARRAY_MALLOC(log->heap_id, group->thread_data, MAX_THREADS);
-   if (group->thread_data == NULL) {
-      goto cleanup;
-   }
-
-   group->thread_buffers = TYPED_ARRAY_MALLOC(
-      log->heap_id, group->thread_buffers, MAX_THREADS * page_size);
-   if (group->thread_buffers == NULL) {
-      goto cleanup;
-   }
-
-   memset(group->thread_buffers, 0, MAX_THREADS * page_size);
-   for (threadid thr_i = 0; thr_i < MAX_THREADS; thr_i++) {
-      shard_log_thread_data *thread_data =
-         shard_log_get_thread_data(group, thr_i);
-      thread_data->buf = group->thread_buffers + thr_i * page_size;
-      ZERO_CONTENTS(&thread_data->incache_page);
-      writeback_set_init(&thread_data->wbset, log->cc, log->heap_id);
-   }
-   shard_log_group_reset(log, group, 0);
-   group->emergency = emergency;
    return group;
-
-cleanup:
-   if (group->thread_buffers) {
-      platform_free(log->heap_id, group->thread_buffers);
-   }
-   if (group->thread_data) {
-      platform_free(log->heap_id, group->thread_data);
-   }
-   platform_free(log->heap_id, group);
-   return NULL;
 }
 
 /* Return an unused candidate group to its allocation source. */
@@ -971,7 +917,7 @@ shard_log_put_unused_group(shard_log *log, shard_log_group *group)
    if (group == NULL) {
       return;
    }
-   shard_log_group_trim_writeback_storage(log, group);
+   shard_log_release_buffers(log, group);
    if (group->emergency) {
       platform_mutex_lock(&log->group_pool_lock);
       group->pool_next    = log->emergency_pool;
@@ -1042,7 +988,7 @@ shard_log_allocate_group(shard_log *log, shard_log_group **group_out)
 }
 
 /*
- * Turn a thread's staged image into an on-disk log page: allocate the page,
+ * Turn a staged image into an on-disk log page: allocate the page,
  * copy the image in, and hand the write to the cache. A no-op if nothing has
  * been staged.
  *
@@ -1051,10 +997,10 @@ shard_log_allocate_group(shard_log *log, shard_log_group **group_out)
  * rewritten later.
  */
 MIGHT_WAIT static platform_status
-shard_log_graduate_buffer_internal(shard_log             *log,
-                                   shard_log_group       *group,
-                                   shard_log_thread_data *thread_data,
-                                   bool32                 final)
+shard_log_graduate_buffer_internal(shard_log        *log,
+                                   shard_log_group  *group,
+                                   shard_log_buffer *buffer,
+                                   bool32            final)
 {
    shard_log_close_mode close     = final ? group->close : SHARD_LOG_CLOSE_NONE;
    uint64               page_size = shard_log_page_size(log->cfg);
@@ -1062,15 +1008,15 @@ shard_log_graduate_buffer_internal(shard_log             *log,
 
    platform_assert(!final || close != SHARD_LOG_CLOSE_NONE);
 
-   debug_assert(thread_data->offset >= sizeof(shard_log_hdr));
-   debug_assert(thread_data->offset <= page_size);
+   debug_assert(buffer->offset >= sizeof(shard_log_hdr));
+   debug_assert(buffer->offset <= page_size);
 
-   if (thread_data->state == SHARD_LOG_BUFFER_OPEN) {
+   if (buffer->state == SHARD_LOG_BUFFER_OPEN) {
       /*
        * An empty buffer normally has nothing to contribute. Group termination
        * deliberately uses an otherwise empty page as an explicit commit marker.
        */
-      if (thread_data->offset == sizeof(shard_log_hdr) && !close_group) {
+      if (buffer->offset == sizeof(shard_log_hdr) && !close_group) {
          return STATUS_OK;
       }
 
@@ -1084,13 +1030,12 @@ shard_log_graduate_buffer_internal(shard_log             *log,
          return STATUS_NO_SPACE;
       }
 
-      uint64 free_space = page_size - thread_data->offset;
+      uint64 free_space = page_size - buffer->offset;
       if (sizeof(log_entry) <= free_space) {
-         log_entry_set_terminal(
-            (log_entry *)(thread_data->buf + thread_data->offset));
+         log_entry_set_terminal((log_entry *)(buffer->buf + buffer->offset));
       }
 
-      shard_log_hdr *staged    = (shard_log_hdr *)thread_data->buf;
+      shard_log_hdr *staged    = (shard_log_hdr *)buffer->buf;
       staged->next_extent_addr = next_extent;
       staged->group_id         = group->id;
       staged->page_no          = page_no;
@@ -1109,43 +1054,42 @@ shard_log_graduate_buffer_internal(shard_log             *log,
          staged->pages_in_group = 0;
       }
 
-      memcpy(page_handle_data(page), thread_data->buf, page_size);
+      memcpy(page_handle_data(page), buffer->buf, page_size);
       ((shard_log_hdr *)page_handle_data(page))->checksum =
          shard_log_checksum(log->cfg, page);
 
       cache_unlock(log->cc, page);
       cache_unclaim(log->cc, page);
-      thread_data->incache_page = *page; // retain our cache reference for retry
-      thread_data->state        = SHARD_LOG_BUFFER_INCACHE;
+      buffer->incache_page = *page; // retain our cache reference for retry
+      buffer->state        = SHARD_LOG_BUFFER_INCACHE;
    }
 
-   platform_assert(thread_data->state == SHARD_LOG_BUFFER_INCACHE);
+   platform_assert(buffer->state == SHARD_LOG_BUFFER_INCACHE);
    platform_status rc = writeback_set_add_page(
-      &thread_data->wbset, &thread_data->incache_page, PAGE_TYPE_LOG);
+      &buffer->wbset, &buffer->incache_page, PAGE_TYPE_LOG);
    if (!SUCCESS(rc)) {
       return rc;
    }
 
-   cache_unget(log->cc, &thread_data->incache_page);
-   ZERO_CONTENTS(&thread_data->incache_page);
-   shard_log_reset_buffer(log, thread_data);
+   cache_unget(log->cc, &buffer->incache_page);
+   ZERO_CONTENTS(&buffer->incache_page);
+   shard_log_reset_buffer(log, buffer);
    return STATUS_OK;
 }
 
 MIGHT_WAIT static platform_status
-shard_log_graduate_ordinary_buffer(shard_log             *log,
-                                   shard_log_group       *group,
-                                   shard_log_thread_data *thread_data)
+shard_log_graduate_ordinary_buffer(shard_log        *log,
+                                   shard_log_group  *group,
+                                   shard_log_buffer *buffer)
 {
-   return shard_log_graduate_buffer_internal(log, group, thread_data, FALSE);
+   return shard_log_graduate_buffer_internal(log, group, buffer, FALSE);
 }
 
 MIGHT_WAIT static platform_status
 shard_log_graduate_final_buffer(shard_log *log, shard_log_group *group)
 {
    platform_assert(group->state == SHARD_LOG_GROUP_TERMINATING);
-   return shard_log_graduate_buffer_internal(
-      log, group, shard_log_get_thread_data(group, 0), TRUE);
+   return shard_log_graduate_buffer_internal(log, group, &group->final, TRUE);
 }
 
 /*
@@ -1202,6 +1146,7 @@ typedef struct shard_log_prepared_write {
    message           msg;
    merge_accumulator log_blob;
    writable_buffer  *key_blob; // Allocated only for large keys.
+   shard_log_writer *writer;
    uint64            entry_size;
    uint64            blob_pages;
    threadid          owner_tid;
@@ -1240,6 +1185,13 @@ shard_log_prepared_state_deinit(log_write_prepared *prepared)
       writable_buffer_deinit(state->key_blob);
       platform_free(hid, state->key_blob);
    }
+   if (state->writer != NULL) {
+      if (state->reserved) {
+         __atomic_store_n(
+            &state->writer->reserved_by, INVALID_TID, __ATOMIC_RELAXED);
+      }
+      __atomic_store_n(&state->writer->busy, FALSE, __ATOMIC_RELEASE);
+   }
    ZERO_CONTENTS(state);
    prepared->log = NULL;
 }
@@ -1255,11 +1207,39 @@ shard_log_write_prepare(log_handle         *logh,
    threadid                  tid   = platform_get_tid();
    shard_log_prepared_write *state = shard_log_prepared_state(prepared);
 
+   platform_assert(!shard_log_has_reservation(log, tid),
+                   "log reservations may not be nested on one thread");
    bool32          blob_key, blob_message;
    platform_status rc = shard_log_validate_reservation_entry(
       log, tuple_key, msg, force_blob, &blob_key, &blob_message);
    if (!SUCCESS(rc)) {
       return rc;
+   }
+
+   // A cut may retire this group and all its buffers before reserve.
+   // Keep an initialized spare for whichever successor reserve selects.
+   shard_log_writer *writer = state->writer = shard_log_borrow_writer(log, tid);
+   if (writer == NULL) {
+      rc = STATUS_NO_MEMORY;
+      goto fail;
+   }
+   if (writer->spare == NULL) {
+      writer->spare = shard_log_buffer_alloc(log);
+      if (writer->spare == NULL) {
+         rc = STATUS_NO_MEMORY;
+         goto fail;
+      }
+   }
+
+   // Building a blob can adopt extents that live until stream retirement.
+   // Preallocate a new group's buffer before that happens, even when the
+   // current buffer looks usable. The group can change during blob I/O.
+   if ((blob_key || blob_message) && writer->fresh == NULL) {
+      writer->fresh = shard_log_buffer_alloc(log);
+      if (writer->fresh == NULL) {
+         rc = STATUS_NO_MEMORY;
+         goto fail;
+      }
    }
 
    uint64 page_size = shard_log_page_size(log->cfg);
@@ -1301,13 +1281,8 @@ shard_log_write_prepare(log_handle         *logh,
    uint64 entry_size = log_entry_required_capacity(tuple_key, msg);
    platform_assert(entry_size <= page_size - sizeof(shard_log_hdr));
 
-   /*
-    * Pin the current group while enrolling prepared blob writes and making
-    * room in this thread's staging buffer.  This is only a temporary resource
-    * hazard: the ordering reservation is published later, at the caller's
-    * linearization point.  If a cut selects a successor in between, that
-    * successor's buffer for this thread is empty.
-    */
+   // Pin only while enrolling blob writes and making room. If a cut
+   // intervenes later, these writebacks precede the successor's durability.
    uint64           ticket;
    shard_log_group *group = shard_log_publish_reservation(log, tid, &ticket);
    if (group == NULL) {
@@ -1315,30 +1290,42 @@ shard_log_write_prepare(log_handle         *logh,
       goto fail;
    }
 
-   shard_log_thread_data *thread_data = shard_log_get_thread_data(group, tid);
+   if (writer->ticket != ticket) {
+      if (writer->fresh == NULL) {
+         writer->fresh = shard_log_buffer_alloc(log);
+      }
+      if (writer->fresh == NULL) {
+         shard_log_unpin(log, tid, ticket);
+         rc = STATUS_NO_MEMORY;
+         goto fail;
+      }
+      shard_log_attach_buffer(group, writer, writer->fresh);
+      writer->fresh = NULL;
+   }
+   shard_log_buffer *buffer = writer->buffer;
    if (state->key_blob != NULL) {
-      rc = blob_writeback(log->cc, key_slice(tuple_key), &thread_data->wbset);
+      rc = blob_writeback(log->cc, key_slice(tuple_key), &buffer->wbset);
    }
    if (SUCCESS(rc) && state->log_blob_inited) {
-      rc = blob_writeback(log->cc, message_slice(msg), &thread_data->wbset);
+      rc = blob_writeback(log->cc, message_slice(msg), &buffer->wbset);
    }
 
    if (SUCCESS(rc)
-       && (thread_data->state != SHARD_LOG_BUFFER_OPEN
-           || page_size - thread_data->offset < entry_size))
+       && (buffer->state != SHARD_LOG_BUFFER_OPEN
+           || page_size - buffer->offset < entry_size))
    {
       platform_assert(group->id >= SHARD_LOG_FIRST_GROUP_ID);
-      rc = shard_log_graduate_through(log, group->id - 1);
+      rc = shard_log_graduate_through(log, group->id - 1, group->id - 1);
       if (SUCCESS(rc)) {
-         rc = shard_log_graduate_ordinary_buffer(log, group, thread_data);
+         rc = shard_log_graduate_ordinary_buffer(log, group, buffer);
       }
    }
 
    if (SUCCESS(rc)) {
-      platform_assert(thread_data->state == SHARD_LOG_BUFFER_OPEN);
-      platform_assert(entry_size <= page_size - thread_data->offset);
+      platform_assert(buffer->state == SHARD_LOG_BUFFER_OPEN);
+      platform_assert(entry_size <= page_size - buffer->offset);
    }
-   shard_log_reservation_slot_clear(log, tid);
+   shard_log_unpin(log, tid, ticket);
    if (!SUCCESS(rc)) {
       goto fail;
    }
@@ -1393,6 +1380,8 @@ shard_log_write_reserve(log_write_prepared *prepared, log_write_token *token)
    platform_assert(state->owner_tid == tid,
                    "prepared log writes are thread-affine");
    platform_assert(!state->reserved, "prepared log write was already reserved");
+   platform_assert(!shard_log_has_reservation(log, tid),
+                   "log reservations may not be nested on one thread");
 
    uint64           ticket;
    shard_log_group *group = shard_log_publish_reservation(log, tid, &ticket);
@@ -1400,21 +1389,19 @@ shard_log_write_reserve(log_write_prepared *prepared, log_write_token *token)
       return STATUS_INVALID_STATE;
    }
 
-   shard_log_thread_data *thread_data = shard_log_get_thread_data(group, tid);
-   if (thread_data->state != SHARD_LOG_BUFFER_OPEN
-       || shard_log_page_size(log->cfg) - thread_data->offset
-             < state->entry_size)
-   {
-      /*
-       * The preflight group either remained current, preserving this thread's
-       * space, or was replaced by a fresh group with an empty per-thread
-       * buffer.  A failure here therefore indicates unsupported re-entrancy or
-       * a violated staging invariant, but it is still safe to reject before
-       * the caller's update becomes visible.
-       */
-      shard_log_reservation_slot_clear(log, tid);
-      return STATUS_BUSY;
+   // The old buffer may already have been freed. Compare the full ticket
+   // before reading the pointer, even if the group address was recycled.
+   shard_log_writer *writer = state->writer;
+   if (writer->ticket != ticket) {
+      platform_assert(writer->spare != NULL);
+      shard_log_attach_buffer(group, writer, writer->spare);
+      writer->spare = NULL;
    }
+   shard_log_buffer *buffer = writer->buffer;
+   platform_assert(buffer->state == SHARD_LOG_BUFFER_OPEN);
+   platform_assert(state->entry_size
+                   <= shard_log_page_size(log->cfg) - buffer->offset);
+   __atomic_store_n(&writer->reserved_by, tid, __ATOMIC_RELAXED);
 
    shard_log_atomic_bool_set_once(&group->ever_used);
    token->log             = prepared->log;
@@ -1422,7 +1409,7 @@ shard_log_write_reserve(log_write_prepared *prepared, log_write_token *token)
    token->prepared        = prepared;
    token->owner_tid       = tid;
    token->internal_ticket = ticket;
-   token->internal_offset = thread_data->offset;
+   token->internal_offset = buffer->offset;
    state->reserved        = TRUE;
    return STATUS_OK;
 }
@@ -1452,21 +1439,22 @@ shard_log_write_finish(log_write_token *token,
                    "log reservations must be consumed by their owner thread");
    platform_assert(state->reserved);
    platform_assert(ticket == group->id);
-   platform_assert(shard_log_reservation_slot_load_relaxed(log, tid) == ticket,
-                   "log write receipt does not match the active reservation");
 
-   shard_log_thread_data *thread_data = shard_log_get_thread_data(group, tid);
-   platform_assert(thread_data->state == SHARD_LOG_BUFFER_OPEN);
-   platform_assert(thread_data->offset == token->internal_offset);
+   platform_assert(state->writer->ticket == ticket);
+   platform_assert(
+      __atomic_load_n(&state->writer->reserved_by, __ATOMIC_RELAXED) == tid);
+   shard_log_buffer *buffer = state->writer->buffer;
+   platform_assert(buffer->state == SHARD_LOG_BUFFER_OPEN);
+   platform_assert(buffer->offset == token->internal_offset);
 
-   log_entry *cursor = (log_entry *)(thread_data->buf + token->internal_offset);
+   log_entry *cursor = (log_entry *)(buffer->buf + token->internal_offset);
    cursor->memtable_generation = memtable_generation;
    cursor->leaf_generation     = leaf_generation;
    copy_tuple_to_ondisk_tuple(&cursor->tuple, state->tuple_key, state->msg);
 
-   ((shard_log_hdr *)thread_data->buf)->num_entries++;
-   thread_data->offset += state->entry_size;
-   debug_assert(thread_data->offset <= shard_log_page_size(log->cfg));
+   ((shard_log_hdr *)buffer->buf)->num_entries++;
+   buffer->offset += state->entry_size;
+   debug_assert(buffer->offset <= shard_log_page_size(log->cfg));
 
    shard_log_atomic_bool_set_once(&log->has_records);
 
@@ -1511,22 +1499,18 @@ shard_log_write_finish(log_write_token *token,
    token->internal_offset = 0;
 
    /* Publish every staging-buffer write before allowing group graduation. */
-   shard_log_reservation_slot_clear(log, tid);
+   shard_log_unpin(log, tid, ticket);
 }
 
 /* Caller holds graduate_lock or durability_lock, excluding reclamation. */
 static shard_log_group *
 shard_log_find_group(shard_log *log, log_durable_ticket ticket)
 {
-   platform_assert(ticket != 0);
-   for (shard_log_group *group = log->groups_head; group != NULL;
-        group                  = group->next)
-   {
-      if (group->id == ticket) {
-         return group;
-      }
-   }
-   return NULL;
+   platform_assert(ticket > shard_log_durable_ticket_load(log));
+   shard_log_group *group = __atomic_load_n(
+      &log->ring.groups[ticket % SHARD_LOG_RING_SIZE], __ATOMIC_RELAXED);
+   platform_assert(group != NULL && group->id == ticket);
+   return group;
 }
 
 /* graduate_lock is held; the returned cursor is valid until it is released. */
@@ -1548,89 +1532,26 @@ MIGHT_WAIT static void
 shard_log_wait_for_operations(shard_log *log, log_durable_ticket ticket)
 {
    yield_waiter waiter = SHARD_LOG_WAITER;
-   while (!shard_log_operations_are_after(log, ticket)) {
-      yield_wait(&waiter);
-   }
-}
-
-/*
- * A cutter may select a successor after its pointer is published but before
- * the preceding cutter advances accepting.id. After winning the next claim,
- * wait for that final id store before modifying the selected group. This makes
- * accepting.id the ordered publication handoff between adjacent cutters.
- */
-MIGHT_WAIT static void
-shard_log_wait_for_accepting_publication(shard_log       *log,
-                                         shard_log_group *current)
-{
-   yield_waiter waiter = SHARD_LOG_WAITER;
-   debug_code(bool32 hook_called = FALSE);
-   while (TRUE) {
-      uint64 accepting_id =
-         __atomic_load_n(&log->accepting.id, __ATOMIC_ACQUIRE);
-      platform_assert(accepting_id <= current->id);
-      if (accepting_id == current->id) {
-         platform_assert(
-            __atomic_load_n(&log->accepting.group, __ATOMIC_ACQUIRE)
-            == current);
-         return;
-      }
-
-      debug_code(if (!hook_called) {
-         shard_log_run_test_hook(
-            log, SHARD_LOG_TEST_ACCEPTING_HANDOFF_WAIT, current->id);
-         hook_called = TRUE;
-      });
+   // Another waiter might already have graduated and reused this slot.
+   while (shard_log_graduated_ticket_load(log) < ticket
+          && !shard_log_group_drained(log, ticket))
+   {
       yield_wait(&waiter);
    }
 }
 
 /*
  * A make_durable_begin() caller which loses the installation claim may return
- * before the winner has published the cut.  The accepting id advances only
- * after a normal successor is fully linked, while NULL is the final seal
- * publication. Wait for either publication without contending with cutters.
+ * before the winner has published the cut. The terminal bit puts the
+ * sealed state after every possible ticket, including the last one.
  */
 MIGHT_WAIT static void
 shard_log_wait_for_cut(shard_log *log, log_durable_ticket ticket)
 {
    yield_waiter waiter = SHARD_LOG_WAITER;
-   while (TRUE) {
-      uint64 accepting_id =
-         __atomic_load_n(&log->accepting.id, __ATOMIC_ACQUIRE);
-      if (ticket < accepting_id) {
-         return;
-      }
-
-      shard_log_group *accepting =
-         __atomic_load_n(&log->accepting.group, __ATOMIC_ACQUIRE);
-      if (accepting == NULL) {
-         uint64 install_state =
-            __atomic_load_n(&log->install.state, __ATOMIC_ACQUIRE);
-         platform_assert(install_state & SHARD_LOG_INSTALL_TERMINAL_BIT);
-         platform_assert(ticket <= (install_state & SHARD_LOG_INSTALL_ID_MASK));
-         return;
-      }
-
+   while (__atomic_load_n(&log->accepting.id, __ATOMIC_ACQUIRE) <= ticket) {
       yield_wait(&waiter);
    }
-}
-
-MIGHT_WAIT static platform_status
-shard_log_graduate_group_buffer(shard_log       *log,
-                                shard_log_group *group,
-                                threadid         thr_i)
-{
-   platform_status rc = shard_log_graduate_ordinary_buffer(
-      log, group, shard_log_get_thread_data(group, thr_i));
-   if (!SUCCESS(rc)) {
-      platform_error_log("shard_log_graduate_group: failed to flush "
-                         "thread %lu in group %lu: %s\n",
-                         thr_i,
-                         group->id,
-                         platform_status_to_string(rc));
-   }
-   return rc;
 }
 
 /* graduate_lock must be held. */
@@ -1639,29 +1560,19 @@ shard_log_graduate_group(shard_log *log, shard_log_group *group)
 {
    platform_assert(group->close != SHARD_LOG_CLOSE_NONE);
    if (group->state == SHARD_LOG_GROUP_CLOSING) {
-      /*
-       * The final page needs thread 0's buffer. If that is INCACHE, a writer
-       * filled it but could not enroll its page for writeback. So do that now.
-       */
-      if (shard_log_get_thread_data(group, 0)->state
-          == SHARD_LOG_BUFFER_INCACHE)
-      {
-         platform_status rc = shard_log_graduate_group_buffer(log, group, 0);
-         if (!SUCCESS(rc)) {
-            return rc;
-         }
-      }
-
-      /*
-       * Pack only mutable images, then freeze every ordinary page before the
-       * reserved final page. A retry finishes INCACHE images without repacking
-       * them; thread 0 remains OPEN throughout this phase.
-       */
       shard_log_pack_open_buffers(log, group);
-      for (threadid thr_i = 1; thr_i < MAX_THREADS; thr_i++) {
-         platform_status rc =
-            shard_log_graduate_group_buffer(log, group, thr_i);
+      group->state = SHARD_LOG_GROUP_PACKED;
+   }
+   if (group->state == SHARD_LOG_GROUP_PACKED) {
+      // A retry reuses the packed layout and finishes any frozen image
+      // that could not be enrolled for writeback on the previous pass.
+      for (shard_log_buffer *b = group->final.next; b; b = b->next) {
+         platform_status rc = shard_log_graduate_ordinary_buffer(log, group, b);
          if (!SUCCESS(rc)) {
+            platform_error_log("shard_log_graduate_group: failed to flush "
+                               "group %lu: %s\n",
+                               group->id,
+                               platform_status_to_string(rc));
             return rc;
          }
       }
@@ -1687,17 +1598,22 @@ shard_log_graduate_group(shard_log *log, shard_log_group *group)
 /*
  * Allocate log pages in group-id order.  Later groups may already contain
  * private staged records, but no page of N+1 is allocated until N's terminator
- * has obtained its permanent address and writeback receipt.
+ * has obtained its permanent address and writeback receipt. Beyond required,
+ * stop at the first pinned group or error. The caller can sync the prefix
+ * that did graduate.
  */
 static platform_status
-shard_log_graduate_through(shard_log *log, log_durable_ticket target)
+shard_log_graduate_through(shard_log         *log,
+                           log_durable_ticket required,
+                           log_durable_ticket target)
 {
+   platform_assert(required <= target);
    /* The release publication makes an already-graduated target lock-free. */
    if (target <= shard_log_graduated_ticket_load(log)) {
       return STATUS_OK;
    }
 
-   shard_log_wait_for_cut(log, target);
+   shard_log_wait_for_cut(log, required);
 
    /* Another waiter may have graduated the target while its cut was pending. */
    if (target <= shard_log_graduated_ticket_load(log)) {
@@ -1718,7 +1634,11 @@ shard_log_graduate_through(shard_log *log, log_durable_ticket target)
       platform_assert(group != NULL);
       platform_assert(group->id == next_ticket);
 
-      if (!shard_log_operations_are_after(log, next_ticket)) {
+      if (!shard_log_group_drained(log, next_ticket)) {
+         // A later writer can depend on completion of our own ticket.
+         if (next_ticket > required) {
+            break;
+         }
          /*
           * Do not hold graduate_lock while draining the closed group. One of
           * its reserved writers may be blocked in this function helping finish
@@ -1737,17 +1657,16 @@ shard_log_graduate_through(shard_log *log, log_durable_ticket target)
          continue;
       }
 
-      /*
-       * The successful scan above is a grace period, not a stable predicate.
-       * A new reservation can still publish next_ticket as its conservative
-       * lower bound after its slot was scanned, but the completed cut means
-       * that reservation must select a later group and refine the slot. Do not
-       * rescan in shard_log_graduate_group().
-       */
+      // A late increment must fail validation for this ID. Only operations
+      // that validated before the cut can have touched the closed group.
       debug_code(shard_log_run_test_hook(
          log, SHARD_LOG_TEST_GROUP_DRAINED, next_ticket));
       rc = shard_log_graduate_group(log, group);
       if (!SUCCESS(rc)) {
+         // Leave a failed optional group in place for its own waiter.
+         if (next_ticket > required) {
+            rc = STATUS_OK;
+         }
          break;
       }
 
@@ -1802,16 +1721,28 @@ shard_log_publish_durable_prefix(shard_log         *log,
 }
 
 /* Wait/writeback/barrier half shared by ticket wait and seal. */
-static platform_status
+MIGHT_WAIT static platform_status
 shard_log_wait_for_ticket_to_be_durable(shard_log         *log,
-                                        log_durable_ticket target)
+                                        log_durable_ticket target,
+                                        bool32             coalesce)
 {
    /* Release publication makes an already-durable target lock-free. */
    if (target <= shard_log_durable_ticket_load(log)) {
       return STATUS_OK;
    }
 
-   platform_status rc = shard_log_graduate_through(log, target);
+   // Only consider cuts published when this wait started. A terminal cut
+   // closes the last group without installing a successor. Our own cut may
+   // still be in progress, in which case we wait for it below.
+   log_durable_ticket end = target;
+   if (coalesce) {
+      uint64 id     = __atomic_load_n(&log->accepting.id, __ATOMIC_ACQUIRE);
+      uint64 closed = (id & SHARD_LOG_INSTALL_TERMINAL_BIT)
+                         ? (id & SHARD_LOG_INSTALL_ID_MASK)
+                         : id - 1;
+      end           = MAX(target, closed);
+   }
+   platform_status rc = shard_log_graduate_through(log, target, end);
    if (!SUCCESS(rc)) {
       return rc;
    }
@@ -1826,51 +1757,53 @@ shard_log_wait_for_ticket_to_be_durable(shard_log         *log,
    platform_status    result  = STATUS_OK;
    log_durable_ticket durable = shard_log_durable_ticket_load(log);
    if (durable < target) {
-      /*
-       * durability_lock excludes reclamation, so this cursor and the immutable
-       * closed-group links through target remain valid across all three passes.
-       */
-      shard_log_group *first = shard_log_find_group(log, durable + 1);
+      // The lock excludes reclamation. Freeze the range of graduated
+      // groups before traversing their immutable links in both passes.
+      end = MIN(end, shard_log_graduated_ticket_load(log));
+      platform_assert(end >= target);
+      log_durable_ticket publish_through = end;
+      shard_log_group   *first = shard_log_find_group(log, durable + 1);
       platform_assert(first != NULL);
       platform_assert(first->state == SHARD_LOG_GROUP_DURABILITY_PENDING);
 
       /*
        * Issue every needed retry before waiting for any group, preserving the
-       * same all-I/O-first pipelining as writeback_set itself.
+       * same all-I/O-first pipelining as writeback_set itself. Drain the
+       * entire range even on failure. Only the first failed ticket limits
+       * publication, and its error matters only if we need that ticket.
        */
       shard_log_group *group = first;
-      for (log_durable_ticket ticket = durable + 1; ticket <= target; ticket++)
-      {
+      for (log_durable_ticket ticket = durable + 1; ticket <= end; ticket++) {
          platform_assert(group != NULL);
          platform_assert(group->id == ticket);
          platform_assert(group->state == SHARD_LOG_GROUP_DURABILITY_PENDING);
 
          platform_status retry_rc = shard_log_group_retry_writebacks(group);
-         if (SUCCESS(result) && !SUCCESS(retry_rc)) {
-            result = retry_rc;
+         if (!SUCCESS(retry_rc) && ticket <= publish_through) {
+            publish_through = ticket - 1;
+            result          = retry_rc;
          }
          group = group->next;
       }
 
       group = first;
-      for (log_durable_ticket ticket = durable + 1; ticket <= target; ticket++)
-      {
+      for (log_durable_ticket ticket = durable + 1; ticket <= end; ticket++) {
          platform_assert(group != NULL);
          platform_assert(group->id == ticket);
 
          platform_status wait_rc = shard_log_group_wait_for_writebacks(group);
-         if (SUCCESS(result) && !SUCCESS(wait_rc)) {
-            result = wait_rc;
+         if (!SUCCESS(wait_rc) && ticket <= publish_through) {
+            publish_through = ticket - 1;
+            result          = wait_rc;
          }
          group = group->next;
       }
 
-      if (SUCCESS(result)) {
+      if (publish_through >= target) {
          result = cache_durable_barrier(log->cc);
-      }
-
-      if (SUCCESS(result)) {
-         shard_log_publish_durable_prefix(log, durable, target);
+         if (SUCCESS(result)) {
+            shard_log_publish_durable_prefix(log, durable, publish_through);
+         }
       }
    }
 
@@ -1878,129 +1811,151 @@ shard_log_wait_for_ticket_to_be_durable(shard_log         *log,
    return result;
 }
 
+static log_durable_ticket
+shard_log_pin_if_full(log_handle *logh)
+{
+   shard_log *log = (shard_log *)logh;
+   uint64     id  = __atomic_load_n(&log->accepting.id, __ATOMIC_ACQUIRE);
+   if (id & SHARD_LOG_INSTALL_TERMINAL_BIT) {
+      return 0;
+   }
+
+   // Count the open group too. Durability may have advanced past the
+   // sampled ID while we were reading the two frontiers.
+   uint64 durable = shard_log_durable_ticket_load(log);
+   if (id <= durable || id - durable < SHARD_LOG_RING_SIZE) {
+      return 0;
+   }
+   shard_log_handle_ref_acquire(log);
+   return id - 1;
+}
+
+static log_durable_ticket
+shard_log_pin_for_retry(log_handle *logh)
+{
+   shard_log *log = (shard_log *)logh;
+   // A failed sync can leave the backlog above the pacing threshold
+   // with no queued task to drain it. Only retry when the owner appears
+   // to be alone. A racing new waiter can safely share this ticket.
+   if (__atomic_load_n(&log->handle_refs, __ATOMIC_ACQUIRE) != 1) {
+      return 0;
+   }
+   uint64 id = __atomic_load_n(&log->accepting.id, __ATOMIC_ACQUIRE);
+   if ((id & SHARD_LOG_INSTALL_TERMINAL_BIT)
+       || id - 1 <= shard_log_durable_ticket_load(log))
+   {
+      return 0;
+   }
+   shard_log_handle_ref_acquire(log);
+   return id - 1;
+}
+
+/*
+ * Finish the cut or share another installer's ticket. The caller dropped its
+ * temporary pin, so look up the group again only after winning the claim.
+ * The claim protects the group until publication.
+ */
 MIGHT_WAIT static platform_status
-shard_log_make_durable_begin(log_handle *logh, log_durable_ticket *ticket_out)
+shard_log_cut(shard_log *log, uint64 target, log_cut_mode mode)
+{
+   if (__atomic_load_n(&log->install.state, __ATOMIC_SEQ_CST) != target) {
+      return STATUS_OK;
+   }
+
+   // Include the open group in the ring. Its successor cannot reuse a slot
+   // until the previous occupant is durable. A successful claim proves the
+   // target is still current, and durable_ticket only increases.
+   platform_assert(target < SHARD_LOG_INSTALL_ID_MASK);
+   uint64 durable = shard_log_durable_ticket_load(log);
+   if (durable >= target) {
+      return STATUS_OK;
+   }
+   // target - durable counts pending groups *after* this cut. Check the
+   // exact ticket we will claim so concurrent submitters cannot overshoot.
+   uint64 limit = SHARD_LOG_RING_SIZE - 1;
+   if (mode == LOG_CUT_PACED) {
+      limit = SHARD_LOG_PACE_START;
+   } else if (mode == LOG_CUT_ASYNC) {
+      limit = SHARD_LOG_ASYNC_LIMIT;
+   }
+   shard_log_group *candidate = NULL;
+   platform_status  rc        = target - durable > limit
+                                   ? STATUS_BUSY
+                                   : shard_log_allocate_group(log, &candidate);
+   if (!SUCCESS(rc)) {
+      // A concurrent installer has an infallible path to this ticket.
+      return __atomic_load_n(&log->install.state, __ATOMIC_SEQ_CST) == target
+                ? rc
+                : STATUS_OK;
+   }
+
+   uint64 expected = target;
+   if (!__atomic_compare_exchange_n(&log->install.state,
+                                    &expected,
+                                    target + 1,
+                                    FALSE,
+                                    __ATOMIC_SEQ_CST,
+                                    __ATOMIC_SEQ_CST))
+   {
+      shard_log_put_unused_group(log, candidate);
+      return STATUS_OK;
+   }
+
+   shard_log_group *current = shard_log_accepting_group(log);
+   platform_assert(current->id == target
+                   && current->state == SHARD_LOG_GROUP_OPEN);
+   current->state = SHARD_LOG_GROUP_CLOSING;
+   current->close = SHARD_LOG_CLOSE_GROUP;
+   candidate->id  = target + 1;
+   current->next  = candidate;
+   __atomic_store_n(&log->ring.groups[candidate->id % SHARD_LOG_RING_SIZE],
+                    candidate,
+                    __ATOMIC_RELAXED);
+   debug_code(shard_log_run_test_hook(
+      log, SHARD_LOG_TEST_BEFORE_PUBLISH, candidate->id));
+   __atomic_store_n(&log->accepting.id, candidate->id, __ATOMIC_SEQ_CST);
+   return STATUS_OK;
+}
+
+MIGHT_WAIT static platform_status
+shard_log_make_durable_begin(log_handle         *logh,
+                             log_durable_ticket *ticket_out,
+                             log_cut_mode        mode)
 {
    platform_assert(ticket_out != NULL);
    *ticket_out    = 0;
    shard_log *log = (shard_log *)logh;
    threadid   tid = platform_get_tid();
+   platform_assert(!shard_log_has_reservation(log, tid),
+                   "a barrier cannot wait on its own reservation");
 
    log_durable_ticket target;
    shard_log_group *current = shard_log_publish_reservation(log, tid, &target);
-   if (current == NULL) {
-      uint64 install_state =
-         __atomic_load_n(&log->install.state, __ATOMIC_SEQ_CST);
-      platform_assert(install_state & SHARD_LOG_INSTALL_TERMINAL_BIT);
-      target = install_state & SHARD_LOG_INSTALL_ID_MASK;
-      platform_assert(target >= SHARD_LOG_FIRST_GROUP_ID);
-      shard_log_handle_ref_acquire(log);
-
-      *ticket_out = target;
-      return STATUS_OK;
-   }
-
-   if (!shard_log_atomic_bool_load(&current->ever_used)) {
-      platform_assert(target >= SHARD_LOG_FIRST_GROUP_ID);
-      target--;
-      shard_log_handle_ref_acquire(log);
-
-      shard_log_reservation_slot_clear(log, tid);
-      *ticket_out = target;
-      return STATUS_OK;
-   }
-
-   platform_assert(target < SHARD_LOG_INSTALL_ID_MASK);
-   shard_log_reservation_slot_clear(log, tid);
-
-   /*
-    * Avoid allocating a candidate when another caller has already claimed this
-    * cut.  The claimant's remaining path is infallible, so this ticket can be
-    * returned before that caller finishes publishing it.
-    */
-   uint64 install_state =
-      __atomic_load_n(&log->install.state, __ATOMIC_SEQ_CST);
-   shard_log_group *candidate = NULL;
-   if (install_state == target) {
-      /* Allocate the group before claiming the installation task, primarily to
-       * avoid having to deal with failures after claiming the job. */
-      platform_status rc = shard_log_allocate_group(log, &candidate);
-      if (!SUCCESS(rc)) {
-         /*
-          * Allocation raced with another caller taking this cut.  Once the
-          * install state advances, that caller's publication path is
-          * infallible, so our original target remains a successful cut even
-          * though we could not allocate its successor ourselves.
-          */
-         install_state = __atomic_load_n(&log->install.state, __ATOMIC_SEQ_CST);
-         if (install_state == target) {
+   if (current != NULL) {
+      bool32 used = shard_log_atomic_bool_load(&current->ever_used);
+      shard_log_unpin(log, tid, target);
+      if (used) {
+         platform_status rc = shard_log_cut(log, target, mode);
+         if (!SUCCESS(rc)) {
             return rc;
          }
       } else {
-         uint64 expected_state = target;
-         if (__atomic_compare_exchange_n(&log->install.state,
-                                         &expected_state,
-                                         target + 1,
-                                         FALSE,
-                                         __ATOMIC_SEQ_CST,
-                                         __ATOMIC_SEQ_CST))
-         {
-            /*
-             * Although we've already released our reservation, a successful
-             * claim proves that target was never cut and current remains valid.
-             * The claim makes the remaining installation path infallible. A
-             * preceding cutter may still be finishing the pointer-first
-             * publication by which we selected current, so wait for its id
-             * handoff before changing current or publishing our successor.
-             */
-            shard_log_wait_for_accepting_publication(log, current);
-            platform_assert(
-               __atomic_load_n(&log->install.state, __ATOMIC_SEQ_CST)
-               == target + 1);
-            debug_assert(
-               __atomic_load_n(&log->accepting.group, __ATOMIC_SEQ_CST)
-               == current);
-            platform_assert(current->id == target);
-            platform_assert(current->state == SHARD_LOG_GROUP_OPEN);
-
-            current->state = SHARD_LOG_GROUP_CLOSING;
-            current->close = SHARD_LOG_CLOSE_GROUP;
-
-            candidate->id = target + 1;
-            current->next = candidate;
-
-            shard_log_handle_ref_acquire(log);
-
-            /* Pointer first, ticket last: see shard_log_publish_reservation().
-             */
-            __atomic_store_n(
-               &log->accepting.group, candidate, __ATOMIC_SEQ_CST);
-            debug_code(shard_log_run_test_hook(
-               log, SHARD_LOG_TEST_SUCCESSOR_POINTER_PUBLISHED, candidate->id));
-            __atomic_store_n(
-               &log->accepting.id, candidate->id, __ATOMIC_SEQ_CST);
-
-            *ticket_out = target;
-            return STATUS_OK;
-         }
-         install_state = expected_state;
+         target--;
       }
    }
-
-   /* Another installer or seal owns this target; never chase its successor. */
-   platform_assert((install_state & SHARD_LOG_INSTALL_ID_MASK) >= target);
    shard_log_handle_ref_acquire(log);
-
-   shard_log_put_unused_group(log, candidate);
    *ticket_out = target;
    return STATUS_OK;
 }
 
 MIGHT_WAIT static platform_status
-shard_log_make_durable_wait(log_handle *logh, log_durable_ticket ticket)
+shard_log_make_durable_wait(log_handle        *logh,
+                            log_durable_ticket ticket,
+                            bool32             coalesce)
 {
    shard_log      *log = (shard_log *)logh;
-   platform_status rc  = shard_log_wait_for_ticket_to_be_durable(log, ticket);
+   platform_status rc =
+      shard_log_wait_for_ticket_to_be_durable(log, ticket, coalesce);
    shard_log_handle_ref_release(log);
    return rc;
 }
@@ -2014,66 +1969,36 @@ shard_log_seal(log_handle *logh)
    threadid           tid = platform_get_tid();
 
    platform_assert(
-      shard_log_reservation_slot_load_relaxed(log, tid) == 0,
+      !shard_log_has_reservation(log, tid),
       "log_seal cannot wait on its calling thread's write reservation");
 
    while (TRUE) {
       shard_log_group *current =
          shard_log_publish_reservation(log, tid, &target);
       if (current == NULL) {
-         uint64 install_state =
-            __atomic_load_n(&log->install.state, __ATOMIC_SEQ_CST);
-         platform_assert(install_state & SHARD_LOG_INSTALL_TERMINAL_BIT);
-         target = install_state & SHARD_LOG_INSTALL_ID_MASK;
-         platform_assert(target >= SHARD_LOG_FIRST_GROUP_ID);
          break;
       }
-
-      platform_assert(target == current->id);
-      uint64 expected_state = target;
-      uint64 terminal_state = SHARD_LOG_INSTALL_TERMINAL_BIT | target;
-      if (!__atomic_compare_exchange_n(&log->install.state,
-                                       &expected_state,
-                                       terminal_state,
-                                       FALSE,
-                                       __ATOMIC_SEQ_CST,
-                                       __ATOMIC_SEQ_CST))
+      uint64 expected = target;
+      uint64 terminal = SHARD_LOG_INSTALL_TERMINAL_BIT | target;
+      if (__atomic_compare_exchange_n(&log->install.state,
+                                      &expected,
+                                      terminal,
+                                      FALSE,
+                                      __ATOMIC_SEQ_CST,
+                                      __ATOMIC_SEQ_CST))
       {
-         shard_log_reservation_slot_clear(log, tid);
-         if (expected_state & SHARD_LOG_INSTALL_TERMINAL_BIT) {
-            target = expected_state & SHARD_LOG_INSTALL_ID_MASK;
-            platform_assert(target >= SHARD_LOG_FIRST_GROUP_ID);
-            while (__atomic_load_n(&log->accepting.group, __ATOMIC_ACQUIRE)
-                   != NULL)
-            {
-               yield_wait(&waiter);
-            }
-            break;
-         }
-
-         /* An installer owns this generation; let it publish and retry. */
-         platform_assert(expected_state >= target,
-                         "unexpected install state while sealing group %lu: "
-                         "%lu",
-                         target,
-                         expected_state);
-         yield_wait(&waiter);
-         continue;
+         current->state = SHARD_LOG_GROUP_CLOSING;
+         current->close = SHARD_LOG_CLOSE_STREAM;
+         shard_log_unpin(log, tid, target);
+         // Sealing needs no successor, even if the ring is full.
+         __atomic_store_n(&log->accepting.id, terminal, __ATOMIC_SEQ_CST);
+         break;
       }
-
-      /* The terminal claim now protects current after its hazard is cleared. */
-      shard_log_reservation_slot_clear(log, tid);
-      shard_log_wait_for_accepting_publication(log, current);
-      platform_assert(current->state == SHARD_LOG_GROUP_OPEN);
-      current->state = SHARD_LOG_GROUP_CLOSING;
-      current->close = SHARD_LOG_CLOSE_STREAM;
-      target         = current->id;
-      /* install.state already publishes the terminal ticket. */
-      __atomic_store_n(&log->accepting.group, NULL, __ATOMIC_SEQ_CST);
-      break;
+      shard_log_unpin(log, tid, target);
+      yield_wait(&waiter);
    }
 
-   return shard_log_wait_for_ticket_to_be_durable(log, target);
+   return shard_log_wait_for_ticket_to_be_durable(log, target, FALSE);
 }
 
 /* Final destruction, called by the thread which releases the last handle ref.
@@ -2082,6 +2007,18 @@ static void
 shard_log_destroy(shard_log *log)
 {
    mini_release(&log->mini);
+
+   for (size_t i = 0; i < SHARD_LOG_REF_STRIPES; i++) {
+      shard_log_writer *writer = log->writers[i];
+      while (writer != NULL) {
+         shard_log_writer *next = writer->next;
+         platform_assert(!writer->busy);
+         shard_log_buffer_free(log, writer->fresh);
+         shard_log_buffer_free(log, writer->spare);
+         platform_free(log->heap_id, writer);
+         writer = next;
+      }
+   }
 
    shard_log_group *group = log->groups_head;
    while (group != NULL) {
@@ -2120,10 +2057,10 @@ shard_log_deinit(log_handle *logh)
 {
    shard_log *log = (shard_log *)logh;
 
-   for (threadid tid = 0; tid < MAX_THREADS; tid++) {
-      platform_assert(shard_log_reservation_slot_load(log, tid) == 0,
+   debug_code(for (uint64 i = 0; i < SHARD_LOG_RING_SIZE; i++) {
+      platform_assert(shard_log_group_drained(log, i),
                       "log_deinit with an unconsumed operation");
-   }
+   });
    debug_assert(
       !__atomic_exchange_n(&log->owner_released, TRUE, __ATOMIC_ACQ_REL),
       "log owner reference consumed more than once");
@@ -2448,6 +2385,8 @@ static log_ops shard_log_ops = {
    .write_abort            = shard_log_write_abort,
    .write_reserve          = shard_log_write_reserve,
    .write_finish           = shard_log_write_finish,
+   .pin_if_full            = shard_log_pin_if_full,
+   .pin_for_retry          = shard_log_pin_for_retry,
    .make_durable_begin     = shard_log_make_durable_begin,
    .make_durable_wait      = shard_log_make_durable_wait,
    .seal                   = shard_log_seal,
@@ -2520,7 +2459,7 @@ shard_log_init(shard_log        *log,
    }
    current->id      = SHARD_LOG_FIRST_GROUP_ID;
    log->groups_head = current;
-   __atomic_store_n(&log->accepting.group, current, __ATOMIC_RELAXED);
+   log->ring.groups[current->id % SHARD_LOG_RING_SIZE] = current;
    __atomic_store_n(&log->accepting.id, current->id, __ATOMIC_RELAXED);
    __atomic_store_n(&log->install.state, current->id, __ATOMIC_RELAXED);
 

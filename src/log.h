@@ -23,7 +23,7 @@ typedef struct log_config   log_config;
  *
  * prepare() performs every fallible or potentially slow operation: validating
  * and normalizing the record, constructing any log-owned blob, enrolling its
- * writebacks, and making room in per-thread staging.  prepared_message()
+ * writebacks, and making room in private staging.  prepared_message()
  * returns the normalized message so another data structure can share the
  * immutable blob extents rather than blobifying the input again.  A caller
  * which does not proceed to reserve() must abort() the prepared write.
@@ -32,7 +32,7 @@ typedef struct log_config   log_config;
  *
  * reserve() runs at the update's logical linearization point.  It assigns the
  * prepared write to a durability group and records an unused offset in that
- * group's thread-private staging buffer.  It performs no allocation or I/O.
+ * group's leased staging buffer.  It performs no allocation or I/O.
  * Once reserve() succeeds it cannot be cancelled: the caller must perform its
  * guaranteed update and call finish().
  *
@@ -90,8 +90,8 @@ typedef void (*log_write_finish_fn)(log_write_token *token,
  * be durable before the _end_ of make_durable_wait().
  *
  * A successful log_make_durable_begin() pins the in-memory log handle until
- * the matching log_make_durable_wait(). The owner can retire and deinitialize
- * an otherwise quiescent stream between the two calls.
+ * the matching wait (ordinary or coalesced). The owner can retire and
+ * deinitialize an otherwise quiescent stream between the two calls.
  *
  * The log_durable_ticket identifies the set of writes covered by the
  * make_durable_begin request. (i.e. all writes whose reservation completed
@@ -103,10 +103,22 @@ typedef void (*log_write_finish_fn)(log_write_token *token,
  */
 typedef uint64 log_durable_ticket;
 
-typedef platform_status (
-   *log_make_durable_begin_fn)(log_handle *log, log_durable_ticket *ticket_out);
+/* Only a cut requiring a new group consumes capacity. Direct callers can
+ * drive durability themselves. Queued callers first try the pacing threshold
+ * and can use the remaining asynchronous capacity after backing off. */
+typedef enum log_cut_mode {
+   LOG_CUT_DIRECT,
+   LOG_CUT_PACED,
+   LOG_CUT_ASYNC,
+} log_cut_mode;
+
+typedef platform_status (*log_make_durable_begin_fn)(
+   log_handle         *log,
+   log_durable_ticket *ticket_out,
+   log_cut_mode        mode);
 typedef platform_status (*log_make_durable_wait_fn)(log_handle        *log,
-                                                    log_durable_ticket ticket);
+                                                    log_durable_ticket ticket,
+                                                    bool32 coalesce);
 
 /*
  * Finish the log: ensure that everything in the log (including reserved writes
@@ -134,11 +146,11 @@ typedef platform_status (*log_seal_fn)(log_handle *log);
 /*
  * Release the stream owner's reference. Before calling this, the owner must
  * exclude concurrent preparations, reservations, log_make_durable_begin(),
- * and log_seal() calls, including waiting for any already executing calls to
- * return, and no prepared write may remain. It need not wait for
- * log_make_durable_wait() calls consuming tickets issued before deinit. The
- * handle is otherwise invalid as soon as deinit is called. Deinit writes
- * nothing, so it cannot fail.
+ * log_pin_if_full(), log_pin_for_retry() and log_seal() calls and wait for
+ * existing calls to return. No prepared write may remain. Tickets issued
+ * before deinit may still be consumed by either wait. The handle is otherwise
+ * invalid as soon as deinit is called. Deinit writes nothing, so it cannot
+ * fail.
  */
 typedef void (*log_deinit_fn)(log_handle *log);
 
@@ -159,11 +171,13 @@ typedef bool32 (*log_is_empty_fn)(log_handle *log);
 typedef uint64 (*log_size_fn)(log_handle *log);
 
 typedef struct log_ops {
-   CALL_MIGHT_WAIT log_write_prepare_fn      write_prepare;
-   log_write_prepared_message_fn             write_prepared_message;
-   log_write_abort_fn                        write_abort;
-   log_write_reserve_fn                      write_reserve;
-   log_write_finish_fn                       write_finish;
+   CALL_MIGHT_WAIT log_write_prepare_fn write_prepare;
+   log_write_prepared_message_fn        write_prepared_message;
+   log_write_abort_fn                   write_abort;
+   log_write_reserve_fn                 write_reserve;
+   log_write_finish_fn                  write_finish;
+   log_durable_ticket (*pin_if_full)(log_handle *log);
+   log_durable_ticket (*pin_for_retry)(log_handle *log);
    CALL_MIGHT_WAIT log_make_durable_begin_fn make_durable_begin;
    CALL_MIGHT_WAIT log_make_durable_wait_fn  make_durable_wait;
    CALL_MIGHT_WAIT log_seal_fn               seal;
@@ -266,10 +280,34 @@ log_write(log_handle *log,
 }
 
 /*
+ * Call while the live log is protected. If the ring is full, pin the
+ * closed prefix so the caller can drive durability outside the insert
+ * lock. Consume a nonzero ticket with log_make_durable_wait() exactly
+ * once. Zero means no pin was taken.
+ */
+static inline log_durable_ticket
+log_pin_if_full(log_handle *log)
+{
+   return log->ops->pin_if_full(log);
+}
+
+/* When an automatic cut is deferred and the last waiter failed, retry
+ * the closed prefix without cutting the open group. Same lifetime and
+ * ticket ownership as log_pin_if_full(). */
+static inline log_durable_ticket
+log_pin_for_retry(log_handle *log)
+{
+   return log->ops->pin_for_retry(log);
+}
+
+/*
+ * If a cut would exceed the selected limit, return STATUS_BUSY without a
+ * ticket. Direct callers can drain the closed prefix and retry.
+ *
  * Take a quick cut of everything reserved for write so far and return a ticket
  * for it. Writers may run concurrently with this operation.  A successful begin
- * must be paired with exactly one log_make_durable_wait(), even when the
- * ticket is zero or a later operation makes the cut durable first.
+ * must be paired with exactly one wait (ordinary or coalesced), even when
+ * the ticket is zero or a later operation makes the cut durable first.
  *
  * The ticket prevents the handle from being freed until wait consumes it. This
  * permits a caller to release whatever external lock protects the live-log
@@ -278,30 +316,60 @@ log_write(log_handle *log,
  * before this wait.
  */
 MIGHT_WAIT static inline platform_status
-log_make_durable_begin(log_handle *log, log_durable_ticket *ticket_out)
+log_make_durable_begin_mode(log_handle         *log,
+                            log_durable_ticket *ticket_out,
+                            log_cut_mode        mode)
 {
    platform_assert(log != NULL);
    platform_assert(ticket_out != NULL);
-   return log->ops->make_durable_begin(log, ticket_out);
+   return log->ops->make_durable_begin(log, ticket_out, mode);
+}
+
+MIGHT_WAIT static inline platform_status
+log_make_durable_begin(log_handle *log, log_durable_ticket *ticket_out)
+{
+   return log_make_durable_begin_mode(log, ticket_out, LOG_CUT_DIRECT);
 }
 
 /* Wait for the cut and consume the handle pin acquired by begin. */
 MIGHT_WAIT static inline platform_status
 log_make_durable_wait(log_handle *log, log_durable_ticket ticket)
 {
-   return log->ops->make_durable_wait(log, ticket);
+   return log->ops->make_durable_wait(log, ticket, FALSE);
+}
+
+/*
+ * A queued wait can also make later closed groups durable with the same
+ * device barrier. It consumes only its own ticket, and never waits for
+ * reservations on those extra groups.
+ */
+MIGHT_WAIT static inline platform_status
+log_make_durable_wait_coalesced(log_handle *log, log_durable_ticket ticket)
+{
+   return log->ops->make_durable_wait(log, ticket, TRUE);
 }
 
 /* Convenience wrapper for callers that do not need to release a lock early. */
 MIGHT_WAIT static inline platform_status
 log_make_durable(log_handle *log)
 {
-   log_durable_ticket ticket;
-   platform_status    rc = log_make_durable_begin(log, &ticket);
-   if (!SUCCESS(rc)) {
-      return rc;
+   for (;;) {
+      log_durable_ticket ticket;
+      platform_status    rc = log_make_durable_begin(log, &ticket);
+      if (SUCCESS(rc)) {
+         return log_make_durable_wait(log, ticket);
+      }
+      if (STATUS_IS_NE(rc, STATUS_BUSY)) {
+         return rc;
+      }
+      ticket = log_pin_if_full(log);
+      if (ticket != 0) {
+         rc = log_make_durable_wait(log, ticket);
+         if (!SUCCESS(rc)) {
+            return rc;
+         }
+      }
    }
-   return log_make_durable_wait(log, ticket);
 }
 
 /*

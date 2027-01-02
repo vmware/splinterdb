@@ -12,8 +12,8 @@
 #include <pthread.h>
 
 /*
- * Registration still uses a bounded ID allocator. Task workers, blocking
- * wait guards, WAL participants and process I/O contexts depend on it.
+ * Registration still uses a bounded ID allocator. Worker configuration
+ * and process I/O contexts depend on it.
  */
 #define MAX_THREADS (64)
 #define INVALID_TID (MAX_THREADS)

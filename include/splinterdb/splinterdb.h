@@ -170,7 +170,8 @@ typedef struct splinterdb_config {
    // 1024 pages; UINT64_MAX disables it. Each new staging page and
    // each blob's logical bytes (rounded to pages) count toward the threshold.
    // Crossing it submits a fire-and-forget durable barrier after publishing
-   // the update. Concurrent writers and large blobs may overshoot. Failures
+   // the update. Under WAL pressure a later insert retries the submission.
+   // Concurrent writers and large blobs may overshoot. Failures
    // are logged; they do not turn a visible update into a failed insert.
    // Background task scheduling may enlist foreground threads to do the work.
    uint64 log_group_size_pages;
@@ -683,7 +684,11 @@ splinterdb_optimize_full(splinterdb                        *kvs,
 // until completion.
 //
 // Nonblocking launch allocates memory and takes internal locks but performs no
-// device I/O. Completion runs in the normal task queue. With no normal workers,
+// device I/O. Near the WAL group limit, a new cut can back off briefly
+// to let background workers catch up. The call returns EAGAIN if the cut
+// would exceed asynchronous capacity, leaving room for a blocking barrier.
+// A caller can wait for an earlier barrier and retry.
+// Completion runs in the normal task queue. With no normal workers,
 // use notification_wait() or another operation that performs task work;
 // polling alone does not progress the barrier. Close drains accepted barriers.
 //
